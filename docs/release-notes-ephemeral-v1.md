@@ -1,10 +1,10 @@
 # ephemeral-v1 — fork release (capacity, no speed/lightness claim)
 
-> Status: release-prep final (gap-sweep/docs commit on `ephemeral-v1`; Rust
+> Status: release final (gap-sweep/docs commits on `ephemeral-v1`; Rust
 > code identical to `bdd22a5`, frozen binary sha256 `4f0b9438…`). The CP5
 > verdict below is measured (F5): KILL on timing — this is a capacity
-> release. One clearly-marked T8 sentence slot remains for the diagnostic
-> lane that runs before tagging.
+> release. The isolated T8 diagnostic (below) is recorded; it does not
+> change the CP5 verdict.
 
 > Fork addendum (ephemeral-browse): describes modifications to upstream `anomalyco/browse` @ `8901003`. Upstream code and documentation remain under the MIT License in `LICENSE` (© 2025 opencode). This addendum © 2026 ephemeral-browse contributors, MIT License.
 
@@ -103,10 +103,21 @@ honestly, including when ≤ upstream was not met.
 - Consequence: v1 ships as a **capacity** release (5 tools proven E2E,
   26 tools intact). R1/R2/R5 do not start on this evidence.
 
-> **[T8 SLOT]** Sentence to be updated after the isolated T8 diagnostic
-> lane (tool-slice/concurrency/lightness; no CP5 rerun): `<one sentence —
-> preliminary/not-a-claim wording only; the CP5 KILL above stands unless
-> the operator approves a new gate>`.
+> **T8 diagnostic (isolated lane, class S; diagnostic only — the CP5 KILL
+> above stands unchanged, and no speed/lightness claim is made):** on a
+> clean-load host the tool-slice measured tie/loss overall — extract-1000
+> tied (14 vs 14 ms median), fields5 measured +7% slower on the fork
+> (45 vs 42 ms), and loop20 was within noise (−5.5% median, ranges
+> overlapped); the HAR export op was faster (−42% median) but delivers a
+> different artifact (redacted HAR file, capture alive) than the upstream
+> equivalent (inline exchanges, capture ended), so that result is
+> **preliminary/not-a-claim** (HAR-only). Fork concurrency rose
+> monotonically 38.0→60.6→90.4 ops/s at N=1/2/4, but **N=8 concurrency was
+> INCONCLUSIVE in the T8 lab** (Chrome crash, 2 attempts, section stopped —
+> no N=8 number claimed; T5 had measured N=8 before, at 93.2 ops/s on the
+> older binary). Post-workload relay VmRSS (fork 107–133 MB vs upstream
+> 39–40 MB after the A blocks; idle RSS ~equal) is a high-water retention
+> observation **flagged as follow-up**, not an idle-lightness verdict.
 
 ## Install from source (v1 has no npm package, no auto-update)
 
@@ -135,12 +146,13 @@ package only**. The repo keeps the upstream binary name (`[[bin]] name =
 everywhere, so `--version` still prints the upstream version — by design there
 is no fork version string in v1.
 
-Proposed asset (final name fixed in `checklist.md` before `gh release create`):
+Release asset (host arch `x86_64`):
 
-- `ephemeral-browse-ephemeral-v1-linux-x64.tar.gz` — contains `ephemeral-browse`
-  (renamed copy of `target/release/browse`) and upstream `LICENSE`.
-- `ephemeral-browse-ephemeral-v1-linux-x64.tar.gz.sha256` (or a `SHA256SUMS`
-  asset) — verify with `sha256sum -c` before use.
+- `ephemeral-browse-ephemeral-v1-x86_64-linux.tar.gz` — contains `ephemeral-browse`
+  (renamed copy of `target/release/browse`), upstream `LICENSE`, `NOTICE`,
+  and these release notes as `RELEASE-NOTES.md`.
+- `ephemeral-browse-ephemeral-v1-x86_64-linux.tar.gz.sha256` — verify with
+  `sha256sum -c` before use.
 
 **Upstream release tooling skipped/deferred for this fork release** (upstream
 flow: `RELEASING.md:48-70`; the inherited `.github/workflows/release.yml` is
