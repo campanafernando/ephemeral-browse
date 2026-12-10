@@ -1,15 +1,16 @@
-Fork não-oficial de anomalyco/browse @8901003 (MIT) — ephemeral-browse; extensão/protocolo upstream intocados na v1; ver LICENSE
+Unofficial fork of anomalyco/browse @8901003 (MIT) — ephemeral-browse; upstream extension/protocol untouched in v1; see LICENSE
 
-> **Resumo rápido — o que este fork faz de diferente**
-> Este fork mantém o `browse` upstream **inteiro** (26 tools, extensão,
-> relay, handoff — nada removido) e adiciona 5 tools de scraping ao
-> binário Rust: `extract` (CSS/XPath/JSON-LD estruturado), `network_har`
-> (HAR redigido), `download` (arquivo same-origin com sha256) e
-> `job_status`/`job_cancel` (supervisão de jobs). Release honesta de
-> **capacidade**: sem alegação de velocidade/leveza (o case real medido
-> não foi mais rápido que o upstream). Detalhes, limites e rollback:
-> `docs/release-notes-ephemeral-v1.md` e `docs/scope-v1.md`; atribuição
-> legal completa no `NOTICE`.
+> **Quick summary — what this fork adds**
+> This fork keeps upstream `browse` **entirely intact** (26 tools,
+> extension, relay, hand-off — nothing removed) and adds five scraping
+> tools to the Rust binary: `extract` (structured CSS/XPath/JSON-LD),
+> `network_har` (redacted HAR export), `download` (same-origin file
+> download with sha256), and `job_status`/`job_cancel` (job
+> supervision). This is an honest **capability** release: no speed or
+> lightness claim (the measured real-world case was not faster than
+> upstream). Details, limitations, and rollback:
+> `docs/release-notes-ephemeral-v1.md` and `docs/scope-v1.md`; full
+> legal attribution in `NOTICE`.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.png">
