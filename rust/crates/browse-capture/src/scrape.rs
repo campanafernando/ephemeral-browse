@@ -741,16 +741,15 @@ fn process_rows(
     Ok(processed)
 }
 
-/// Unpacks the json_ld JS result `{rows, parse_errors}` (a bare array is tolerated as rows).
-/// Rows present (even with some parse errors) proceed; no rows + parse errors = actionable
-/// `bail_user!` (never silent empty); no rows + no errors = zero ld+json scripts, which is fine.
-fn json_ld_rows(raw: &Value) -> anyhow::Result<(Vec<Value>, Vec<String>)> {
-    let (rows, parse_errors) = if let Some(rows) = raw.as_array() {
-        (rows.clone(), Vec::new())
-    } else if let Some(object) = raw.as_object() {
+/// Unpacks a JS result `{rows, <errors_key>}` (a bare array is tolerated as rows with no errors).
+fn unpack_rows(raw: &Value, errors_key: &str, label: &str) -> anyhow::Result<(Vec<Value>, Vec<String>)> {
+    if let Some(rows) = raw.as_array() {
+        return Ok((rows.clone(), Vec::new()));
+    }
+    if let Some(object) = raw.as_object() {
         let rows = object.get("rows").and_then(Value::as_array).cloned().unwrap_or_default();
-        let parse_errors = object
-            .get("parse_errors")
+        let errors = object
+            .get(errors_key)
             .and_then(Value::as_array)
             .map(|items| {
                 items
@@ -759,10 +758,16 @@ fn json_ld_rows(raw: &Value) -> anyhow::Result<(Vec<Value>, Vec<String>)> {
                     .collect()
             })
             .unwrap_or_default();
-        (rows, parse_errors)
-    } else {
-        bail_user!("json_ld source did not return rows; expected {{rows,parse_errors}} from the page scripts")
-    };
+        return Ok((rows, errors));
+    }
+    bail_user!("{label} source did not return rows; expected {{rows,{errors_key}}} from the page")
+}
+
+/// json_ld semantics: rows present (even with some parse errors) proceed; no rows + parse
+/// errors = actionable `bail_user!` (never silent empty); no rows + no errors = zero
+/// ld+json scripts, which is fine.
+fn json_ld_rows(raw: &Value) -> anyhow::Result<(Vec<Value>, Vec<String>)> {
+    let (rows, parse_errors) = unpack_rows(raw, "parse_errors", "json_ld")?;
     if rows.is_empty() && !parse_errors.is_empty() {
         bail_user!(
             "json_ld: {} script(s) failed to parse (first: {}); fix or remove the invalid application/ld+json script(s)",
@@ -773,8 +778,23 @@ fn json_ld_rows(raw: &Value) -> anyhow::Result<(Vec<Value>, Vec<String>)> {
     Ok((rows, parse_errors))
 }
 
+/// css semantics (mirror json_ld): rows present proceed with field errors reported by the
+/// caller; no rows + field errors = actionable `bail_user!` naming the first bad selector;
+/// no rows + no errors = selector matched nothing, which is fine.
+fn css_rows(raw: &Value) -> anyhow::Result<(Vec<Value>, Vec<String>)> {
+    let (rows, field_errors) = unpack_rows(raw, "field_errors", "css")?;
+    if rows.is_empty() && !field_errors.is_empty() {
+        bail_user!(
+            "css: {} field selector(s) invalid (first: {}); fix fields[].selector and retry",
+            field_errors.len(),
+            field_errors[0]
+        )
+    }
+    Ok((rows, field_errors))
+}
+
 const ROW_JS: &str = "const norm=s=>String(s??'').replace(/\\s+/g,' ').trim();\
-const get=(el,f)=>{let n=el;if(f.selector){if(!el||typeof el.querySelector!=='function')return null;n=el.querySelector(f.selector);}if(!n)return null;if(f.attr)return n.getAttribute?n.getAttribute(f.attr):null;return norm(n.innerText??n.textContent??'');};\
+const get=(el,f)=>{let n=el;if(f.selector){if(!el||typeof el.querySelector!=='function')return null;try{n=el.querySelector(f.selector);}catch(e){if(typeof ferrs==='undefined')throw e;const m=f.name+': '+String((e&&e.message)||e)+' (selector '+JSON.stringify(f.selector)+')';if(!ferrs.some(x=>x.startsWith(f.name+': ')))ferrs.push(m);return null;}}if(!n)return null;if(f.attr)return n.getAttribute?n.getAttribute(f.attr):null;return norm(n.innerText??n.textContent??'');};\
 const rowOf=el=>{if(!fields||!fields.length)return{text:norm(el.innerText??el.textContent??'')};const row={};for(const f of fields)row[f.name]=get(el,f);return row;};";
 
 fn fields_json(fields: &[FieldSpec]) -> Value {
@@ -801,9 +821,20 @@ fn extract_expr(req: &ExtractReq) -> anyhow::Result<String> {
     let mut expr = String::from("(()=>{");
     match &req.source {
         Source::Css(selector) => {
-            expr.push_str(&format!("const sel={};const lim={};const fields={};", lit(&json!(selector)), req.limit, fields));
+            expr.push_str(&format!(
+                "const sel={};const lim={};const fields={};const ferrs=[];",
+                lit(&json!(selector)),
+                req.limit,
+                fields
+            ));
             expr.push_str(ROW_JS);
-            expr.push_str("return [...document.querySelectorAll(sel)].slice(0,lim).map(rowOf);})()");
+            // Chrome querySelector(All) error-recovers some invalid selectors (e.g. an
+            // unbalanced quote) to 0 matches instead of throwing, so validate syntax with
+            // CSS.supports when available (fallback: try querySelector) before querying.
+            expr.push_str(
+                "for(const f of fields||[]){if(f.selector){let ok=false;try{if(typeof CSS!=='undefined'&&typeof CSS.supports==='function')ok=CSS.supports('selector('+f.selector+')');else{document.querySelector(f.selector);ok=true;}}catch(e){ok=false;}if(!ok)ferrs.push(f.name+': invalid selector '+JSON.stringify(f.selector));}}\
+                 return {rows:[...document.querySelectorAll(sel)].slice(0,lim).map(rowOf),field_errors:ferrs};})()",
+            );
         }
         Source::Xpath(xpath) => {
             expr.push_str(&format!("const xp={};const lim={};const fields={};", lit(&json!(xpath)), req.limit, fields));
@@ -836,14 +867,19 @@ async fn execute_extract(
     let expr = extract_expr(req)?;
     let raw = eval_json(driver.as_ref(), &expr, req.world, "extract", token, deadline).await?;
     is_cancelled_or_timed_out(token, deadline, "extract")?;
-    let (raw, parse_errors) = match &req.source {
+    let (raw, parse_errors, field_errors) = match &req.source {
         Source::JsonLd => {
             let (rows, errs) = json_ld_rows(&raw)?;
-            (Value::Array(rows), errs)
+            (Value::Array(rows), errs, Vec::new())
         }
-        _ => (raw, Vec::new()),
+        Source::Css(_) => {
+            let (rows, errs) = css_rows(&raw)?;
+            (Value::Array(rows), Vec::new(), errs)
+        }
+        _ => (raw, Vec::new(), Vec::new()),
     };
     let is_json_ld = matches!(req.source, Source::JsonLd);
+    let is_css = matches!(req.source, Source::Css(_));
     let processed = process_rows(raw, req.limit, req.schema.as_ref(), &req.required, req.dedupe_key.as_deref())?;
     let mut rows = processed.rows;
     let mut truncated = processed.cell_truncated;
@@ -866,6 +902,15 @@ async fn execute_extract(
                 object.insert(
                     "parse_error_first".into(),
                     parse_errors.first().map_or(Value::Null, |first| json!(first)),
+                );
+            }
+        }
+        if is_css {
+            if let Some(object) = out.as_object_mut() {
+                object.insert("field_errors".into(), json!(field_errors.len()));
+                object.insert(
+                    "field_error_first".into(),
+                    field_errors.first().map_or(Value::Null, |first| json!(first)),
                 );
             }
         }
@@ -1356,7 +1401,10 @@ impl Tool for ExtractTool {
                 one of css, xpath or json_ld:true. fields:[{name,selector,attr}] optional (default: one text column; \
                 json_ld fields are dotted paths; json_ld scripts that fail to parse are reported as \
                 parse_errors/parse_error_first, and if every ld+json script fails the call errors instead of \
-                returning empty). Optional schema (type/properties/items/required only) and required \
+                returning empty; for css, fields[].selector syntax is validated and invalid selectors are \
+                reported as field_errors/field_error_first (count/first, 0/null when valid), and if no rows \
+                match while field errors exist the call errors instead of returning silent nulls/empty). \
+                Optional schema (type/properties/items/required only) and required \
                 drop invalid rows; counts are returned. Returns {job_id,rows,row_count,truncated,dropped_schema,\
                 dropped_required,duplicates_removed}."
                 .into(),
@@ -1770,6 +1818,70 @@ mod tests {
         // Malformed shape: actionable error, no panic.
         assert!(json_ld_rows(&json!("nope")).is_err());
         assert!(json_ld_rows(&json!(42)).is_err());
+    }
+
+    #[test]
+    fn css_rows_partial_all_invalid_bare_and_zero() {
+        let bad = "f: invalid selector \"input[value=\\\"unbalanced\"";
+        // All-error (no rows): actionable bail naming count + first bad selector, never silent.
+        let err = css_rows(&json!({ "rows": [], "field_errors": [bad] })).unwrap_err().to_string();
+        assert!(err.contains("css: 1 field selector(s) invalid"), "{err}");
+        assert!(err.contains(bad), "{err}");
+        assert!(err.contains("fields[].selector"), "{err}");
+        // Partial: rows proceed, errors carried for the caller to report as field_errors.
+        let (rows, errs) = css_rows(&json!({ "rows": [{ "f": null }], "field_errors": [bad] })).unwrap();
+        assert_eq!(Value::Array(rows), json!([{ "f": null }]));
+        assert_eq!(errs, vec![bad.to_string()]);
+        // Bare array tolerated (xpath/other shapes unchanged): rows, no errors.
+        let (rows, errs) = css_rows(&json!([{ "f": "x" }])).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(errs.is_empty());
+        let (rows, errs) = json_ld_rows(&json!([{ "name": "Gamma" }])).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(errs.is_empty());
+        // Zero errors is fine, including zero rows (selector matched nothing).
+        let (rows, errs) = css_rows(&json!({ "rows": [], "field_errors": [] })).unwrap();
+        assert!(rows.is_empty() && errs.is_empty());
+        let (rows, errs) = css_rows(&json!({ "rows": [{ "f": "x" }], "field_errors": [] })).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(errs.is_empty());
+        // Malformed shape: actionable error, no panic.
+        assert!(css_rows(&json!("nope")).is_err());
+        assert!(css_rows(&json!(42)).is_err());
+    }
+
+    #[test]
+    fn css_expr_validates_field_selectors_xpath_expr_unchanged_shape() {
+        let req = parse_extract(&json!({
+            "tab": 1,
+            "css": ".item",
+            "fields": [{ "name": "f", "selector": "input[value=\"unbalanced" }],
+        }))
+        .unwrap();
+        let expr = extract_expr(&req).unwrap();
+        // Syntax validation without evaluating page code beyond queries.
+        assert!(expr.contains("typeof CSS.supports==='function'"), "{expr}");
+        assert!(expr.contains("CSS.supports('selector('+f.selector+')')"), "{expr}");
+        assert!(expr.contains("document.querySelector(f.selector)"), "fallback: {expr}");
+        // Per-field query wrapped in try/catch collecting into ferrs.
+        assert!(expr.contains("try{n=el.querySelector(f.selector);}catch(e)"), "{expr}");
+        assert!(expr.contains("ferrs.push"), "{expr}");
+        // Structured css return.
+        assert!(expr.contains("return {rows:"), "{expr}");
+        assert!(expr.contains("field_errors:ferrs"), "{expr}");
+        // XPath: no CSS.supports validation, bare-array return kept; invalid field query
+        // rethrows (no ferrs in scope) so evaluate still errors instead of silent nulls.
+        let req = parse_extract(&json!({
+            "tab": 1,
+            "xpath": "//div",
+            "fields": [{ "name": "f", "selector": "span" }],
+        }))
+        .unwrap();
+        let expr = extract_expr(&req).unwrap();
+        assert!(!expr.contains("CSS.supports"), "{expr}");
+        assert!(!expr.contains("field_errors:ferrs"), "{expr}");
+        assert!(expr.contains("return out;"), "{expr}");
+        assert!(expr.contains("if(typeof ferrs==='undefined')throw e;"), "{expr}");
     }
 
     #[test]
