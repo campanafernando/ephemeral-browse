@@ -1,3 +1,5 @@
+Fork não-oficial de anomalyco/browse @8901003 (MIT) — ephemeral-browse; extensão/protocolo upstream intocados na v1; ver LICENSE
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.png">
   <img src="assets/banner-light.png" alt="browse: let your AI agents use your real browser. An isometric desk computer whose screen shows a web browser with an agent's tab group, cabled to a small relay box.">
