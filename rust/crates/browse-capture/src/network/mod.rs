@@ -3,7 +3,8 @@
 
 mod model;
 
-pub use model::{CapturedEntry, finish};
+#[allow(unused_imports)] // CapturedBody is used by scrape's tests.
+pub use model::{CapturedBody, CapturedEntry, CapturedRequest, CapturedResponse, finish};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex as SyncMutex, Weak};
@@ -21,7 +22,7 @@ use tokio::sync::{Semaphore, oneshot};
 use crate::redaction::Header;
 use crate::state::{BusyGuard, TaskGuard};
 use crate::{arg_action, arg_bool, arg_int, arg_str, bail_user, json_output, respond, state, tab_schema, target_tab};
-use model::{Budget, CapturedRequest, CapturedResponse, MAX_ENTRIES, body_can_fit, content_type, is_returnable_mime_type};
+use model::{Budget, MAX_ENTRIES, body_can_fit, content_type, is_returnable_mime_type};
 
 const DEFAULT_MAX_DURATION_MS: i64 = 30 * 60_000;
 const MAX_FINALIZERS: usize = 4;
@@ -31,6 +32,18 @@ pub(crate) struct NetworkState {
     active: Option<Active>,
     ended: Option<String>,
     ended_result: Option<Value>,
+    // Raw entries of the last finished capture, kept so network_har can snapshot them after stop.
+    last_entries: Option<Vec<CapturedEntry>>,
+}
+
+impl NetworkState {
+    /// Entries captured so far (running capture) or from the last finished one; None if no capture ever ran.
+    pub(crate) fn snapshot_entries(&self) -> Option<Vec<CapturedEntry>> {
+        if let Some(active) = &self.active {
+            return Some(active.shared.inner.lock().unwrap().entries.clone());
+        }
+        self.last_entries.clone()
+    }
 }
 
 struct Active {
@@ -510,12 +523,14 @@ async fn start(ctx: &ToolContext, args: &Value) -> anyhow::Result<ToolOutput> {
                 "it reached its maximum duration of {} s (maxDurationMs), and what it captured was discarded",
                 max_duration / 1000
             ));
+            network.last_entries = None;
         }
     });
     let now = browse_core::time::now_ms();
     let ends_at = browse_core::time::iso(now.saturating_add(max_duration as u64));
     network.ended = None;
     network.ended_result = None;
+    network.last_entries = None;
     network.active = Some(Active {
         tab,
         started_at: browse_core::time::iso(now),
@@ -539,6 +554,7 @@ async fn end_with_tab(weak: Weak<state::CaptureState>, shared: Arc<Shared>, reas
     active.stop_tx.take();
     active.events_task.take();
     let entries = active.shared.drain(&format!("the capture ended before the request completed: {reason}")).await;
+    network.last_entries = Some(entries.clone());
     let mut result = stop_result(&active, entries).await;
     result["endedBecause"] = json!(reason);
     network.ended = Some(reason);
@@ -591,6 +607,7 @@ async fn stop(ctx: &ToolContext, args: &Value) -> anyhow::Result<ToolOutput> {
     };
     let sub = active.stop_events().await;
     let entries = active.shared.drain("the capture stopped before the request completed").await;
+    network.last_entries = Some(entries.clone());
     if let Some(sub) = sub {
         sub.stop().await;
     }
@@ -652,6 +669,7 @@ impl Tool for NetworkTool {
                         let mut network = capture.network.lock().await;
                         let cancelled = network.active.take().is_some() || network.ended_result.take().is_some();
                         network.ended = None;
+                        network.last_entries = None;
                         json_output(&json!({ "cancelled": cancelled }))
                     }
                 }

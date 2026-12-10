@@ -10,7 +10,7 @@ const INSTRUCTIONS: &str = include_str!("instructions.md");
 const EXECUTE_INSTRUCTIONS: &str = include_str!("instructions-execute.md");
 const EXECUTE: &str = "execute";
 /// What clients without a code mode see: `execute` for the browser work, and the tools to look around and clean up.
-const EXECUTE_SURFACE: &[&str] = &[EXECUTE, "status", "tabs"];
+const EXECUTE_SURFACE: &[&str] = &[EXECUTE, "status", "tabs", "job_status", "job_cancel"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Surface {
