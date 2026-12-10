@@ -1,10 +1,10 @@
 # Research — web patterns for browser-agent scraping
 
+> Fork addendum (ephemeral-browse): describes modifications to upstream `anomalyco/browse` @ `8901003`. Upstream code and documentation remain under the MIT License in `LICENSE` (© 2025 opencode). This addendum © 2026 ephemeral-browse contributors, MIT License.
+
 - Upstream pin: `anomalyco/browse` dev @ `890100386ccc4fd6de7d57cdfeebb604e16d7015` (`8901003`)
 - Fork head: `bdd22a5` (`ephemeral-v1`)
 - Date: 2026-12-10 (all web accesses this date unless noted)
-- Attribution: MIT upstream `anomalyco/browse`, `Copyright (c) 2025 opencode`
-  (`LICENSE:1-21`); fork `ephemeral-browse`, not official.
 - Source: lane `web-research/report.md` (websearch/webfetch only; no browser
   MCP, account, target scraping, secret/PII). `REC` = recommendation/
   inference for this project, not a web fact.

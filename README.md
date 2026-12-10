@@ -63,6 +63,8 @@ follows below, unchanged.
 
 Fork docs: [scope-v1](docs/scope-v1.md) · [release notes (ephemeral-v1)](docs/release-notes-ephemeral-v1.md) · [research-code](docs/research-code.md) · [research-web](docs/research-web.md) · [limits-stress](docs/limits-stress.md).
 
+Attribution and license: see [NOTICE](NOTICE) and [LICENSE](LICENSE).
+
 ## Install
 
 ```sh

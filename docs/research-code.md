@@ -1,10 +1,10 @@
 # Research — code map (upstream pin + fork delta)
 
+> Fork addendum (ephemeral-browse): describes modifications to upstream `anomalyco/browse` @ `8901003`. Upstream code and documentation remain under the MIT License in `LICENSE` (© 2025 opencode). This addendum © 2026 ephemeral-browse contributors, MIT License.
+
 - Upstream pin: `anomalyco/browse` dev @ `890100386ccc4fd6de7d57cdfeebb604e16d7015` (`8901003`)
 - Fork head: `bdd22a5` (`ephemeral-v1`)
 - Date: 2026-12-10
-- Attribution: MIT, `Copyright (c) 2025 opencode` (`LICENSE:1-21`). Fork of
-  `anomalyco/browse`; not official, no upstream endorsement claimed.
 - Sources: lane `code-research/report.md` (static read @ pin, no build that wave);
   fork delta from `build-f3/report.md`, `build-f4/report.md` @ `71d2a55` and
   follow-up fixes to `bdd22a5` (see §7). Paths below are repo-relative.

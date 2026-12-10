@@ -6,6 +6,8 @@
 > release. One clearly-marked T8 sentence slot remains for the diagnostic
 > lane that runs before tagging.
 
+> Fork addendum (ephemeral-browse): describes modifications to upstream `anomalyco/browse` @ `8901003`. Upstream code and documentation remain under the MIT License in `LICENSE` (© 2025 opencode). This addendum © 2026 ephemeral-browse contributors, MIT License.
+
 Unofficial fork release of the upstream `browse` MCP server/relay, based on
 **`anomalyco/browse` 0.3.1 @ `890100386ccc4fd6de7d57cdfeebb604e16d7015`**
 (`fix(extension): tab list lookups no longer restart the idle close clock (#542)`),
@@ -20,7 +22,8 @@ plus 5 scrape/job tools and 3 fix themes on branch `ephemeral-v1` @
   unchanged in v1 (see Limitations).
 - Based on `anomalyco/browse` @ `8901003`, package version **0.3.1**, MIT
   License, Copyright (c) 2025 opencode (upstream `LICENSE`, kept intact in
-  this fork). Fork additions are MIT under the same license terms.
+  this fork). Fork additions are MIT under the same license terms
+  (see [NOTICE](../NOTICE)).
 - The upstream Chrome extension (protocol v3) is **not** forked in v1: use the
   upstream extension artifact as-is. Only the Rust engine/MCP/relay binary
   differs.

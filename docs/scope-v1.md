@@ -1,10 +1,10 @@
 # Scope v1 — decisions D1–D6, checkpoints, verdict weights
 
+> Fork addendum (ephemeral-browse): describes modifications to upstream `anomalyco/browse` @ `8901003`. Upstream code and documentation remain under the MIT License in `LICENSE` (© 2025 opencode). This addendum © 2026 ephemeral-browse contributors, MIT License.
+
 - Upstream pin: `anomalyco/browse` dev @ `890100386ccc4fd6de7d57cdfeebb604e16d7015` (`8901003`)
 - Fork head: `bdd22a5` (`ephemeral-v1`)
 - Date: 2026-12-10
-- Attribution: MIT upstream `anomalyco/browse`, `Copyright (c) 2025 opencode`
-(`LICENSE:1-21`); fork `ephemeral-browse`, not official.
 - Sources: lane `scope-v1/report.md` (decisions) + `addendum-protocol.md`;
 inputs `code-research`, `web-research`, `limits-stress`, `rust-stack-research` reports. Status column updated to `bdd22a5` from orchestrator-verified lane reports
 (handoff README lane table). **DECISÃO** marks binding choices, not options. Release-prep update (docs-only commit on top of `bdd22a5`; Rust code/binary unchanged): §2.1/§10 record the executed F5/CP5 verdict; §11 records the selector-validation residual.
