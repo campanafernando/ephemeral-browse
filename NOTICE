@@ -1,0 +1,44 @@
+ephemeral-browse — attribution & notice
+=======================================
+
+Upstream basis
+--------------
+This repository is an unofficial fork of the "browse" browser-automation
+MCP server / relay:
+
+  anomalyco/browse
+  commit 890100386ccc4fd6de7d57cdfeebb604e16d7015
+  Copyright (c) 2025 opencode
+  Licensed under the MIT License (see LICENSE, included verbatim).
+
+This fork
+---------
+Modifications in this fork are by the ephemeral-browse contributors:
+
+  Copyright (c) 2026 ephemeral-browse contributors
+  Licensed under the MIT License (see LICENSE).
+
+Modification summary (v1)
+-------------------------
+Only the Rust engine is modified in v1:
+  - added tools: extract, network_har, download, job_status, job_cancel
+  - hardening fixes in the capture/extraction paths
+The upstream Chrome extension, protocol v3 and the OPENCODE_BROWSER_*
+environment variables are unchanged in v1. The documents under docs/
+are fork addenda describing these modifications; each carries the
+fork-addendum header that states its attribution and license.
+
+Trademark / non-affiliation
+---------------------------
+This fork is not affiliated with, endorsed by, or sponsored by
+OpenCode / anomalyco. "OpenCode" and the upstream names and logos
+belong to their respective owners. The name "ephemeral-browse"
+refers only to this fork's engine binary; it does not denote the
+upstream product, extension, or documentation.
+
+License obligations
+-------------------
+LICENSE is included verbatim, and the upstream copyright notice
+above is preserved. Under the MIT License, copies or substantial
+portions of this software must include the applicable copyright
+notice and license terms (see LICENSE and this NOTICE).

@@ -264,6 +264,14 @@ async fn every_capture_needs_a_tab() {
     for tool in crate::tools() {
         let name = tool.spec().name;
         let required = tool.spec().input_schema["required"].clone();
+        if matches!(name.as_str(), "job_status" | "job_cancel") {
+            // Job supervision tools address a job_id, not a tab.
+            assert!(required.as_array().is_some_and(|r| r.contains(&json!("job_id"))), "{name} requires job_id in its schema");
+            let (error, text) = call(&ctx, tool.as_ref(), json!({ "action": "status", "tab": null })).await;
+            assert!(error, "{name}");
+            assert!(text.as_str().is_some_and(|t| t.contains("job_id")), "{name}: {text}");
+            continue;
+        }
         assert!(required.as_array().is_some_and(|r| r.contains(&json!("tab"))), "{name} requires tab in its schema");
         let action = if name == "console" { "read" } else { "status" };
         let (error, text) = call(&ctx, tool.as_ref(), json!({ "action": action, "baseline": "x.png", "tab": null })).await;

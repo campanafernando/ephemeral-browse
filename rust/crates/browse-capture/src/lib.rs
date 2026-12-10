@@ -24,6 +24,7 @@ mod pdf;
 pub mod pixeldiff;
 pub mod redaction;
 mod recording;
+mod scrape;
 mod screencast;
 mod screenshot;
 mod state;
@@ -33,6 +34,7 @@ mod testing;
 mod unit_tests;
 
 pub fn tools() -> Vec<Arc<dyn Tool>> {
+    let scrape_store = scrape::JobStore::new();
     vec![
         Arc::new(screenshot::ScreenshotTool),
         Arc::new(screenshot::ScreenshotDiffTool),
@@ -40,6 +42,11 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(network::NetworkTool),
         Arc::new(console::ConsoleTool),
         Arc::new(recording::RecordingTool),
+        Arc::new(scrape::ExtractTool { store: scrape_store.clone() }),
+        Arc::new(scrape::NetworkHarTool { store: scrape_store.clone() }),
+        Arc::new(scrape::DownloadTool { store: scrape_store.clone() }),
+        Arc::new(scrape::JobStatusTool { store: scrape_store.clone() }),
+        Arc::new(scrape::JobCancelTool { store: scrape_store }),
     ]
 }
 

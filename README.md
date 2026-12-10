@@ -18,6 +18,53 @@ prompt, a payment), they hand the tab back to you and continue once you click **
 It works in Chrome, Edge, Brave, Arc, Helium, Vivaldi, Opera and Chromium (via the extension), and in Firefox, Firefox
 Developer Edition and Firefox Nightly (beta, directly over WebDriver BiDi, no extension needed).
 
+## ephemeral-browse additions (this fork)
+
+This repository is an unofficial fork of `anomalyco/browse` 0.3.1 @ `8901003`
+(MIT, see `LICENSE`). The upstream extension, protocol v3 and `OPENCODE_BROWSER_*`
+env vars are unchanged in v1; only the Rust engine/MCP/relay binary differs.
+The 26 visible upstream tools are preserved byte-identical. Five scrape/job
+tools are added on top:
+
+| Tool | What it does | Surface / limits |
+|---|---|---|
+| `extract` | CSS/XPath/JSON-LD extraction with optional `fields[]` columns, JSON-Schema subset, `required[]`, dedupe | Plain; ≤1000 rows, ≤5 MiB output |
+| `network_har` | Redacted HAR 1.2 export of the existing tab capture (`pending`/`omissions` reported) | Plain; ≤25 MB export |
+| `download` | Same-origin file download into file roots via in-page fetch, atomic `.part` + rename, sha256 returned | Plain; same-origin only, ≤5 MiB |
+| `job_status` | Scrape-job status by `job_id` (`running\|completed\|failed\|cancelled\|input_required`) | Plain + Execute; in-memory, last 128 |
+| `job_cancel` | Cooperative cancel of a running scrape job (idempotent on finished jobs) | Plain + Execute |
+
+### Build from source (fork)
+
+```sh
+git clone https://github.com/campanafernando/ephemeral-browse.git
+cd ephemeral-browse
+git checkout ephemeral-v1   # branch; post-release: tags/ephemeral-v1
+cd rust
+cargo build --release   # rust/target/release/browse
+```
+
+The internal binary name stays `browse` (upstream `[[bin]]`, version 0.3.1);
+release packages rename the copied file to `ephemeral-browse` only.
+Requires Rust 1.99.1 (upstream CI pin). There is no npm package or
+auto-update for this fork in v1.
+
+Known v1 limitations: scrape jobs live in memory and are lost on relay
+restart; the per-tab lease covers only the five new tools (legacy tools on
+the same tab may still interleave); `download` is same-origin only (≤5 MiB).
+
+### Attribution / license
+
+Based on `anomalyco/browse` (https://github.com/anomalyco/browse) @
+`890100386ccc4fd6de7d57cdfeebb604e16d7015`, MIT License, Copyright (c) 2025
+opencode — see `LICENSE`, kept intact. This fork is not official and is not
+affiliated with or endorsed by Anomaly/opencode. Upstream documentation
+follows below, unchanged.
+
+Fork docs: [scope-v1](docs/scope-v1.md) · [release notes (ephemeral-v1)](docs/release-notes-ephemeral-v1.md) · [research-code](docs/research-code.md) · [research-web](docs/research-web.md) · [limits-stress](docs/limits-stress.md).
+
+Attribution and license: see [NOTICE](NOTICE) and [LICENSE](LICENSE).
+
 ## Install
 
 ```sh
