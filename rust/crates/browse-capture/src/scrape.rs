@@ -510,6 +510,68 @@ struct ExtractReq {
     idempotency_key: Option<String>,
 }
 
+/// Structural CSS selector validation (Rust-side, before any page eval): empty selector,
+/// unclosed/unmatched quote, `[]` or `()`, unquoted `{`/`}`, and a trailing combinator or
+/// selector-list comma. NOT full CSS grammar — balanced-but-invalid selectors (e.g. `..foo`)
+/// pass here and are caught by the in-page `CSS.supports`/querySelector try-catch layers
+/// (field_errors for css fields, actionable page error for a bad main selector).
+fn validate_css_selector(sel: &str, ctx: &str) -> anyhow::Result<()> {
+    let trimmed = sel.trim();
+    if trimmed.is_empty() {
+        bail_user!("{ctx} invalid css selector {sel:?}: empty selector");
+    }
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let mut brackets: i32 = 0;
+    let mut parens: i32 = 0;
+    for ch in trimmed.chars() {
+        if let Some(q) = quote {
+            if escaped {
+                escaped = false;
+            } else if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '[' => brackets += 1,
+            ']' => {
+                brackets -= 1;
+                if brackets < 0 {
+                    bail_user!("{ctx} invalid css selector {sel:?}: unmatched ']'");
+                }
+            }
+            '(' => parens += 1,
+            ')' => {
+                parens -= 1;
+                if parens < 0 {
+                    bail_user!("{ctx} invalid css selector {sel:?}: unmatched ')'");
+                }
+            }
+            '{' | '}' => bail_user!("{ctx} invalid css selector {sel:?}: unquoted {ch:?}"),
+            _ => {}
+        }
+    }
+    if quote.is_some() {
+        bail_user!("{ctx} invalid css selector {sel:?}: unclosed quote");
+    }
+    if brackets > 0 {
+        bail_user!("{ctx} invalid css selector {sel:?}: unclosed '['");
+    }
+    if parens > 0 {
+        bail_user!("{ctx} invalid css selector {sel:?}: unclosed '('");
+    }
+    if let Some(last) = trimmed.chars().last() {
+        if matches!(last, '>' | '+' | '~' | ',') {
+            bail_user!("{ctx} invalid css selector {sel:?}: trailing combinator or selector-list terminator {last:?}");
+        }
+    }
+    Ok(())
+}
+
 fn parse_extract(args: &Value) -> anyhow::Result<ExtractReq> {
     let tab = target_tab(args)?;
     let css = arg_str(args, "css")?.map(str::to_string);
@@ -556,6 +618,18 @@ fn parse_extract(args: &Value) -> anyhow::Result<ExtractReq> {
         }
         Source::JsonLd
     };
+    if let Source::Css(selector) = &source {
+        validate_css_selector(selector, "css")?;
+    }
+    // fields[].selector is a CSS query for css+xpath sources (ROW_JS get); json_ld fields
+    // are dotted paths, not selectors, so they are not validated here.
+    if !matches!(source, Source::JsonLd) {
+        for field in &fields {
+            if let Some(selector) = &field.selector {
+                validate_css_selector(selector, &format!("fields[{}]", field.name))?;
+            }
+        }
+    }
     let schema = match args.get("schema") {
         None | Some(Value::Null) => None,
         Some(schema) => {
@@ -1401,9 +1475,13 @@ impl Tool for ExtractTool {
                 one of css, xpath or json_ld:true. fields:[{name,selector,attr}] optional (default: one text column; \
                 json_ld fields are dotted paths; json_ld scripts that fail to parse are reported as \
                 parse_errors/parse_error_first, and if every ld+json script fails the call errors instead of \
-                returning empty; for css, fields[].selector syntax is validated and invalid selectors are \
-                reported as field_errors/field_error_first (count/first, 0/null when valid), and if no rows \
-                match while field errors exist the call errors instead of returning silent nulls/empty). \
+                returning empty; css selectors (main css and, for css/xpath, fields[].selector) get \
+                structural validation in Rust before any page eval (empty/unclosed quote or bracket or \
+                paren/unquoted brace/trailing combinator is an actionable error; this is structural, \
+                not full CSS grammar — grammar errors are still reported in-page); for css, invalid \
+                selectors are reported as field_errors/field_error_first (count/first, 0/null when \
+                valid), and if no rows match while field errors exist the call errors instead of \
+                returning silent nulls/empty). \
                 Optional schema (type/properties/items/required only) and required \
                 drop invalid rows; counts are returned. Returns {job_id,rows,row_count,truncated,dropped_schema,\
                 dropped_required,duplicates_removed}."
@@ -1851,11 +1929,86 @@ mod tests {
     }
 
     #[test]
+    fn css_selector_structure_valid_and_invalid() {
+        for valid in [
+            "input[value=\"x\"]",
+            "div > .a:hover",
+            ":not(.a, .b)",
+            "a[href^=\"https://x\"] > span::before",
+            "input[data-q=\"a\\\"b\"]",
+        ] {
+            assert!(validate_css_selector(valid, "css").is_ok(), "valid: {valid:?}");
+        }
+        for (invalid, reason) in [
+            ("input[value=\"unbalanced", "unclosed quote"),
+            ("div[attr", "unclosed '['"),
+            (":not(.a", "unclosed '('"),
+            ("div >", "trailing"),
+            ("div,", "trailing"),
+            ("", "empty"),
+            ("div}", "unquoted"),
+        ] {
+            let err = validate_css_selector(invalid, "css").unwrap_err().to_string();
+            assert!(err.contains("css invalid css selector"), "{err}");
+            assert!(err.contains(&format!("{invalid:?}")), "{err}");
+            assert!(err.contains(reason), "{err}");
+        }
+    }
+
+    #[test]
+    fn parse_extract_rejects_structurally_bad_selectors_before_page_eval() {
+        // T7 step0 exact case: unbalanced-quote field selector under css source.
+        let err = parse_extract(&json!({
+            "tab": 1,
+            "css": "li.r",
+            "fields": [{ "name": "f", "selector": "input[value=\"unbalanced" }],
+        }))
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("fields[f]"), "{err}");
+        assert!(err.contains("unbalanced"), "{err}");
+        assert!(err.contains("unclosed quote"), "{err}");
+        // Bad MAIN css selector.
+        let err = parse_extract(&json!({ "tab": 1, "css": "input[value=\"unbalanced" })).err().unwrap().to_string();
+        assert!(err.contains("css invalid css selector"), "{err}");
+        assert!(err.contains("unclosed quote"), "{err}");
+        // xpath source: fields selectors are css queries, so they are validated too.
+        let err = parse_extract(&json!({
+            "tab": 1,
+            "xpath": "//li",
+            "fields": [{ "name": "f", "selector": "div>" }],
+        }))
+        .err()
+        .unwrap()
+        .to_string();
+        assert!(err.contains("fields[f]"), "{err}");
+        assert!(err.contains("div>"), "{err}");
+        assert!(err.contains("trailing"), "{err}");
+        // json_ld: field selectors are dotted paths, not validated as CSS.
+        let req = parse_extract(&json!({
+            "tab": 1,
+            "json_ld": true,
+            "fields": [{ "name": "a", "selector": "a.b" }],
+        }))
+        .unwrap();
+        assert!(matches!(req.source, Source::JsonLd));
+        // Balanced-but-grammar-invalid passes Rust (JS layer catches it in-page).
+        assert!(parse_extract(&json!({
+            "tab": 1,
+            "css": ".item",
+            "fields": [{ "name": "f", "selector": "..foo" }],
+        }))
+        .is_ok());
+    }
+
+    #[test]
     fn css_expr_validates_field_selectors_xpath_expr_unchanged_shape() {
+        // `..foo` is structurally balanced (passes Rust) but grammar-invalid (JS layers catch it).
         let req = parse_extract(&json!({
             "tab": 1,
             "css": ".item",
-            "fields": [{ "name": "f", "selector": "input[value=\"unbalanced" }],
+            "fields": [{ "name": "f", "selector": "..foo" }],
         }))
         .unwrap();
         let expr = extract_expr(&req).unwrap();
