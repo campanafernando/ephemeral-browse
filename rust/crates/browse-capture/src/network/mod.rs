@@ -44,6 +44,15 @@ impl NetworkState {
         }
         self.last_entries.clone()
     }
+
+    /// Requests started but not yet committed as entries: still awaiting their finish event (`inner.pending`)
+    /// plus finished ones whose async finalizer has not pushed yet (`in_flight`). 0 when no capture is active
+    /// (none ever ran, or ended and was finalized into `last_entries`).
+    pub(crate) fn pending_count(&self) -> usize {
+        self.active.as_ref().map_or(0, |active| {
+            *active.shared.in_flight.borrow() + active.shared.inner.lock().unwrap().pending.len()
+        })
+    }
 }
 
 struct Active {
@@ -827,5 +836,34 @@ mod tests {
             .expect("the redirect hop");
         assert_eq!(hop["response"]["status"], json!(302), "{stopped}");
         assert!(hop.get("failure").is_none(), "{stopped}");
+    }
+
+    /// pending_count: unfinalized = awaiting finish (`inner.pending`) + finalizer in flight; 0 with no capture.
+    #[tokio::test]
+    async fn pending_count_tracks_unfinalized_requests_until_finalizer_pushes() {
+        assert_eq!(NetworkState::default().pending_count(), 0);
+        let cdp = FakeCdp::new();
+        let ctx = context(cdp.clone(), vec![]);
+        let network = network_tool();
+        assert!(!call(&ctx, network.as_ref(), json!({ "action": "start" })).await.0);
+        let capture = state::get(&ctx, 1).await.unwrap();
+        assert_eq!(capture.network.lock().await.pending_count(), 0);
+        // Block the finalizers so a finished entry stays unpushed (same trick as the stop test above).
+        let shared = capture.network.lock().await.active.as_ref().unwrap().shared.clone();
+        let busy = shared.finalizers.acquire_many(MAX_FINALIZERS as u32).await.unwrap();
+        sent(&cdp, "1", "http://a/api");
+        settle().await;
+        assert_eq!(capture.network.lock().await.pending_count(), 1, "awaiting finish");
+        let api = json!({ "status": 200, "statusText": "OK", "headers": { "content-type": "application/json" } });
+        cdp.emit("Network.responseReceived", json!({ "requestId": "1", "response": api }), None);
+        cdp.emit("Network.loadingFinished", json!({ "requestId": "1" }), None);
+        settle().await;
+        assert_eq!(capture.network.lock().await.pending_count(), 1, "finalizer blocked, entry unpushed");
+        drop(busy);
+        settle().await;
+        assert_eq!(capture.network.lock().await.pending_count(), 0, "finalizer pushed");
+        let (error, stopped) = call(&ctx, network.as_ref(), json!({ "action": "stop" })).await;
+        assert!(!error, "{stopped}");
+        assert_eq!(capture.network.lock().await.pending_count(), 0, "ended and finalized");
     }
 }

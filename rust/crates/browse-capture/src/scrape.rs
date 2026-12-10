@@ -1035,6 +1035,22 @@ fn har_entries_len(har: &Value) -> usize {
     har.get("log").and_then(|log| log.get("entries")).and_then(Value::as_array).map_or(0, Vec::len)
 }
 
+/// Polls `pending` every 25 ms until it reaches 0, the token is cancelled, or `deadline` passes; returns the
+/// last observed count (>0 only on timeout/cancel). Callers that export must report that count, never swallow it.
+async fn wait_pending_drain<F, Fut>(token: &CancelToken, deadline: Instant, mut pending: F) -> usize
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = usize>,
+{
+    loop {
+        let count = pending().await;
+        if count == 0 || token.is_cancelled() || Instant::now() >= deadline {
+            return count;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
 async fn execute_har(
     ctx: &ToolContext,
     req: &HarReq,
@@ -1042,10 +1058,23 @@ async fn execute_har(
     deadline: Instant,
 ) -> anyhow::Result<Value> {
     is_cancelled_or_timed_out(token, deadline, "network_har")?;
-    let entries = {
+    // Drain-before-export: a finished request is committed asynchronously (finalizer fetches bodies, then
+    // pushes), so an immediate snapshot can silently miss it under load. Wait (bounded) for the capture to
+    // reach zero unfinalized requests; on timeout the snapshot below still exports, with pending>0 visible.
+    let drain_deadline = (Instant::now() + Duration::from_secs(10)).min(deadline);
+    let tab = req.tab;
+    wait_pending_drain(token, drain_deadline, move || async move {
+        match state::get(ctx, tab).await {
+            Ok(capture) => capture.network.lock().await.pending_count(),
+            Err(_) => 0,
+        }
+    })
+    .await;
+    is_cancelled_or_timed_out(token, deadline, "network_har")?;
+    let (entries, pending) = {
         let capture = state::get(ctx, req.tab).await?;
         let network = capture.network.lock().await;
-        network.snapshot_entries()
+        (network.snapshot_entries(), network.pending_count())
     };
     let Some(entries) = entries else {
         bail_user!(
@@ -1076,6 +1105,7 @@ async fn execute_har(
         "sha256": sha256,
         "truncated": truncated,
         "omissions": omissions,
+        "pending": pending,
     }))
 }
 
@@ -1384,8 +1414,10 @@ impl Tool for NetworkHarTool {
             name: "network_har".into(),
             description: "Export this tab's existing network capture (started with the network tool, action=start) as a \
                 redacted HAR 1.2 file in the file roots. Does not start or stop capture; errors if no capture has run. \
-                Credentials are always redacted (headers, URL, bodies). Returns {job_id,path,entries,bytes,sha256,truncated,omissions} \
-                where omissions counts bodies dropped during redaction."
+                Waits up to 10 s for in-flight capture finalizers to land before exporting. \
+                Credentials are always redacted (headers, URL, bodies). Returns {job_id,path,entries,bytes,sha256,truncated,omissions,pending} \
+                where omissions counts bodies dropped during redaction and pending counts capture requests not yet finalized \
+                at export (0 normally; >0 means the wait timed out and the HAR may be partial)."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -1782,5 +1814,33 @@ mod tests {
         assert!(ensure_same_origin("https://ex.com/a", "https://ex.com/f").is_ok());
         assert!(ensure_same_origin("https://ex.com/a", "https://other.test/f").is_err());
         assert!(resolve_url("about:blank", "/f").is_err());
+    }
+
+    #[tokio::test]
+    async fn wait_pending_drain_reaches_zero_times_out_and_stops_on_cancel() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        // Decreasing fake counter: 2, 1, 0 — returns 0 quickly, well before the deadline.
+        let counter = Arc::new(AtomicUsize::new(3));
+        let started = Instant::now();
+        let count = wait_pending_drain(&CancelToken::new(), Instant::now() + Duration::from_secs(30), || {
+            let counter = counter.clone();
+            async move { counter.fetch_sub(1, Ordering::SeqCst).saturating_sub(1) }
+        })
+        .await;
+        assert_eq!(count, 0);
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        // Never-decreasing fake: returns the last count at the deadline, not earlier.
+        let started = Instant::now();
+        let count = wait_pending_drain(&CancelToken::new(), Instant::now() + Duration::from_millis(80), || async { 2 }).await;
+        assert_eq!(count, 2);
+        assert!(started.elapsed() >= Duration::from_millis(80), "{:?}", started.elapsed());
+        assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+        // Cancelled token: stops immediately with the last count.
+        let token = CancelToken::new();
+        token.cancel();
+        let started = Instant::now();
+        let count = wait_pending_drain(&token, Instant::now() + Duration::from_secs(30), || async { 5 }).await;
+        assert_eq!(count, 5);
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
     }
 }
