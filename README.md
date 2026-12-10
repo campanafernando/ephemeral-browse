@@ -1,5 +1,16 @@
 Fork não-oficial de anomalyco/browse @8901003 (MIT) — ephemeral-browse; extensão/protocolo upstream intocados na v1; ver LICENSE
 
+> **Resumo rápido — o que este fork faz de diferente**
+> Este fork mantém o `browse` upstream **inteiro** (26 tools, extensão,
+> relay, handoff — nada removido) e adiciona 5 tools de scraping ao
+> binário Rust: `extract` (CSS/XPath/JSON-LD estruturado), `network_har`
+> (HAR redigido), `download` (arquivo same-origin com sha256) e
+> `job_status`/`job_cancel` (supervisão de jobs). Release honesta de
+> **capacidade**: sem alegação de velocidade/leveza (o case real medido
+> não foi mais rápido que o upstream). Detalhes, limites e rollback:
+> `docs/release-notes-ephemeral-v1.md` e `docs/scope-v1.md`; atribuição
+> legal completa no `NOTICE`.
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="assets/banner-dark.png">
   <img src="assets/banner-light.png" alt="browse: let your AI agents use your real browser. An isometric desk computer whose screen shows a web browser with an agent's tab group, cabled to a small relay box.">
