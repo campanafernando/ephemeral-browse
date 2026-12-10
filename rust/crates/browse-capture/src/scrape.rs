@@ -741,6 +741,38 @@ fn process_rows(
     Ok(processed)
 }
 
+/// Unpacks the json_ld JS result `{rows, parse_errors}` (a bare array is tolerated as rows).
+/// Rows present (even with some parse errors) proceed; no rows + parse errors = actionable
+/// `bail_user!` (never silent empty); no rows + no errors = zero ld+json scripts, which is fine.
+fn json_ld_rows(raw: &Value) -> anyhow::Result<(Vec<Value>, Vec<String>)> {
+    let (rows, parse_errors) = if let Some(rows) = raw.as_array() {
+        (rows.clone(), Vec::new())
+    } else if let Some(object) = raw.as_object() {
+        let rows = object.get("rows").and_then(Value::as_array).cloned().unwrap_or_default();
+        let parse_errors = object
+            .get("parse_errors")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .map(|item| item.as_str().map(str::to_string).unwrap_or_else(|| item.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        (rows, parse_errors)
+    } else {
+        bail_user!("json_ld source did not return rows; expected {{rows,parse_errors}} from the page scripts")
+    };
+    if rows.is_empty() && !parse_errors.is_empty() {
+        bail_user!(
+            "json_ld: {} script(s) failed to parse (first: {}); fix or remove the invalid application/ld+json script(s)",
+            parse_errors.len(),
+            parse_errors[0]
+        )
+    }
+    Ok((rows, parse_errors))
+}
+
 const ROW_JS: &str = "const norm=s=>String(s??'').replace(/\\s+/g,' ').trim();\
 const get=(el,f)=>{let n=el;if(f.selector){if(!el||typeof el.querySelector!=='function')return null;n=el.querySelector(f.selector);}if(!n)return null;if(f.attr)return n.getAttribute?n.getAttribute(f.attr):null;return norm(n.innerText??n.textContent??'');};\
 const rowOf=el=>{if(!fields||!fields.length)return{text:norm(el.innerText??el.textContent??'')};const row={};for(const f of fields)row[f.name]=get(el,f);return row;};";
@@ -784,9 +816,9 @@ fn extract_expr(req: &ExtractReq) -> anyhow::Result<String> {
         Source::JsonLd => {
             expr.push_str(&format!("const lim={};const fields={};", req.limit, fields));
             expr.push_str(
-                "const out=[];const pushObj=o=>{if(o&&typeof o==='object'&&!Array.isArray(o)){if(Array.isArray(o['@graph']))o['@graph'].forEach(pushObj);else out.push(o);}};\
-                 document.querySelectorAll('script[type=\"application/ld+json\"]').forEach(s=>{try{const v=JSON.parse(s.textContent);if(Array.isArray(v))v.forEach(pushObj);else pushObj(v);}catch(e){}});\
-                 return out.slice(0,lim).map(o=>{if(!fields||!fields.length)return o;const row={};for(const f of fields){let cur=o;for(const part of String(f.selector||f.name).split('.')){cur=(cur&&typeof cur==='object')?cur[part]:null;if(cur===undefined)cur=null;}row[f.name]=cur;}return row;});})()",
+                "const out=[];const errs=[];const pushObj=o=>{if(o&&typeof o==='object'&&!Array.isArray(o)){if(Array.isArray(o['@graph']))o['@graph'].forEach(pushObj);else out.push(o);}};\
+                 document.querySelectorAll('script[type=\"application/ld+json\"]').forEach(s=>{try{const v=JSON.parse(s.textContent);if(Array.isArray(v))v.forEach(pushObj);else pushObj(v);}catch(e){errs.push(String((e&&e.message)||e));}});\
+                 const rows=out.slice(0,lim).map(o=>{if(!fields||!fields.length)return o;const row={};for(const f of fields){let cur=o;for(const part of String(f.selector||f.name).split('.')){cur=(cur&&typeof cur==='object')?cur[part]:null;if(cur===undefined)cur=null;}row[f.name]=cur;}return row;});return {rows:rows,parse_errors:errs};})()",
             );
         }
     }
@@ -804,12 +836,20 @@ async fn execute_extract(
     let expr = extract_expr(req)?;
     let raw = eval_json(driver.as_ref(), &expr, req.world, "extract", token, deadline).await?;
     is_cancelled_or_timed_out(token, deadline, "extract")?;
+    let (raw, parse_errors) = match &req.source {
+        Source::JsonLd => {
+            let (rows, errs) = json_ld_rows(&raw)?;
+            (Value::Array(rows), errs)
+        }
+        _ => (raw, Vec::new()),
+    };
+    let is_json_ld = matches!(req.source, Source::JsonLd);
     let processed = process_rows(raw, req.limit, req.schema.as_ref(), &req.required, req.dedupe_key.as_deref())?;
     let mut rows = processed.rows;
     let mut truncated = processed.cell_truncated;
     loop {
         let row_count = rows.len();
-        let out = json!({
+        let mut out = json!({
             "kind": "extract",
             "tab": req.tab,
             "status": "completed",
@@ -820,6 +860,15 @@ async fn execute_extract(
             "dropped_required": processed.dropped_required,
             "duplicates_removed": processed.duplicates_removed,
         });
+        if is_json_ld {
+            if let Some(object) = out.as_object_mut() {
+                object.insert("parse_errors".into(), json!(parse_errors.len()));
+                object.insert(
+                    "parse_error_first".into(),
+                    parse_errors.first().map_or(Value::Null, |first| json!(first)),
+                );
+            }
+        }
         if serde_json::to_string(&out)?.len() <= req.max_bytes {
             return Ok(out);
         }
@@ -950,8 +999,8 @@ fn entry_to_har(entry: &CapturedEntry) -> Value {
 }
 
 /// Redacts via the network capture finisher, then maps to HAR 1.2 (serde_json; `har` crate is not vendored).
-fn har_bytes(entries: &[CapturedEntry]) -> anyhow::Result<(Vec<u8>, usize, bool)> {
-    let (redacted, _) = crate::network::finish(entries);
+fn har_bytes(entries: &[CapturedEntry]) -> anyhow::Result<(Vec<u8>, usize, bool, usize)> {
+    let (redacted, omissions) = crate::network::finish(entries);
     let mut har_entries: Vec<Value> = redacted.iter().map(entry_to_har).collect();
     let mut truncated = false;
     loop {
@@ -972,11 +1021,11 @@ fn har_bytes(entries: &[CapturedEntry]) -> anyhow::Result<(Vec<u8>, usize, bool)
         let bytes = serde_json::to_string(&har)?.into_bytes();
         if bytes.len() <= HAR_MAX_BYTES {
             let count = har_entries_len(&har);
-            return Ok((bytes, count, truncated));
+            return Ok((bytes, count, truncated, omissions));
         }
         if har_entries.pop().is_none() {
             let count = 0;
-            return Ok((bytes, count, true));
+            return Ok((bytes, count, true, omissions));
         }
         truncated = true;
     }
@@ -1004,7 +1053,7 @@ async fn execute_har(
         );
     };
     is_cancelled_or_timed_out(token, deadline, "network_har")?;
-    let (bytes, count, truncated) = har_bytes(&entries)?;
+    let (bytes, count, truncated, omissions) = har_bytes(&entries)?;
     let raw = req.path.clone().unwrap_or_else(|| format!("network-{}.har", req.tab));
     let roots = ctx.file_roots.clone();
     let path = tokio::task::spawn_blocking(move || files::output_path(&roots, &raw, "network_har path"))
@@ -1026,6 +1075,7 @@ async fn execute_har(
         "bytes": len,
         "sha256": sha256,
         "truncated": truncated,
+        "omissions": omissions,
     }))
 }
 
@@ -1274,7 +1324,9 @@ impl Tool for ExtractTool {
             name: "extract".into(),
             description: "Extract structured rows from the current page (no navigation, no fetch, no LLM). Pass exactly \
                 one of css, xpath or json_ld:true. fields:[{name,selector,attr}] optional (default: one text column; \
-                json_ld fields are dotted paths). Optional schema (type/properties/items/required only) and required \
+                json_ld fields are dotted paths; json_ld scripts that fail to parse are reported as \
+                parse_errors/parse_error_first, and if every ld+json script fails the call errors instead of \
+                returning empty). Optional schema (type/properties/items/required only) and required \
                 drop invalid rows; counts are returned. Returns {job_id,rows,row_count,truncated,dropped_schema,\
                 dropped_required,duplicates_removed}."
                 .into(),
@@ -1332,7 +1384,8 @@ impl Tool for NetworkHarTool {
             name: "network_har".into(),
             description: "Export this tab's existing network capture (started with the network tool, action=start) as a \
                 redacted HAR 1.2 file in the file roots. Does not start or stop capture; errors if no capture has run. \
-                Credentials are always redacted (headers, URL, bodies). Returns {job_id,path,entries,bytes,sha256,truncated}."
+                Credentials are always redacted (headers, URL, bodies). Returns {job_id,path,entries,bytes,sha256,truncated,omissions} \
+                where omissions counts bodies dropped during redaction."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -1615,7 +1668,14 @@ mod tests {
                     Header { name: "Cookie".into(), value: "sid=FAKECOOKIEvalue123".into() },
                 ],
                 resource_type: "Fetch".into(),
-                body: None,
+                // Unparseable JSON body: redactor cannot check it, so finish() omits it (omissions=1).
+                body: Some(CapturedBody {
+                    size: Some(28),
+                    mime_type: "application/json".into(),
+                    text: Some("{not json FAKE-BODY-SECRET-123".into()),
+                    truncated: false,
+                    omitted: None,
+                }),
                 redirected_from: None,
             },
             response: Some(CapturedResponse {
@@ -1632,11 +1692,12 @@ mod tests {
             }),
             failure: None,
         };
-        let (bytes, count, truncated) = har_bytes(&[entry]).unwrap();
+        let (bytes, count, truncated, omissions) = har_bytes(&[entry]).unwrap();
         let text = String::from_utf8(bytes).unwrap();
         assert_eq!(count, 1);
         assert!(!truncated);
-        for secret in ["FAKE-BEARER-not-a-real-token-123", "FAKECOOKIEvalue123", "sekrit12345"] {
+        assert!(omissions >= 1, "unparseable request body must count as an omission, got {omissions}");
+        for secret in ["FAKE-BEARER-not-a-real-token-123", "FAKECOOKIEvalue123", "sekrit12345", "FAKE-BODY-SECRET-123"] {
             assert!(!text.contains(secret), "{secret} leaked into HAR: {text}");
         }
         let har: Value = serde_json::from_str(&text).unwrap();
@@ -1644,6 +1705,39 @@ mod tests {
         assert_eq!(har["log"]["entries"][0]["request"]["method"], "GET");
         assert_eq!(har["log"]["entries"][0]["response"]["status"], 200);
         assert!(text.contains("[redacted]"), "{text}");
+    }
+
+    #[test]
+    fn json_ld_rows_partial_all_invalid_and_empty() {
+        // All-invalid: actionable error naming count + first parse message, never silent empty.
+        let err = json_ld_rows(&json!({ "rows": [], "parse_errors": ["Unexpected token } in JSON", "also bad"] }))
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("json_ld: 2 script(s) failed to parse"), "{err}");
+        assert!(err.contains("Unexpected token } in JSON"), "{err}");
+        // Partial: rows proceed, errors carried for the caller to report.
+        let (rows, errs) = json_ld_rows(&json!({
+            "rows": [{ "name": "Gamma" }],
+            "parse_errors": ["Unexpected token } in JSON"],
+        }))
+        .unwrap();
+        assert_eq!(Value::Array(rows), json!([{ "name": "Gamma" }]));
+        assert_eq!(errs, vec!["Unexpected token } in JSON".to_string()]);
+        // Valid @graph (already flattened by the JS): unchanged, no errors.
+        let (rows, errs) = json_ld_rows(&json!({
+            "rows": [{ "name": "Gamma", "age": 30 }, { "name": "Delta", "age": 40 }],
+            "parse_errors": [],
+        }))
+        .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0]["name"], "Gamma");
+        assert!(errs.is_empty());
+        // Zero ld+json scripts: empty is fine, not an error.
+        let (rows, errs) = json_ld_rows(&json!({ "rows": [], "parse_errors": [] })).unwrap();
+        assert!(rows.is_empty() && errs.is_empty());
+        // Malformed shape: actionable error, no panic.
+        assert!(json_ld_rows(&json!("nope")).is_err());
+        assert!(json_ld_rows(&json!(42)).is_err());
     }
 
     #[test]
