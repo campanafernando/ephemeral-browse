@@ -66,6 +66,22 @@ Linux binary — verify the field name/effect on the production image before
 deploy. Snapshot files are full-state secrets: mode 0600, encrypted at rest
 in any real deployment.
 
+## Rust `fill_secret` integration against this lab
+
+`browse-page/tests/openbao_it.rs` (test-only, no product OpenBao client) runs a
+real KV v2 read through a test `SecretResolver` and a real headless Chrome
+fill: **6/6** (happy fill, wrong origin/pair, unallowed frame before resolve,
+resolver 403, timeout). Run with the lab and Chrome:
+
+```sh
+OPENBAO_TOKEN_FILE=<lab>/root-token.txt \
+BROWSE_TEST_CHROME=/path/to/chrome \
+cargo test -p browse-page --test openbao_it -- --test-threads=1
+```
+
+It skips when the token file/lab is absent, so the public suite stays
+offline-safe.
+
 ## What this does not prove
 
 Production topology (single-node Raft on a private network, no public

@@ -12,7 +12,8 @@
 //! resolver-bound origins. Anything else refuses before the fill call.
 //!
 //! Env: `OPENBAO_ADDR` (default `http://127.0.0.1:18200`),
-//! `OPENBAO_TOKEN_FILE` (default the lab's 600 `root-token.txt`; the value is never printed).
+//! `OPENBAO_TOKEN_FILE` (required for a run; the value is never printed). The tests skip
+//! when the file/lab is absent, so the public suite stays offline-safe.
 
 mod support;
 
@@ -41,8 +42,7 @@ fn lab_addr() -> String {
 }
 
 fn lab_token() -> Option<String> {
-    let path = std::env::var("OPENBAO_TOKEN_FILE")
-        .unwrap_or_else(|_| "/var/tmp/fefo/ephemeral/federation-next-20261213/openbao-lab/root-token.txt".to_string());
+    let path = std::env::var("OPENBAO_TOKEN_FILE").ok()?;
     let text = std::fs::read_to_string(path).ok()?;
     let token = text.trim().to_string();
     (!token.is_empty()).then_some(token)

@@ -229,8 +229,19 @@ cargo test -p browse-page --test chromium -- --nocapture 2>&1 | tee /tmp/page-te
 
 HITL e2e (`a_challenge_carries_the_first_visible_selector_and_its_page_rect`)
 and real-Chromium `fill_secret` (OOPIF frame check, real filled-field
-snapshot) need this gate run with a browser installed; both lanes above
-ran fake-driver/unit coverage only.
+snapshot) ran with Chrome for Testing **159.0.8154.59**: `browse-page --test
+chromium` **39/39** (HITL e2e included), `browse-capture --test live`
+**4/4**, skips=0. The real OpenBao lab test
+(`browse-page --test openbao_it`) is **6/6** with
+`OPENBAO_TOKEN_FILE=<lab>/root-token.txt` and `BROWSE_TEST_CHROME=<chrome>`;
+it skips offline (no lab/token), so set both for a real run:
+
+```sh
+OPENBAO_TOKEN_FILE=/path/to/openbao-lab/root-token.txt \
+BROWSE_TEST_CHROME=/path/to/chrome \
+cargo test -p browse-page --test openbao_it -- --test-threads=1
+```
+
 
 Stress (disposable box, real browser; built Rust binary mandatory — the
 default TS CLI has neither `lease` nor `fill_secret`):
