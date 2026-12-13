@@ -175,7 +175,9 @@ pub async fn describe(ctx: &ToolContext, page: &Arc<TabPage>, before: &Before, o
             let warning = challenge::warning(&outcome);
             out.insert("challenge".into(), serde_json::to_value(&outcome).unwrap_or(Value::Null));
             if outcome.status == "cleared" {
-                out.insert("url".into(), json!(page.main_url()));
+                // Origin only, like the outcome itself (T-LEAK-14): the cleared page's full URL may carry
+                // the token the challenge URL had, and this result is the one a relay warning/log echoes.
+                out.insert("url".into(), json!(challenge::origin_of(&page.main_url())));
                 let main = page.main_frame();
                 if let Ok(Ok(info)) = tokio::time::timeout(Duration::from_secs(2), page.call_value(&main, "frameInfo", vec![], false)).await
                     && let Some(title) = info["title"].as_str() {

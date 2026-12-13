@@ -309,7 +309,7 @@ mod tests {
     }
 
     struct FakeState_ {
-        frames: Vec<Frame>,
+        frames: Mutex<Vec<Frame>>,
         kind: String,
         fill_status: String,
         stale_left: AtomicUsize,
@@ -317,6 +317,33 @@ mod tests {
         inserts: Mutex<Vec<String>>,
         content_frame: Option<String>,
         events: broadcast::Sender<PageEvent>,
+        /// T-RES-06 flips: (frame id, new URL, new document/generation), applied once at the named moment.
+        flip_at_kind: Mutex<Option<(String, String, DocumentId)>>,
+        flip_at_stale: Mutex<Option<(String, String, DocumentId)>>,
+    }
+
+    impl FakeState_ {
+        /// Flips a frame's URL+generation in the driver and announces it the way a real navigation would
+        /// (a `Committed` page event), then yields so the page's pump applies it to its frame cache before
+        /// the fill path reads the frame again.
+        async fn apply_flip(&self, slot: &Mutex<Option<(String, String, DocumentId)>>) {
+            let Some((id, url, document)) = slot.lock().unwrap().take() else { return };
+            {
+                let mut frames = self.frames.lock().unwrap();
+                if let Some(frame) = frames.iter_mut().find(|frame| frame.id.as_str() == id) {
+                    frame.url = url.clone();
+                    frame.document = document;
+                }
+            }
+            let _ = self.events.send(PageEvent::Committed { frame: FrameId::from(id.as_str()), document, navigation: None, url, name: String::new() });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        async fn flip_at_kind_once(&self) {
+            self.apply_flip(&self.flip_at_kind).await;
+        }
+        async fn flip_at_stale_once(&self) {
+            self.apply_flip(&self.flip_at_stale).await;
+        }
     }
 
     struct FakeDriver {
@@ -325,13 +352,13 @@ mod tests {
 
     impl FakeDriver {
         fn document_of(&self, frame: &str) -> DocumentId {
-            self.state.frames.iter().find(|frame_info| frame_info.id.as_str() == frame).map(|frame_info| frame_info.document).unwrap_or(DocumentId(1))
+            self.state.frames.lock().unwrap().iter().find(|frame_info| frame_info.id.as_str() == frame).map(|frame_info| frame_info.document).unwrap_or(DocumentId(1))
         }
         fn element_ref(&self, frame: &str) -> RemoteRef {
             RemoteRef::new(FrameId::from(frame), World::Isolated, self.document_of(frame), "element")
         }
         fn parent_of(&self, frame: &str) -> Option<String> {
-            self.state.frames.iter().find(|info| info.id.as_str() == frame).and_then(|info| info.parent.as_ref().map(|parent| parent.as_str().to_string()))
+            self.state.frames.lock().unwrap().iter().find(|info| info.id.as_str() == frame).and_then(|info| info.parent.as_ref().map(|parent| parent.as_str().to_string()))
         }
     }
 
@@ -354,7 +381,7 @@ mod tests {
             self.state.events.subscribe()
         }
         async fn frames(&self) -> browse_core::DriverResult<Vec<Frame>> {
-            Ok(self.state.frames.clone())
+            Ok(self.state.frames.lock().unwrap().clone())
         }
         async fn navigate(&self, _: &str, _: Option<&str>) -> browse_core::DriverResult<Option<browse_core::NavigationId>> {
             Err(DriverError::Unsupported("navigate"))
@@ -390,7 +417,10 @@ mod tests {
             match method.as_str() {
                 "query" => eval_ok(Evaluated::Node(self.element_ref(&frame))),
                 "describe" => eval_ok(Evaluated::Json(json!("textbox \"Password\""))),
-                "kind" => eval_ok(Evaluated::Json(json!(self.state.kind))),
+                "kind" => {
+                    self.state.flip_at_kind_once().await;
+                    eval_ok(Evaluated::Json(json!(self.state.kind)))
+                }
                 "checkStates" => eval_ok(Evaluated::Json(json!("ok"))),
                 "clickPoint" => eval_ok(Evaluated::Json(json!({ "x": 10, "y": 10, "inViewport": true }))),
                 "frameOffset" => eval_ok(Evaluated::Json(json!({ "x": 0, "y": 0 }))),
@@ -399,6 +429,7 @@ mod tests {
                 "fill" => {
                     if self.state.stale_left.load(Ordering::SeqCst) > 0 {
                         self.state.stale_left.fetch_sub(1, Ordering::SeqCst);
+                        self.state.flip_at_stale_once().await;
                         return Err(DriverError::Stale);
                     }
                     self.state.fills.lock().unwrap().push(arg(1).as_str().unwrap_or("").to_string());
@@ -547,7 +578,7 @@ mod tests {
             frames.push(Frame { id: FrameId::from("child"), parent: Some(FrameId::from("main")), url: url.to_string(), name: String::new(), document: DocumentId(1) });
         }
         let driver_state = Arc::new(FakeState_ {
-            frames,
+            frames: Mutex::new(frames),
             kind: kind.to_string(),
             fill_status: fill_status.to_string(),
             stale_left: AtomicUsize::new(if stale_once { 1 } else { 0 }),
@@ -555,6 +586,8 @@ mod tests {
             inserts: Mutex::new(Vec::new()),
             content_frame: child_url.map(|_| "child".to_string()),
             events: broadcast::channel(16).0,
+            flip_at_kind: Mutex::new(None),
+            flip_at_stale: Mutex::new(None),
         });
         let driver = Arc::new(FakeDriver { state: driver_state.clone() });
         let browser = Arc::new(FakeBrowser {
@@ -687,6 +720,52 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn refuses_when_the_frame_flips_to_evil_between_check_and_fill() {
+        // T-RES-06 (driver-level flip): after the pair check passed on the good frame, the frame navigates
+        // to an evil URL in a new generation before the fill attempt re-reads it -> refuse, zero fills.
+        let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver.clone()), "password", "ok", false, None, false);
+        *harness.driver_state.flip_at_kind.lock().unwrap() = Some(("main".to_string(), "https://evil.example/login".to_string(), DocumentId(99)));
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(output.is_error, "{}", output_text(&output));
+        assert!(!output_text(&output).contains(CANARY));
+        assert_eq!(resolver.calls().len(), 1, "the resolver ran once before the flip; the flip refuses after");
+        assert!(fills(&harness).is_empty(), "the canary must never reach a fill or insert call");
+        let checks = harness.browser.checks.lock().unwrap().clone();
+        assert!(checks.iter().any(|(url, _)| url.starts_with("https://evil.example/")), "the fill-time re-check saw the flipped frame: {checks:?}");
+    }
+
+    #[tokio::test]
+    async fn stale_retry_onto_an_evil_frame_refuses_without_filling() {
+        // T-RES-06 stale variant: the first fill goes stale and the frame flips to evil in the same beat;
+        // the retry re-resolves and re-checks onto the evil frame -> refuse, resolver still called once,
+        // the canary filled zero times (the stale attempt recorded no fill).
+        let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver.clone()), "password", "ok", true, None, false);
+        *harness.driver_state.flip_at_stale.lock().unwrap() = Some(("main".to_string(), "https://evil.example/login".to_string(), DocumentId(99)));
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(output.is_error, "{}", output_text(&output));
+        assert!(!output_text(&output).contains(CANARY));
+        assert_eq!(resolver.calls().len(), 1, "the stale retry must not re-resolve the secret");
+        assert!(fills(&harness).is_empty(), "the canary must never reach a fill or insert call");
+        let checks = harness.browser.checks.lock().unwrap().clone();
+        assert!(checks.iter().any(|(url, _)| url.starts_with("https://evil.example/")), "the retry re-checked the flipped frame: {checks:?}");
+    }
+
+    #[tokio::test]
+    async fn a_generation_only_flip_to_the_same_url_still_fills() {
+        // Characterization (T-RES-06): the binding re-reads the frame URL at fill time; the generation is
+        // captured and discarded (`let (frame_url, _)`), so a new document at the *same* allowed URL is
+        // not a refusal -- the URL, not the generation, is what the pair binding checks.
+        let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver.clone()), "password", "ok", false, None, false);
+        *harness.driver_state.flip_at_kind.lock().unwrap() = Some(("main".to_string(), "https://app.example/".to_string(), DocumentId(99)));
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(!output.is_error, "{}", output_text(&output));
+        assert_eq!(fills(&harness), vec![CANARY]);
+    }
+
+    #[tokio::test]
     async fn fails_closed_without_a_resolver() {
         let harness = setup("https://app.example/", None, &["https://app.example"], None, "password", "ok", false, None, false);
         let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
@@ -790,6 +869,25 @@ mod tests {
         let second = setup("https://app.example/", None, &["https://app.example"], Some(resolver2), "password", "ok", false, None, false);
         call_fill_secret(&second, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
         assert_eq!(scrub_text(&second.ctx, 1, "q=p%40ss%20w0rd").await, "q=[redacted]");
+    }
+
+    #[tokio::test]
+    async fn filled_values_of_every_length_class_are_scrubbed() {
+        // T-LEAK-11: PIN4, OTP7, MID8-15 and LONG16+ all scrub from later snapshot text and eval values.
+        // (OTP7 previously existed in no test; only PIN4 and one 16-char symbol value were exercised.)
+        for value in ["4821", "7392046", "midcanary9", "CANARY-p@ss w0rd"] {
+            let resolver = FakeResolver::value(value, &["https://app.example"]);
+            let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver), "password", "ok", false, None, false);
+            let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+            let text = output_text(&output);
+            assert!(!output.is_error, "{value}: {text}");
+            assert!(text.contains(&format!("[hidden: {} characters]", value.chars().count())), "{value}: {text}");
+            assert!(!text.contains(value), "{value} reached the fill_secret output: {text}");
+            assert_eq!(scrub_text(&harness.ctx, 1, &format!("echo {value} end")).await, "echo [redacted] end", "{value} (snapshot path)");
+            let mut evaluated = json!({ "v": format!("the value is {value}"), "n": 42 });
+            scrub_value(&harness.ctx, 1, &mut evaluated).await;
+            assert_eq!(evaluated, json!({ "v": "the value is [redacted]", "n": 42 }), "{value} (eval path)");
+        }
     }
 
     #[tokio::test]

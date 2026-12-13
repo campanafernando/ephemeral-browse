@@ -151,7 +151,10 @@ registered value also become `"[redacted]"`.
   world always) can read the filled field; tool-result scrubbing does not
   stop the site itself.
 - A value echoed by the page into a **different tab** is not scrubbed there
-  (accepted residual; per-tab scope is pinned by test).
+  (accepted residual; per-tab scope is pinned by test). Exception: the
+  whole-listing `tabs`/`status` results (every tab's URL/title) are scrubbed
+  with the union of all tabs' registries, so a filled value a page wrote
+  into its own URL cannot ride out in a listing (T-LEAK-01).
 - Capture-layer gaps: console capture, recording files and screenshot
   pixels are not scrubbed at capture (serve scrubbing covers relay tool
   output; a text-type secret is visible in pixels, password-type fields
@@ -161,8 +164,11 @@ registered value also become `"[redacted]"`.
 - Resolver slot is process-global (fine for the singleton relay; a
   multi-relay embedder needs it on the relay struct).
 - Resolver-lane tests used a fake resolver + fake driver (no Chromium in
-  that environment): no real-browser OOPIF e2e was run for `fill_secret`.
-  Treat a Chromium run as a merge gate (see §5), not as done.
+  that environment). A real-browser OOPIF e2e now exists
+  (`fill_secret_into_a_real_oopif_on_the_bound_origin` and its mirror
+  refusal in `browse-page/tests/chromium.rs`, cross-origin via
+  127.0.0.1/localhost with `--site-per-process`); the earlier §5 claim of a
+  Chromium OOPIF run predated that fixture and is corrected there.
 
 ## 4. HITL challenge rect (S4a only)
 
@@ -228,10 +234,11 @@ cargo test -p browse-page --test chromium -- --nocapture 2>&1 | tee /tmp/page-te
 ```
 
 HITL e2e (`a_challenge_carries_the_first_visible_selector_and_its_page_rect`)
-and real-Chromium `fill_secret` (OOPIF frame check, real filled-field
-snapshot) ran with Chrome for Testing **159.0.8154.59**: `browse-page --test
+ran with Chrome for Testing **159.0.8154.59**: `browse-page --test
 chromium` **39/39** (HITL e2e included), `browse-capture --test live`
-**4/4**, skips=0. The real OpenBao lab test
+**4/4**, skips=0. (The same paragraph's earlier claim of a real-Chromium
+`fill_secret` OOPIF run was wrong when written -- no such fixture existed;
+the OOPIF e2e was added later, see the resolver limits above.) The real OpenBao lab test
 (`browse-page --test openbao_it`) is **6/6** with
 `OPENBAO_TOKEN_FILE=<lab>/root-token.txt` and `BROWSE_TEST_CHROME=<chrome>`;
 it skips offline (no lab/token), so set both for a real run:

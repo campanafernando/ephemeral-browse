@@ -342,7 +342,7 @@ fn outcome(detection: Detection, status: &'static str, url: String, waited: Dura
 }
 
 /// `scheme://host[:port]` — no userinfo, path, query or fragment, so nothing a URL might carry as a token leaks.
-fn origin_of(url: &str) -> String {
+pub(crate) fn origin_of(url: &str) -> String {
     match url.split_once("://") {
         Some((scheme, rest)) => {
             let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
