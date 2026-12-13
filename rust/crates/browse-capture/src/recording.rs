@@ -200,6 +200,7 @@ async fn finish(mut recording: Recording) -> anyhow::Result<Value> {
         &recording.path,
         recording.container,
         recording.frame_rate,
+        written.end_ms,
         recording.size,
         surface_width,
     )
@@ -549,7 +550,7 @@ mod tests {
             let mkv_props = output_properties(Container::Mkv, frame_rate, (64, 48), &written);
             assert_eq!(probe(&mkv), (mkv_props.width, mkv_props.height, mkv_props.frames, mkv_props.duration_ms), "mkv");
 
-            screencast::finalize_output(&roots, &mkv, &path, container, frame_rate, (64, 48), Some(64.0)).await.unwrap();
+            screencast::finalize_output(&roots, &mkv, &path, container, frame_rate, written.end_ms, (64, 48), Some(64.0)).await.unwrap();
             let props = output_properties(container, frame_rate, (64, 48), &written);
             let (width, height, frames, duration_ms) = probe(&path);
             assert_eq!((width, height, frames), (props.width, props.height, props.frames), "{name}");
