@@ -1599,10 +1599,39 @@ impl SecretHarness {
         self.server.page("/oopif-main", &format!("<!doctype html><h1>Outer</h1><iframe title=\"Cross\" src=\"{child}\" style=\"width:300px;height:120px\"></iframe>"))
     }
 
-    /// The child field's value through the eval tool: scrubbed to `[redacted]` when the canary landed
-    /// (the registry scrubs it), the plain `""` when nothing was filled.
+    /// The child field's value through the eval tool: the plain `""` when nothing was filled (eval on a
+    /// tab with a registered secret refuses outright, so a landed fill is read back over the raw driver
+    /// by [Self::raw_child_field_value] instead).
     async fn child_field_value(&self) -> String {
         self.ok("eval", json!({ "expression": "document.getElementById('pw').value", "frame": "iframe[title=Cross]" })).await
+    }
+
+    /// An expression's string value in the main frame over the raw driver (bypassing the eval tool's
+    /// registry refusal, which refuses any tool-level read-back once a secret is registered).
+    async fn raw_main_string(&self, expression: &str) -> String {
+        let driver = self.ctx.browser.tab_driver(1).await.unwrap();
+        let frames = driver.frames().await.unwrap();
+        let main = frames.iter().find(|frame| frame.parent.is_none()).unwrap_or_else(|| frames.first().expect("no frames"));
+        let realm = browse_core::Realm { frame: main.id.clone(), world: browse_core::World::Main };
+        let options = browse_core::CallOptions { returns: browse_core::Returns::Json, await_promise: false, user_activation: false };
+        match driver.evaluate(&realm, expression, options).await {
+            Ok(Ok(browse_core::Evaluated::Json(value))) => value.as_str().unwrap_or_default().to_string(),
+            other => panic!("raw driver read-back failed: {other:?}"),
+        }
+    }
+
+    /// The child field's value over the raw driver (bypassing the eval tool's registry refusal, which
+    /// would refuse any tool-level read-back now): the canary itself when the fill landed, `""` otherwise.
+    async fn raw_child_field_value(&self) -> String {
+        let driver = self.ctx.browser.tab_driver(1).await.unwrap();
+        let frames = driver.frames().await.unwrap();
+        let child = frames.iter().find(|frame| frame.url.starts_with(&self.child_origin)).unwrap_or_else(|| panic!("no child frame in {frames:?}"));
+        let realm = browse_core::Realm { frame: child.id.clone(), world: browse_core::World::Main };
+        let options = browse_core::CallOptions { returns: browse_core::Returns::Json, await_promise: false, user_activation: false };
+        match driver.evaluate(&realm, "document.getElementById('pw').value", options).await {
+            Ok(Ok(browse_core::Evaluated::Json(value))) => value.as_str().unwrap_or_default().to_string(),
+            other => panic!("raw driver read-back failed: {other:?}"),
+        }
     }
 
     fn resolver_calls(&self) -> usize {
@@ -1642,8 +1671,13 @@ async fn fill_secret_into_a_real_oopif_on_the_bound_origin() {
     let checks = h.checks.lock().unwrap().clone();
     assert!(checks.iter().all(|(url, _)| url.starts_with(&format!("{}/", h.child_origin))), "every check used the OOPIF child URL: {checks:?}");
     assert!(checks.iter().any(|(_, origins)| origins.len() == 1 && origins[0] == h.child_origin), "the pair check ran with the child origin: {checks:?}");
-    // The real field received the value: eval returns it scrubbed, which only a registered fill produces.
-    assert_eq!(h.child_field_value().await, "\"[redacted]\"");
+    // The real field received the value (read back over the raw driver, since eval on this now-registered
+    // tab refuses outright), and the eval tool refuses the read-back with the generic refusal.
+    assert_eq!(h.raw_child_field_value().await, OOPIF_CANARY, "the OOPIF field received the canary");
+    let refused = h.call("eval", json!({ "expression": "document.getElementById('pw').value", "frame": "iframe[title=Cross]" })).await;
+    let text = support::text_of(&refused);
+    assert!(refused.is_error && text.contains("eval is refused on a tab where fill_secret filled a secret"), "{text}");
+    assert!(!text.contains(OOPIF_CANARY), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1742,7 +1776,7 @@ async fn filled_canary_is_scrubbed_from_every_snapshot_mode() {
     let page = h.server.page(
         "/leak-snapshot",
         &format!(
-            "<!doctype html><h1>Login</h1><div id=\"scope\"><p id=\"out\">{OOPIF_CANARY}</p><label>Password <input id=\"pw\" type=\"password\" placeholder=\"{OOPIF_CANARY}\" aria-label=\"{OOPIF_CANARY}\"></label></div><iframe title=\"Echo\" src=\"/leak-frame\"></iframe>"
+            "<!doctype html><h1>Login</h1><div id=\"scope\"><p id=\"out\">{OOPIF_CANARY}</p><label>Password <input id=\"pw\" type=\"password\" placeholder=\"{OOPIF_CANARY}\" aria-label=\"{OOPIF_CANARY}\"></label><button id=\"echo\">Echo</button><script>document.getElementById('echo').onclick=()=>{{const p=document.createElement('p');p.id='added';p.textContent=document.getElementById('pw').value;document.body.appendChild(p);}};</script></div><iframe title=\"Echo\" src=\"/leak-frame\"></iframe>"
         ),
     );
     h.ok("navigate", json!({ "url": page, "waitUntil": "settle" })).await;
@@ -1765,37 +1799,38 @@ async fn filled_canary_is_scrubbed_from_every_snapshot_mode() {
     assert!(!aria.contains(OOPIF_CANARY), "T-LEAK-04: aria snapshot leaked the canary:\n{aria}");
     assert!(aria.contains("[redacted]"), "T-LEAK-04: aria snapshot should show the redaction:\n{aria}");
 
-    // T-LEAK-03 diff: re-baseline compact, echo the field value into a new node, then diff.
+    // T-LEAK-03 diff: re-baseline compact, echo the field value into a new node (the page's own button,
+    // since eval on this registered tab now refuses), then diff.
     let _baseline = h.ok("snapshot", json!({})).await;
-    h.ok("eval", json!({ "expression": "() => { const p = document.createElement('p'); p.id = 'added'; p.textContent = document.getElementById('pw').value; document.body.appendChild(p); return true; }" })).await;
+    h.ok("click", json!({ "selector": "#echo" })).await;
     let diff = h.ok("snapshot", json!({ "diff": true })).await;
     assert!(!diff.contains(OOPIF_CANARY), "T-LEAK-03: diff snapshot leaked the canary:\n{diff}");
     assert!(diff.contains("[redacted]"), "T-LEAK-03: diff snapshot should show the added line redacted:\n{diff}");
 }
 
-// -- T-LEAK-06: eval in the main world after a real fill ----------------------------------------------
+// -- T-LEAK-06 / G02: eval after a real fill ----------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn filled_canary_refuses_main_world_eval_and_scrubs_isolated_eval() {
-    // T-LEAK-06 + B9: reading the filled field in the page's main world is refused outright while the tab
-    // holds a filled secret (main-world script could transform the value past the exact-form redactor);
-    // isolated eval still runs and its read-back comes back [redacted], plain or element function.
+async fn filled_canary_refuses_eval_in_both_worlds() {
+    // T-LEAK-06 + G02 (supersedes B9): reading the filled field through eval is refused outright in either
+    // world while the tab holds a filled secret — script in either world could transform the value (btoa,
+    // split/join) past the exact-form redactor, so no eval read-back is scrubbed-and-returned any more.
     let h = secret_harness!(false, "main");
     let page = h.server.page("/leak-eval-main", "<!doctype html><label>Password <input id=\"pw\" type=\"password\"></label>");
     h.ok("navigate", json!({ "url": page, "waitUntil": "settle" })).await;
     let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": "#pw" })).await;
     assert!(!output.is_error, "{}", support::text_of(&output));
 
-    let isolated = h.ok("eval", json!({ "expression": "document.getElementById('pw').value" })).await;
-    assert_eq!(isolated, "\"[redacted]\"", "isolated control");
     for args in [
+        json!({ "expression": "document.getElementById('pw').value" }),
         json!({ "world": "main", "expression": "document.getElementById('pw').value" }),
-        json!({ "world": "main", "selector": "#pw", "expression": "(el) => el.value" }),
+        json!({ "selector": "#pw", "expression": "(el) => btoa(el.value)" }),
+        json!({ "world": "main", "selector": "#pw", "expression": "(el) => btoa(el.value)" }),
     ] {
         let refused = h.call("eval", args.clone()).await;
         let text = support::text_of(&refused);
-        assert!(refused.is_error, "B9: main-world eval after a fill must refuse: {args} -> {text}");
-        assert!(text.contains("world \"main\" is refused"), "{text}");
+        assert!(refused.is_error, "G02: eval after a fill must refuse in either world: {args} -> {text}");
+        assert!(text.contains("eval is refused on a tab where fill_secret filled a secret"), "{text}");
         assert!(!text.contains(OOPIF_CANARY), "{text}");
     }
 }
@@ -1831,8 +1866,9 @@ async fn fill_secret_checks_the_committed_url_after_a_redirect() {
 async fn fill_secret_target_kinds_are_hidden_or_refused_never_plaintext() {
     // T-RES-10: password, plain text, textarea, contenteditable and autocomplete=current-password targets
     // all fill, and every success reports only `[hidden: N characters]` -- the canary never appears in the
-    // tool output, and reading the fields back through eval returns [redacted] for each kind. (Non-text
-    // kinds -- select/checkbox/radio/file -- are pinned refused in the fake-driver tests in secret.rs.)
+    // tool output. Reading the fields back over the raw driver shows every kind received it, while the
+    // eval tool itself now refuses (G02). (Non-text kinds -- select/checkbox/radio/file -- are pinned
+    // refused in the fake-driver tests in secret.rs.)
     let h = secret_harness!(false, "main");
     let page = h.server.page(
         "/leak-kinds",
@@ -1854,9 +1890,14 @@ async fn fill_secret_target_kinds_are_hidden_or_refused_never_plaintext() {
     }
     assert_eq!(h.resolver_calls(), 5, "one resolve per kind");
     let read_back = h
-        .ok("eval", json!({ "expression": "[document.getElementById('pw').value, document.getElementById('txt').value, document.getElementById('cur').value, document.getElementById('ta').value, document.getElementById('ce').textContent].join('|')" }))
+        .raw_main_string("[document.getElementById('pw').value, document.getElementById('txt').value, document.getElementById('cur').value, document.getElementById('ta').value, document.getElementById('ce').textContent].join('|')")
         .await;
-    assert_eq!(read_back, "\"[redacted]|[redacted]|[redacted]|[redacted]|[redacted]\"", "every kind reads back scrubbed");
+    let expected = [OOPIF_CANARY; 5].join("|");
+    assert_eq!(read_back, expected, "every kind received the canary (raw driver read-back)");
+    let refused = h.call("eval", json!({ "expression": "document.getElementById('pw').value" })).await;
+    let text = support::text_of(&refused);
+    assert!(refused.is_error && text.contains("eval is refused on a tab where fill_secret filled a secret"), "eval tool must refuse the read-back: {text}");
+    assert!(!text.contains(OOPIF_CANARY), "{text}");
 }
 
 // -- T-LEAK-12: cross-tab scope on two real tabs ----------------------------------------------------------
@@ -1972,9 +2013,9 @@ impl TwoTabHarness {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_filled_canary_scrubs_its_own_tab_and_not_another_tab() {
     // T-LEAK-12 (characterization of the documented residual, docs/federation-v1.md "Limits"): the registry
-    // scope is per-tab. Filling tab A scrubs A's later snapshot/eval; the same value echoed by page B (a
-    // different tab, never filled) still shows in B's snapshot/eval -- the accepted cross-tab residual,
-    // pinned here so the doc and the behaviour cannot drift apart silently.
+    // scope is per-tab. Filling tab A scrubs A's later snapshot (and refuses A's eval); the same value echoed
+    // by page B (a different tab, never filled) still shows in B's snapshot/eval -- the accepted cross-tab
+    // residual, pinned here so the doc and the behaviour cannot drift apart silently.
     let Some(h) = TwoTabHarness::start().await else {
         eprintln!("no Chromium found; skipping");
         return;
@@ -1990,8 +2031,10 @@ async fn a_filled_canary_scrubs_its_own_tab_and_not_another_tab() {
 
     let snap_a = h.ok("snapshot", json!({ "tab": 1 })).await;
     assert!(!snap_a.contains(OOPIF_CANARY) && snap_a.contains("[redacted]"), "tab A scrubs its own fill:\n{snap_a}");
-    let eval_a = h.ok("eval", json!({ "tab": 1, "expression": "document.getElementById('pw').value" })).await;
-    assert_eq!(eval_a, "\"[redacted]\"");
+    // G02: eval on the filled tab refuses in either world; the registry is per-tab, so tab B below is unaffected.
+    let eval_a = h.call("eval", json!({ "tab": 1, "expression": "document.getElementById('pw').value" })).await;
+    let eval_a_text = support::text_of(&eval_a);
+    assert!(eval_a.is_error && eval_a_text.contains("eval is refused on a tab where fill_secret filled a secret"), "tab A eval must refuse: {eval_a_text}");
 
     // The documented residual on tab B: per-tab scope means B's identical echo is NOT scrubbed.
     let snap_b = h.ok("snapshot", json!({ "tab": 2 })).await;

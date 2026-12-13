@@ -291,12 +291,13 @@ async fn extract_scrubs_seeded_registry_values() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-/// T-LEAK-13 (console sink): with the tab's secret registry seeded (as a `fill_secret` into this tab seeds
-/// it), a page that `console.log`s the filled values must not ride them out in a console `read` -- the tool
-/// scrubs at read time (the relay's post-call pass then scrubs a second time). Screenshot/recording pixels
-/// remain the documented residual (`docs/federation-v1.md` Limits); nothing here claims pixel redaction.
+/// T-LEAK-13 / G03 (console sink): with the tab's secret registry seeded (as a `fill_secret` into this tab
+/// seeds it), a page that `console.log`s the filled values must not ride them out in a console `read` --
+/// the read now refuses outright while the registry is non-empty (superseding the earlier scrub-at-read),
+/// since a logged value may be transformed past the exact-form scrub. Screenshot/recording pixels remain
+/// the documented residual (`docs/federation-v1.md` Limits); nothing here claims pixel redaction.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn console_read_scrubs_seeded_registry_values() {
+async fn console_read_refused_while_seeded_registry_values() {
     let Some((_chrome, cdp)) = launch().await else {
         eprintln!("skipping: no Chromium found");
         return;
@@ -314,12 +315,19 @@ async fn console_read_scrubs_seeded_registry_values() {
     call(&ctx, "console", json!({ "action": "start" })).await;
     evaluate(&cdp, &format!("console.log('echo {OTP7} and {LONG}')")).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
-    let read = text(&call(&ctx, "console", json!({ "action": "read" })).await);
-    let rendered = read.to_string();
+    let refused = tool("console").call(ctx.clone(), in_tab(json!({ "action": "read" }))).await.unwrap();
+    let rendered = refused
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            browse_core::Content::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(refused.is_error, "console read must refuse while seeded: {rendered}");
+    assert!(rendered.contains("console read is refused on a tab where fill_secret filled a secret"), "generic refusal expected: {rendered}");
     assert!(!rendered.contains(OTP7) && !rendered.contains(LONG), "console read leaked a seeded value: {rendered}");
-    assert!(rendered.contains("[redacted]"), "console read should show the redaction: {rendered}");
-    let entries = read["entries"].as_array().unwrap();
-    assert!(entries.iter().any(|entry| entry["text"] == "echo [redacted] and [redacted]"), "scrubbed entry text: {read}");
     call(&ctx, "console", json!({ "action": "stop" })).await;
 
     std::fs::remove_dir_all(root).unwrap();

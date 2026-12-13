@@ -381,9 +381,11 @@ async fn fill_secret_from_openbao_into_a_real_page() {
 
     let snapshot = h.ok("snapshot", json!({})).await;
     assert!(!snapshot.contains(CANARY), "the canary reached snapshot text: {snapshot}");
-    let eval = h.ok("eval", json!({ "expression": "(el) => el.value", "selector": "#pw" })).await;
-    assert!(!eval.contains(CANARY), "the canary reached eval output: {eval}");
-    assert!(eval.contains("[redacted]"), "eval output should scrub the filled value: {eval}");
+    // G02: eval on a tab with a registered secret refuses in either world (no scrubbed read-back any more).
+    let eval = h.call("eval", json!({ "expression": "(el) => el.value", "selector": "#pw" })).await;
+    let eval_text = output_text(&eval);
+    assert!(eval.is_error && eval_text.contains("eval is refused on a tab where fill_secret filled a secret"), "eval must refuse after a fill: {eval_text}");
+    assert!(!eval_text.contains(CANARY), "the canary reached eval output: {eval_text}");
 }
 
 /// The full private path: `fill_secret` -> the public `HttpSecretResolver` -> the private adapter sidecar ->
@@ -417,8 +419,10 @@ async fn fill_secret_through_http_resolver_adapter_and_lab_into_a_real_page() {
 
     let snapshot = h.ok("snapshot", json!({})).await;
     assert!(!snapshot.contains(CANARY), "the canary reached snapshot text: {snapshot}");
-    let eval = h.ok("eval", json!({ "expression": "(el) => el.value", "selector": "#pw" })).await;
-    assert!(!eval.contains(CANARY), "the canary reached eval output: {eval}");
+    let eval = h.call("eval", json!({ "expression": "(el) => el.value", "selector": "#pw" })).await;
+    let eval_text = output_text(&eval);
+    assert!(eval.is_error && eval_text.contains("eval is refused on a tab where fill_secret filled a secret"), "eval must refuse after a fill: {eval_text}");
+    assert!(!eval_text.contains(CANARY), "the canary reached eval output: {eval_text}");
 
     // A ref bound to another origin refuses on the pair binding: the earlier fill stays, nothing new lands.
     assert_eq!(kv_write(&token, "browser/lab-it-http-pair", CANARY, "https://app.example").await.unwrap(), 200);

@@ -191,7 +191,8 @@ impl Tool for ConsoleTool {
                 begins capturing (earlier messages are not included); read returns buffered entries {seq, type, \
                 text, source, target, url, line} oldest first and by default removes the ones it returned; stop ends \
                 the capture. The buffer keeps the newest 1000 entries. If the tab closes, or Chrome detaches browse from \
-                it and browse attaches again, the capture ends and read says so."
+                it and browse attaches again, the capture ends and read says so. While this tab holds a value \
+                fill_secret filled, read is refused: buffered entries could carry the filled value, transformed or not."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -218,6 +219,13 @@ impl Tool for ConsoleTool {
                     "start" => start(&ctx, &args).await,
                     "read" => {
                         let tab = target_tab(&args)?;
+                        // G03: refuse the read before any buffered entry is touched (or cleared): a page can
+                        // console.log a filled field's value in any transformed form, which the exact-form
+                        // scrub below cannot repair. Generic, names no value.
+                        let has_secret = browse_core::secrets::tab_registry(&ctx, tab).await.map(|registry| !registry.is_empty()).unwrap_or(false);
+                        if has_secret {
+                            bail_user!("console read is refused on a tab where fill_secret filled a secret: buffered console entries could carry the filled value, transformed or not.");
+                        }
                         let mut output = {
                             let capture = state::get(&ctx, tab).await?;
                             let console = capture.console.lock().await;

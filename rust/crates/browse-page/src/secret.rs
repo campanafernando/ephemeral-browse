@@ -1082,7 +1082,7 @@ mod tests {
         assert_eq!(scrub_text(&harness.ctx, 2, CANARY).await, CANARY, "another tab's output is untouched by this tab's registry");
     }
 
-    // -- B10 revealed password / B9 main-world eval --------------------------------
+    // -- B10 revealed password / G02 eval refusal -----------------------------------
 
     #[tokio::test]
     async fn a_revealed_password_field_refuses_snapshot_and_eval_before_capture() {
@@ -1123,27 +1123,32 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn main_world_eval_is_refused_while_a_secret_is_registered_isolated_is_not() {
-        // B9: after a fill, eval with world "main" refuses before running (a transform could slip past the
-        // exact-form redactor); isolated eval is not refused by this guard, and an unfilled tab's main-world
-        // eval is unaffected.
+    async fn eval_is_refused_in_both_worlds_while_a_secret_is_registered() {
+        // G02 (supersedes B9's main-world-only refusal): after a fill, eval refuses before running in either
+        // world — script in either world can transform the filled value past the exact-form redactor — and
+        // an unfilled tab's eval in either world is unaffected.
         let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
         let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver), "password", "ok", false, None, false);
         let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
         assert!(!output.is_error, "{}", output_text(&output));
 
         let evals_before = harness.driver_state.eval_calls.load(Ordering::SeqCst);
-        let main = call_tool(&harness, "eval", json!({ "tab": 1, "expression": "() => document.title", "world": "main" })).await;
-        assert!(main.is_error, "{}", output_text(&main));
-        assert!(output_text(&main).contains("world \"main\" is refused"), "{}", output_text(&main));
-        assert!(!output_text(&main).contains(CANARY));
-        assert_eq!(harness.driver_state.eval_calls.load(Ordering::SeqCst), evals_before, "main-world script never ran");
-
-        let isolated = call_tool(&harness, "eval", json!({ "tab": 1, "expression": "1" })).await;
-        assert!(!output_text(&isolated).contains("is refused"), "isolated eval must not hit the B9 refusal: {}", output_text(&isolated));
+        for args in [
+            json!({ "tab": 1, "expression": "() => document.title", "world": "main" }),
+            json!({ "tab": 1, "expression": "1" }),
+            json!({ "tab": 1, "expression": "1", "world": "isolated" }),
+        ] {
+            let refused = call_tool(&harness, "eval", args.clone()).await;
+            assert!(refused.is_error, "{args}: {}", output_text(&refused));
+            assert!(output_text(&refused).contains("eval is refused on a tab where fill_secret filled a secret"), "{args}: {}", output_text(&refused));
+            assert!(!output_text(&refused).contains(CANARY));
+        }
+        assert_eq!(harness.driver_state.eval_calls.load(Ordering::SeqCst), evals_before, "no refused script ever ran");
 
         let unfilled = setup("https://app.example/", None, &["https://app.example"], Some(FakeResolver::value(CANARY, &["https://app.example"])), "password", "ok", false, None, false);
-        let main_unfilled = call_tool(&unfilled, "eval", json!({ "tab": 1, "expression": "1", "world": "main" })).await;
-        assert!(!output_text(&main_unfilled).contains("is refused"), "an unfilled tab keeps main-world eval: {}", output_text(&main_unfilled));
+        for world in ["main", "isolated"] {
+            let unfilled_eval = call_tool(&unfilled, "eval", json!({ "tab": 1, "expression": "1", "world": world })).await;
+            assert!(!output_text(&unfilled_eval).contains("eval is refused"), "an unfilled tab keeps {world} eval: {}", output_text(&unfilled_eval));
+        }
     }
 }

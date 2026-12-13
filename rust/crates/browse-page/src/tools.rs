@@ -92,7 +92,7 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
         PageTool { name: "dialog", description: DIALOG, schema: dialog_schema, handler: |c, a| Box::pin(dialog(c, a)) },
         PageTool { name: "upload", description: UPLOAD, schema: upload_schema, handler: |c, a| Box::pin(upload(c, a)) },
         PageTool { name: "emulate", description: EMULATE, schema: emulate_schema, handler: |c, a| Box::pin(emulate(c, a)) },
-        PageTool { name: "webmcp", description: WEBMCP, schema: webmcp_schema, handler: |c, a| Box::pin(webmcp(c, a)) },
+        PageTool { name: "webmcp", description: WEBMCP, schema: webmcp_schema, handler: |c, a| Box::pin(webmcp_tool(c, a)) },
         PageTool { name: "hitl", description: HITL, schema: hitl_schema, handler: |c, a| Box::pin(crate::hitl::hitl(c, a)) },
     ];
     list.into_iter().map(|tool| Arc::new(tool) as Arc<dyn Tool>).collect()
@@ -1041,6 +1041,21 @@ where
     Ok(state)
 }
 
+// webmcp
+
+/// G03: while this tab holds a filled secret, webmcp is refused before any discovery or call. Whether a
+/// page's tools live in the main world is only known after a main-world probe/read (`webmcp.rs` falls back
+/// to the page world when the isolated world has no modelContext), and even an isolated-discovered call
+/// executes the page's own tool code, which can read the filled field and transform its value past the
+/// exact-form redactor. Refusing the whole tool before any read is the only pre-read form of the guard.
+async fn webmcp_tool(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
+    let tab = browse_core::require_tab(&args)?;
+    if crate::secret::registry_non_empty(&ctx, tab).await {
+        bail!("webmcp is refused on a tab where fill_secret filled a secret: WebMCP discovery and calls execute page code that could transform the filled value past redaction.");
+    }
+    webmcp(ctx, args).await
+}
+
 // eval
 
 const MAX_EVAL_CHARS: usize = 100_000;
@@ -1057,11 +1072,12 @@ async fn eval(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
     c.page.ensure_no_dialog()?;
     // B10 (any world): a revealed filled password field refuses eval before it runs.
     crate::secret::refuse_if_password_revealed(&ctx, &c.page, &c.tab_state).await?;
-    // B9: while this tab holds a filled secret, main-world eval is refused: page-world script could transform
-    // the filled field's value (btoa, split/join) past the exact-form redactor. Isolated eval stays allowed
-    // and its result is scrubbed below.
-    if main_world && crate::secret::registry_non_empty(&ctx, c.page.tab()).await {
-        bail!("eval with world \"main\" is refused on a tab where fill_secret filled a secret: main-world script could transform the filled value past redaction. Use isolated-world eval instead.");
+    // G02: while this tab holds a filled secret, eval is refused in either world, before running: script in
+    // either world can transform the filled field's value (btoa, split/join) past the exact-form redactor, so
+    // scrubbing the result cannot make an eval read safe. (B9 refused only the main world; isolated stays
+    // scrubbed for other tools that run fixed browse scripts, never for caller script.)
+    if crate::secret::registry_non_empty(&ctx, c.page.tab()).await {
+        bail!("eval is refused on a tab where fill_secret filled a secret: eval script could transform the filled value past redaction (either world). Use a tab without a filled secret for eval.");
     }
     let spec = Spec::from_args(&args);
     let arg = args.get("arg").cloned();

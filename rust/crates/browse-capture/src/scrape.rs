@@ -926,6 +926,13 @@ fn extract_expr(req: &ExtractReq) -> anyhow::Result<String> {
     Ok(expr)
 }
 
+/// Whether this tab holds a value `fill_secret` filled (the tab secret registry is non-empty).
+async fn tab_has_filled_secret(ctx: &ToolContext, tab: TabId) -> bool {
+    browse_core::secrets::tab_registry(ctx, tab).await.map(|registry| !registry.is_empty()).unwrap_or(false)
+}
+
+const EXTRACT_MAIN_REFUSAL: &str = "extract with world \"main\" is refused on a tab where fill_secret filled a secret: main-world script could transform the filled value past redaction. Use isolated-world extract instead.";
+
 async fn execute_extract(
     ctx: &ToolContext,
     req: &ExtractReq,
@@ -933,6 +940,11 @@ async fn execute_extract(
     deadline: Instant,
 ) -> anyhow::Result<Value> {
     is_cancelled_or_timed_out(token, deadline, "extract")?;
+    // G03: main-world extract is refused while a secret is registered, checked again at run time (an async
+    // job may start after a fill that postdated the call-time check). The refusal precedes any page eval.
+    if req.world == World::Main && tab_has_filled_secret(ctx, req.tab).await {
+        bail_user!("{EXTRACT_MAIN_REFUSAL}");
+    }
     let driver = ctx.browser.tab_driver(req.tab).await?;
     let expr = extract_expr(req)?;
     let raw = eval_json(driver.as_ref(), &expr, req.world, "extract", token, deadline).await?;
@@ -1127,7 +1139,7 @@ fn har_bytes(entries: &[CapturedEntry], seed: &[String]) -> anyhow::Result<(Vec<
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
-        let har = json!({
+        let mut har = json!({
             "log": {
                 "version": "1.2",
                 "creator": { "name": "ephemeral-browse", "version": env!("CARGO_PKG_VERSION") },
@@ -1135,6 +1147,16 @@ fn har_bytes(entries: &[CapturedEntry], seed: &[String]) -> anyhow::Result<(Vec<
                 "entries": har_entries,
             }
         });
+        // T-LEAK-10: finish() above already seeded its redactor with the tab registry; scrub the assembled
+        // HAR once more with the same seed so no field finish() does not visit (e.g. status text) can carry
+        // a filled value into the file, whenever the export runs relative to the capture stop.
+        if !seed.is_empty() {
+            let registry = browse_core::secrets::SecretRegistry::new();
+            for value in seed {
+                registry.register(value);
+            }
+            registry.redact_value(&mut har);
+        }
         let bytes = serde_json::to_string(&har)?.into_bytes();
         if bytes.len() <= HAR_MAX_BYTES {
             let count = har_entries_len(&har);
@@ -1483,7 +1505,8 @@ impl Tool for ExtractTool {
                 returning silent nulls/empty). \
                 Optional schema (type/properties/items/required only) and required \
                 drop invalid rows; counts are returned. Returns {job_id,rows,row_count,truncated,dropped_schema,\
-                dropped_required,duplicates_removed}."
+                dropped_required,duplicates_removed}. While this tab holds a value fill_secret filled, \
+                world \"main\" is refused (use isolated); isolated rows are scrubbed of the filled value."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -1498,7 +1521,7 @@ impl Tool for ExtractTool {
                     "dedupe_key": { "type": "string", "description": "Field to dedupe rows by (default: whole row)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Max rows (default 100)." },
                     "max_bytes": { "type": "integer", "minimum": 1, "maximum": 5242880, "description": "Max output bytes (default 1048576)." },
-                    "world": { "type": "string", "enum": ["isolated", "main"], "description": "Script world (default isolated)." },
+                    "world": { "type": "string", "enum": ["isolated", "main"], "description": "Script world (default isolated). \"main\" is refused on a tab where fill_secret filled a secret." },
                     "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 120000, "description": "Default 30000." },
                     "async": { "type": "boolean", "description": "Run in background; poll job_status (default false)." },
                     "idempotency_key": { "type": "string" }
@@ -1515,6 +1538,10 @@ impl Tool for ExtractTool {
             async {
                 let req = parse_extract(&args)?;
                 let tab = req.tab;
+                // G03: refuse main-world extract before any job (sync or async) runs a page eval.
+                if req.world == World::Main && tab_has_filled_secret(&ctx, tab).await {
+                    bail_user!("{EXTRACT_MAIN_REFUSAL}");
+                }
                 let timeout_ms = req.timeout_ms;
                 let is_async = req.is_async;
                 let idem = req.idempotency_key.clone().map(|key| (key, format!("extract:{tab}")));
@@ -1540,7 +1567,7 @@ impl Tool for NetworkHarTool {
             description: "Export this tab's existing network capture (started with the network tool, action=start) as a \
                 redacted HAR 1.2 file in the file roots. Does not start or stop capture; errors if no capture has run. \
                 Waits up to 10 s for in-flight capture finalizers to land before exporting. \
-                Credentials are always redacted (headers, URL, bodies). Returns {job_id,path,entries,bytes,sha256,truncated,omissions,pending} \
+                Credentials are always redacted (headers, URL, bodies), seeded with the values fill_secret filled into this tab, including when the export runs after capture has stopped. Returns {job_id,path,entries,bytes,sha256,truncated,omissions,pending} \
                 where omissions counts bodies dropped during redaction and pending counts capture requests not yet finalized \
                 at export (0 normally; >0 means the wait timed out and the HAR may be partial)."
                 .into(),
