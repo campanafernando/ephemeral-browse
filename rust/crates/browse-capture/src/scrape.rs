@@ -957,6 +957,8 @@ async fn execute_extract(
     let processed = process_rows(raw, req.limit, req.schema.as_ref(), &req.required, req.dedupe_key.as_deref())?;
     let mut rows = processed.rows;
     let mut truncated = processed.cell_truncated;
+    // Values fill_secret filled into this tab are scrubbed from the rows at any length.
+    let registry = browse_core::secrets::tab_registry(ctx, req.tab).await.ok().filter(|registry| !registry.is_empty());
     loop {
         let row_count = rows.len();
         let mut out = json!({
@@ -987,6 +989,9 @@ async fn execute_extract(
                     field_errors.first().map_or(Value::Null, |first| json!(first)),
                 );
             }
+        }
+        if let Some(registry) = &registry {
+            registry.redact_value(&mut out);
         }
         if serde_json::to_string(&out)?.len() <= req.max_bytes {
             return Ok(out);
@@ -1117,9 +1122,10 @@ fn entry_to_har(entry: &CapturedEntry) -> Value {
     })
 }
 
-/// Redacts via the network capture finisher, then maps to HAR 1.2 (serde_json; `har` crate is not vendored).
-fn har_bytes(entries: &[CapturedEntry]) -> anyhow::Result<(Vec<u8>, usize, bool, usize)> {
-    let (redacted, omissions) = crate::network::finish(entries);
+/// Redacts via the network capture finisher (seeded with the tab's filled secrets, so a short vault value echoed
+/// under an innocent name is scrubbed from the file too), then maps to HAR 1.2 (serde_json; `har` crate is not vendored).
+fn har_bytes(entries: &[CapturedEntry], seed: &[String]) -> anyhow::Result<(Vec<u8>, usize, bool, usize)> {
+    let (redacted, omissions) = crate::network::finish(entries, seed);
     let mut har_entries: Vec<Value> = redacted.iter().map(entry_to_har).collect();
     let mut truncated = false;
     loop {
@@ -1201,7 +1207,8 @@ async fn execute_har(
         );
     };
     is_cancelled_or_timed_out(token, deadline, "network_har")?;
-    let (bytes, count, truncated, omissions) = har_bytes(&entries)?;
+    let seed = browse_core::secrets::tab_values(ctx, req.tab).await;
+    let (bytes, count, truncated, omissions) = har_bytes(&entries, &seed)?;
     let raw = req.path.clone().unwrap_or_else(|| format!("network-{}.har", req.tab));
     let roots = ctx.file_roots.clone();
     let path = tokio::task::spawn_blocking(move || files::output_path(&roots, &raw, "network_har path"))
@@ -1850,7 +1857,7 @@ mod tests {
             }),
             failure: None,
         };
-        let (bytes, count, truncated, omissions) = har_bytes(&[entry]).unwrap();
+        let (bytes, count, truncated, omissions) = har_bytes(&[entry], &[]).unwrap();
         let text = String::from_utf8(bytes).unwrap();
         assert_eq!(count, 1);
         assert!(!truncated);
@@ -1863,6 +1870,42 @@ mod tests {
         assert_eq!(har["log"]["entries"][0]["request"]["method"], "GET");
         assert_eq!(har["log"]["entries"][0]["response"]["status"], 200);
         assert!(text.contains("[redacted]"), "{text}");
+    }
+
+    #[test]
+    fn har_bytes_scrubs_seeded_vault_values() {
+        use crate::network::{CapturedBody, CapturedEntry, CapturedRequest};
+        // T-LEAK-09/11: a short filled secret echoed in a query value and an innocent JSON field never reaches the
+        // written HAR bytes once har_bytes is seeded with the tab's registry.
+        let entry = CapturedEntry {
+            id: "request-9".into(),
+            started_date_time: "2026-12-10T00:00:00.000Z".into(),
+            duration_ms: 7,
+            request: CapturedRequest {
+                method: "POST".into(),
+                url: "https://api.test/login?next=4821".into(),
+                headers: vec![],
+                resource_type: "Fetch".into(),
+                body: Some(CapturedBody {
+                    size: Some(24),
+                    mime_type: "application/json".into(),
+                    text: Some(r#"{"note":"the pin is 4821 ok"}"#.into()),
+                    truncated: false,
+                    omitted: None,
+                }),
+                redirected_from: None,
+            },
+            response: None,
+            failure: None,
+        };
+        let (bytes, count, _, _) = har_bytes(&[entry], &["4821".into()]).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert_eq!(count, 1);
+        assert!(!text.contains("4821"), "the seeded PIN leaked into HAR bytes: {text}");
+        assert!(text.contains("[redacted]"), "{text}");
+        let har: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(har["log"]["entries"][0]["request"]["postData"]["text"], r#"{"note":"the pin is [redacted] ok"}"#);
+        assert_eq!(har["log"]["entries"][0]["request"]["queryString"][0]["value"], "[redacted]");
     }
 
     #[test]

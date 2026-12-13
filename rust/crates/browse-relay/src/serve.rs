@@ -4,11 +4,12 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use browse_core::secrets::{SecretRegistry, SecretResolver};
 use browse_core::{Content, Tool, ToolCallRequest, ToolContext, ToolOutput};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
@@ -31,6 +32,43 @@ use crate::protocol::{EXTENSION_PROTOCOL_VERSION, MIN_EXTENSION_PROTOCOL_VERSION
 use crate::relay::{AutoUpdateStatus, InFlight, Relay, RelayConfig};
 use crate::rlog;
 use crate::secrets::secrets_equal;
+
+/// The process-wide `vault://` resolver slot. Nothing in the public fork sets it (no provider ships here, and no
+/// OpenBao HTTP client either): secret fills then fail closed. A private deployment wires its resolver once at
+/// startup with [set_secret_resolver]; the relay is a singleton per process, so one slot is the whole surface.
+static SECRET_RESOLVER: Mutex<Option<Arc<dyn SecretResolver>>> = Mutex::new(None);
+
+/// Wires the resolver `fill_secret` resolves through. Replaces any previous one.
+pub fn set_secret_resolver(resolver: Arc<dyn SecretResolver>) {
+    *SECRET_RESOLVER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(resolver);
+}
+
+/// Removes the resolver again (secret fills fail closed afterwards).
+pub fn clear_secret_resolver() {
+    *SECRET_RESOLVER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+pub(crate) fn current_secret_resolver() -> Option<Arc<dyn SecretResolver>> {
+    SECRET_RESOLVER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
+/// The secret registry of `tab` when anything was filled into it: every tool result for that tab is scrubbed with it
+/// before it reaches logs or the caller, so a filled value cannot ride out in a later snapshot, eval or error.
+async fn tab_secret_registry(relay: &Arc<Relay>, tab: i64) -> Option<Arc<SecretRegistry>> {
+    let context = ToolContext { browser: Arc::new(RelayBrowser(relay.clone())), file_roots: Vec::new() };
+    browse_core::secrets::tab_registry(&context, tab).await.ok().filter(|registry| !registry.is_empty())
+}
+
+fn scrub_output(registry: &SecretRegistry, output: &mut ToolOutput) {
+    for content in &mut output.content {
+        if let Content::Text { text } = content {
+            *text = registry.redact_text(text);
+        }
+    }
+    if let Some(structured) = output.structured_content.as_mut() {
+        registry.redact_value(structured);
+    }
+}
 
 pub(crate) const MAX_BODY: usize = 16 * 1024 * 1024;
 const MAX_MESSAGE: usize = 256 * 1024 * 1024;
@@ -814,6 +852,18 @@ pub async fn call_tool_with_session(relay: &Arc<Relay>, request: ToolCallRequest
             ToolOutput::error(format!("The tool failed: {join}"))
         }
     };
+    // Values filled by fill_secret into this call's tab (named in its arguments, or used by it) are scrubbed from
+    // the result and its log line alike: the registry is per-tab, so another tab's output is untouched.
+    let mut registry_found: Option<Arc<SecretRegistry>> = None;
+    for candidate in tab.into_iter().chain(used.iter().copied()) {
+        if registry_found.is_some() {
+            break;
+        }
+        registry_found = tab_secret_registry(relay, candidate).await;
+    }
+    if let Some(registry) = &registry_found {
+        scrub_output(registry, &mut output);
+    }
     if output.is_error {
         let text: String = output.content.iter().filter_map(|c| if let Content::Text { text } = c { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join(" ");
         // A handoff the user didn't finish (timeout, closed, cancelled) is an outcome, not a failure.
@@ -853,6 +903,12 @@ pub async fn call_tool_with_session(relay: &Arc<Relay>, request: ToolCallRequest
         }
         warnings
     };
+    let mut warnings = warnings;
+    if let Some(registry) = &registry_found {
+        for warning in &mut warnings {
+            *warning = registry.redact_text(warning);
+        }
+    }
     for warning in &warnings {
         rlog!("tool.warning", tool = name.clone(), tabId = tab, warning = scrub_session(warning, &logged_session).chars().take(500).collect::<String>());
     }
