@@ -10,6 +10,7 @@ mod aftermath;
 pub mod challenge;
 mod emulate;
 mod eval;
+pub(crate) mod hitl;
 pub mod human;
 pub mod input;
 mod navigation;

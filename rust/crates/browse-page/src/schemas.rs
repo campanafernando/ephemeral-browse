@@ -264,6 +264,19 @@ pub(crate) fn output_schema(name: &str) -> Option<Value> {
         "dialog" => browse_core::output_schema(json!({ "dialog": { "description": "The open dialog (type, message), or null" }, "handled": {}, "autoPolicy": string() }), &[]),
         "upload" => browse_core::output_schema(with(json!({ "target": string(), "files": { "type": "array" } })), &[]),
         "emulate" => browse_core::output_schema(json!({ "applied": { "type": "object" }, "note": string() }), &["applied"]),
+        "hitl" => browse_core::output_schema(
+            with(json!({
+                "action": string(), "ok": { "type": "boolean" }, "state": string(), "tab": { "type": "integer" },
+                "sessionId": string(), "vendor": string(), "kind": string(), "signal": string(), "selector": string(),
+                "frame": string(), "rect_css": { "type": "object" }, "seq": { "type": "integer" },
+                "expiresInMs": { "type": "integer" }, "fallback": string(), "outcome": string(),
+                "challenge": { "type": "object" }, "width": { "type": "integer" }, "height": { "type": "integer" },
+                "format": string(), "scale": { "type": "number" }, "dpr": { "type": "number" }, "pageZoom": { "type": "number" },
+                "viewport": { "type": "object" }, "fx": { "type": "number" }, "fy": { "type": "number" },
+                "point": { "type": "object" }, "clicked": string(), "reused": { "type": "boolean" }, "idempotent": { "type": "boolean" },
+            })),
+            &["action"],
+        ),
         _ => return None,
     })
 }
@@ -292,6 +305,25 @@ pub(crate) fn eval_schema() -> Value {
             "timeout": { "type": "integer", "description": "Milliseconds (default 30000)." },
         }))),
         &["expression"],
+    )
+}
+
+pub(crate) const HITL: &str = "Human-in-the-loop for an interactive bot challenge showing in the tab: start detects the challenge and opens a per-tab session (sessionId, selector, frame, rect_css in viewport CSS pixels); frame returns a cropped image of that element (one image pixel per CSS pixel by default) with its seq and rect; click taps at fx/fy (fractions of the crop, 0 to 1) mapped to CSS pixels in the element's page frame through the normal click path; status re-probes the challenge; resume re-probes and, once it has cleared, clears the session (replaying resume for that sessionId answers the same cleared outcome). Pass fx/fy a person chose from looking at a frame; browse never solves a challenge itself. Sessions expire after timeoutSeconds (default 600). When a step cannot be completed the result is ok:false with fallback: \"handoff\" — call the full handoff tool in this tab instead.";
+
+pub(crate) fn hitl_schema() -> Value {
+    object(
+        props(json!({
+            "action": { "type": "string", "enum": ["start", "frame", "click", "status", "resume"], "description": "start: detect the challenge and open a session (an active one is returned again). frame: cropped image of the challenge element. click: tap at fx/fy of the crop. status: re-probe and report the session. resume: re-probe; when cleared, complete the session." },
+            "tab": tab_prop(),
+            "sessionId": { "type": "string", "description": "The session start returned. Required to never be mixed up with another session in the tab; omit to use the tab's active session." },
+            "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "start: how long the session stays valid (default 600)." },
+            "fx": { "type": "number", "minimum": 0, "maximum": 1, "description": "click: horizontal fraction of the cropped frame (0 = its left edge, 1 = its right edge)." },
+            "fy": { "type": "number", "minimum": 0, "maximum": 1, "description": "click: vertical fraction of the cropped frame (0 = its top edge, 1 = its bottom edge)." },
+            "button": { "type": "string", "enum": ["left", "right", "middle"], "description": "click: mouse button (default left)." },
+            "format": { "type": "string", "enum": ["png", "jpeg", "webp"], "description": "frame: image format (default jpeg)." },
+            "quality": { "type": "integer", "minimum": 1, "maximum": 100, "description": "frame: jpeg/webp quality (default 80)." },
+        })),
+        &["action"],
     )
 }
 

@@ -1077,6 +1077,119 @@ async fn a_challenge_carries_the_first_visible_selector_and_its_page_rect() {
     assert_eq!(rect["height"].as_f64(), Some(60.0), "{result}");
 }
 
+const HITL_PAGE: &str = r#"<!doctype html><title>Just a moment...</title><body>
+<p id="status">checking</p>
+<div class="cf-turnstile" id="widget" style="position:absolute;left:400px;top:300px;width:200px;height:120px;margin:0;background:#fa0">
+<button id="box" style="position:absolute;left:20px;top:20px;width:40px;height:40px;margin:0" onclick="solve()">check</button>
+</div>
+<script>
+function solve(){ document.title='Done'; document.getElementById('status').textContent='solved'; document.getElementById('widget').remove(); }
+document.getElementById('widget').addEventListener('click', function(e){ if(e.target.id!=='box') document.getElementById('status').textContent='wrong'; });
+</script>"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hitl_frame_click_resume_at_an_offset_under_2x() {
+    let h = harness!(false);
+    let url = h.server.page("/hitl", HITL_PAGE);
+    h.json("navigate", json!({ "url": url })).await;
+
+    let started = h.json("hitl", json!({ "action": "start", "timeoutSeconds": 60 })).await;
+    assert_eq!(json!([started["ok"], started["state"], started["selector"]]), json!([true, "active", ".cf-turnstile"]), "{started}");
+    assert_eq!(started["rect_css"], json!({ "x": 400.0, "y": 300.0, "width": 200.0, "height": 120.0 }), "{started}");
+    let session = started["sessionId"].as_str().unwrap().to_string();
+    assert!(!session.is_empty(), "{started}");
+
+    // Starting again returns the same session instead of opening another.
+    let again = h.json("hitl", json!({ "action": "start" })).await;
+    assert_eq!(json!([again["sessionId"], again["reused"]]), json!([session.as_str(), true]), "{again}");
+
+    // At a 2x device scale the frame is still one image pixel per CSS pixel.
+    h.ok("emulate", json!({ "viewport": { "width": 1000, "height": 800, "deviceScaleFactor": 2 } })).await;
+    assert_eq!(h.ok("eval", json!({ "expression": "window.devicePixelRatio" })).await, "2");
+    let frame = h.json("hitl", json!({ "action": "frame", "sessionId": session, "format": "png" })).await;
+    assert_eq!(json!([frame["ok"], frame["seq"], frame["width"], frame["height"]]), json!([true, 1, 200, 120]), "{frame}");
+    assert_eq!(frame["rect_css"]["x"], 400.0, "{frame}");
+
+    // The crop came from a clip-less viewport capture: no Page.captureScreenshot carried a clip.
+    let captures: Vec<Value> = h.tab.calls().into_iter().filter(|(m, _, _)| m == "Page.captureScreenshot").map(|(_, _, p)| p).collect();
+    assert!(!captures.is_empty(), "no capture recorded");
+    for params in &captures {
+        assert!(params.get("clip").is_none(), "clip sent on a visible tab: {params}");
+        assert_eq!(params["captureBeyondViewport"], json!(false), "{params}");
+    }
+
+    // Fractions outside the crop are refused before anything is clicked.
+    let err = h.err("hitl", json!({ "action": "click", "sessionId": session, "fx": 1.5, "fy": 0.5 })).await;
+    assert!(err.contains("fx"), "{err}");
+
+    // The crop centre is the widget, not its checkbox button: wrong target.
+    let centre = h.json("hitl", json!({ "action": "click", "sessionId": session, "fx": 0.5, "fy": 0.5 })).await;
+    assert_eq!(json!([centre["ok"], centre["point"]["x"], centre["point"]["y"]]), json!([true, 500.0, 360.0]), "{centre}");
+    assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('status').textContent" })).await, "\"wrong\"");
+
+    // The button's centre in crop fractions: page (440, 340) inside the (400, 300, 200x120) widget.
+    let hit = h.json("hitl", json!({ "action": "click", "sessionId": session, "fx": 0.2, "fy": 1.0 / 3.0 })).await;
+    assert_eq!(hit["ok"], true, "{hit}");
+    assert!((hit["point"]["x"].as_f64().unwrap() - 440.0).abs() < 0.01, "{hit}");
+    assert!((hit["point"]["y"].as_f64().unwrap() - 340.0).abs() < 0.01, "{hit}");
+    assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('status').textContent" })).await, "\"solved\"");
+    assert_eq!(h.ok("eval", json!({ "expression": "document.querySelector('.cf-turnstile') === null" })).await, "true");
+
+    // A resume naming another session completes nothing; the right one re-probes, clears and replays idempotently.
+    let mismatch = h.json("hitl", json!({ "action": "resume", "sessionId": "bogus" })).await;
+    assert_eq!(json!([mismatch["ok"], mismatch["state"], mismatch["fallback"]]), json!([false, "mismatch", "handoff"]), "{mismatch}");
+    let resumed = h.json("hitl", json!({ "action": "resume", "sessionId": session })).await;
+    assert_eq!(json!([resumed["ok"], resumed["state"], resumed["outcome"]]), json!([true, "cleared", "cleared"]), "{resumed}");
+    let replay = h.json("hitl", json!({ "action": "resume", "sessionId": session })).await;
+    assert_eq!(json!([replay["ok"], replay["outcome"], replay["idempotent"]]), json!([true, "cleared", true]), "{replay}");
+    let status = h.json("hitl", json!({ "action": "status", "sessionId": session })).await;
+    assert_eq!(json!([status["ok"], status["state"]]), json!([true, "completed"]), "{status}");
+
+    // After completion a frame falls back to handoff instead of capturing.
+    let late = h.json("hitl", json!({ "action": "frame", "sessionId": session })).await;
+    assert_eq!(json!([late["ok"], late["fallback"]]), json!([false, "handoff"]), "{late}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hitl_fallbacks_expiry_and_resume_while_blocked() {
+    let h = harness!(false);
+
+    // No challenge: nothing to start, and no handoff is needed.
+    let plain = h.server.page("/plain", "<!doctype html><title>Home</title><main><h1>Welcome</h1></main>");
+    h.json("navigate", json!({ "url": plain })).await;
+    let none = h.json("hitl", json!({ "action": "start" })).await;
+    assert_eq!(json!([none["ok"], none["state"]]), json!([false, "cleared"]), "{none}");
+
+    // A block page with no interactive target falls back to handoff.
+    let blocked = h.server.page(
+        "/hitl-blocked",
+        r#"<!doctype html><title>Attention Required</title><body><div id="cf-error-details" style="position:absolute;left:10px;top:20px;width:200px;height:40px;margin:0">Sorry, you have been blocked. Cloudflare</div>"#,
+    );
+    h.json("navigate", json!({ "url": blocked })).await;
+    let refused = h.json("hitl", json!({ "action": "start" })).await;
+    assert_eq!(json!([refused["ok"], refused["fallback"]]), json!([false, "handoff"]), "{refused}");
+
+    // An interactive challenge expires on its deadline; a frame before start falls back the same way.
+    let url = h.server.page("/hitl-expiry", HITL_PAGE);
+    h.json("navigate", json!({ "url": url })).await;
+    let early = h.json("hitl", json!({ "action": "frame" })).await;
+    assert_eq!(json!([early["ok"], early["state"], early["fallback"]]), json!([false, "none", "handoff"]), "{early}");
+    let started = h.json("hitl", json!({ "action": "start", "timeoutSeconds": 1 })).await;
+    assert_eq!(started["ok"], true, "{started}");
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    let expired = h.json("hitl", json!({ "action": "status" })).await;
+    assert_eq!(json!([expired["ok"], expired["state"], expired["fallback"]]), json!([false, "expired", "handoff"]), "{expired}");
+
+    // A fresh session can start after expiry; resume while still blocked keeps it active.
+    let restarted = h.json("hitl", json!({ "action": "start", "timeoutSeconds": 60 })).await;
+    assert_eq!(restarted["ok"], true, "{restarted}");
+    let session = restarted["sessionId"].as_str().unwrap().to_string();
+    let blocked_resume = h.json("hitl", json!({ "action": "resume", "sessionId": session })).await;
+    assert_eq!(json!([blocked_resume["ok"], blocked_resume["state"]]), json!([false, "blocked"]), "{blocked_resume}");
+    let still = h.json("hitl", json!({ "action": "status", "sessionId": session })).await;
+    assert_eq!(json!([still["ok"], still["state"], still["sessionId"]]), json!([true, "active", session.as_str()]), "{still}");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn navigation_statuses_redirects_timeouts_and_fragments() {
     let h = harness!(false);

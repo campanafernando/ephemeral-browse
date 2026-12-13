@@ -72,13 +72,17 @@ pub struct PageTab {
     tab: TabId,
     slot: Mutex<Option<Arc<Slot>>>,
     pub refs: Mutex<RefRegistry>,
+    /// The tab's live HITL session, if any (one per tab).
+    pub hitl: Mutex<Option<crate::hitl::HitlSession>>,
+    /// The last completed HITL session, so resume can replay its outcome idempotently.
+    pub hitl_completed: Mutex<Option<crate::hitl::HitlCompleted>>,
 }
 
 pub async fn tab(ctx: &ToolContext, tab: TabId) -> Result<Arc<PageTab>> {
     let state = ctx.state(tab).await?;
     Ok(state
         .get_or_insert(|| {
-            Arc::new(PageTab { tab, slot: Mutex::new(None), refs: Mutex::new(RefRegistry::default()) })
+            Arc::new(PageTab { tab, slot: Mutex::new(None), refs: Mutex::new(RefRegistry::default()), hitl: Mutex::new(None), hitl_completed: Mutex::new(None) })
         })
         .await)
 }
@@ -173,7 +177,7 @@ mod tests {
     async fn a_new_tab_reads_the_platform_without_the_helpers() {
         let cdp = Arc::new(BlankTab { sent: Mutex::new(Vec::new()), events: broadcast::channel(16).0 });
         let ctx = ToolContext { browser: Arc::new(SingleTabBrowser::new(CdpTabDriver::new(cdp.clone()))), file_roots: Vec::new() };
-        let tab = PageTab { tab: 1, slot: Mutex::new(None), refs: Mutex::new(RefRegistry::default()) };
+        let tab = PageTab { tab: 1, slot: Mutex::new(None), refs: Mutex::new(RefRegistry::default()), hitl: Mutex::new(None), hitl_completed: Mutex::new(None) };
         assert_eq!(tab.page(&ctx).await.unwrap().platform().as_deref(), Some("MacIntel"));
         let scripts: Vec<String> = cdp
             .sent
