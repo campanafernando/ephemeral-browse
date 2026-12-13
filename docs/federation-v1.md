@@ -80,9 +80,10 @@ MCP tools/call params._meta["ai.opencode/sessionID"]     (string, per-request)
   cooperating clients — any holder of the relay token can forge a valid
   session header directly over HTTP, and `lease status` teaches them the
   holder id. It stops an honest client naming another session as `owner`.
-  The lease is **advisory by default**: no other tool checks it,
-  leases/fencing are in relay memory (lost on restart, fencing resets), and
-  there is no general tab ownership/policy beyond the opt-in gate below.
+  The lease is **advisory by default**: no other tool checks it unless the
+  opt-in gate below is on, leases/fencing are in relay memory (lost on
+  restart, fencing resets), and there is no general tab ownership/policy
+  beyond that gate.
   Nested `execute` → `lease` inherits the calling task's session scope.
 
 ### Opt-in lease enforcement (`OPENCODE_BROWSER_LEASE_ENFORCE`)
@@ -94,7 +95,7 @@ turn the gate on:
 
 | Mode | Gated tools |
 |---|---|
-| `write` | `fill`, `fill_secret`, `click`, `type`, `press`, `select`, `upload`, `eval`, `execute` |
+| `write` | `fill`, `fill_secret`, `click`, `type`, `press`, `select`, `upload`, `eval`, `execute`, `hitl` |
 | `all` | the `write` set + `navigate`, `hover`, `drag`, `scroll`, `dialog`, `emulate`, `webmcp` |
 
 `eval`/`execute` are in `write` because they can mutate the page, and
@@ -109,12 +110,21 @@ owner refuse without naming either). Refusals are actionable
 (`ToolOutput::error`) and name the holder/fencing to the caller; the relay
 log records only `lease refused`.
 
+**Deployment:** this is an opt-in setting, not a code default. The fork
+ships `off`, and a deployment that wants the gate sets exactly
+`OPENCODE_BROWSER_LEASE_ENFORCE=write` (or `all`) in the relay's
+environment, then restarts the relay. The variable is listed in
+`settings::SECURITY_VARIABLES`, so the `settings` tool reports it as
+environment-only. Leave it unset unless a deployment needs the gate; unset
+the variable and restart to return to advisory behaviour.
+
 Honest limits: no mid-call re-check (a lease expiring during a long call
-does not abort it); `hitl` is not in the gated sets, so a `hitl click` is not
-lease-gated (an `execute` wrapping it is); session-less CLI callers need
-the `owner` argument, which the CLI's own schema may not pass yet; the
-variable is not listed in `settings::SECURITY_VARIABLES`; and enforcement
-still rests on a forgeable session header (policy, not authentication).
+does not abort it); `hitl` is gated in `write`/`all` on every action
+deliberately (its agent-driven start/click interact with the page one
+writer at a time, and an `execute` wrapping it is gated too); session-less
+CLI callers need the `owner` argument, which the CLI's own schema may not
+pass yet; and enforcement still rests on a forgeable session header
+(policy, not authentication).
 
 ## 3. `vault://` refs + `fill_secret` (generic resolver, no provider)
 

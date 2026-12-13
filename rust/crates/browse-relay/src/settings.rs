@@ -27,12 +27,14 @@ pub fn spec(key: &str) -> Option<Spec> {
     })
 }
 
-pub const SECURITY_VARIABLES: [&str; 6] = [
+pub const SECURITY_VARIABLES: [&str; 7] = [
     "OPENCODE_BROWSER_ALLOW_ALL_COOKIES",
     "OPENCODE_BROWSER_ALLOW_REMOTE_DRIVERS",
     "OPENCODE_BROWSER_ALLOW_FOREGROUND",
     "OPENCODE_BROWSER_ALLOW_ALL_STORAGE",
     "OPENCODE_BROWSER_ALLOW_FILE_URLS",
+    // Tab lease policy: off (default, advisory) | write | all. See docs/federation-v1.md.
+    "OPENCODE_BROWSER_LEASE_ENFORCE",
     "OPENCODE_BROWSER_UPDATE_CHECK",
 ];
 

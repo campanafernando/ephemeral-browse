@@ -1133,6 +1133,34 @@ fn lease_enforcement_gates_write_tools_over_mcp() {
     assert!(error_text(&result).contains("no secret resolver is configured"), "{}", error_text(&result));
     assert_eq!(cdp_count(&seen), before, "fill_secret fails closed before the page without a resolver");
 
+    // click and eval are write-gated too: beta refuses before any CDP, alpha passes the gate and reaches the page.
+    let before = cdp_count(&seen);
+    let result = call(&mut beta, "click", json!({ "tab": tab, "selector": "#field", "timeout": 1000 }), BETA);
+    refused(&result, &format!("leased by {ALPHA}"));
+    assert_eq!(cdp_count(&seen), before, "click refusal must not start page work");
+    let result = call(&mut alpha, "click", json!({ "tab": tab, "selector": "#field", "timeout": 1000 }), ALPHA);
+    not_a_lease_refusal(&result);
+    assert!(error_text(&result).contains("No element matches"), "the holder's click must reach the page: {}", error_text(&result));
+    let before = cdp_count(&seen);
+    let result = call(&mut beta, "eval", json!({ "tab": tab, "expression": "document.title" }), BETA);
+    refused(&result, &format!("leased by {ALPHA}"));
+    assert_eq!(cdp_count(&seen), before, "eval refusal must not start page work");
+    let before = cdp_count(&seen);
+    let result = call(&mut alpha, "eval", json!({ "tab": tab, "expression": "document.title" }), ALPHA);
+    not_a_lease_refusal(&result);
+    let message = error_text(&result);
+    assert!(message.contains("document changed") || cdp_count(&seen) > before, "the holder's eval must reach the page: {message}");
+
+    // Read-only snapshot is never gated: beta's call is not a lease refusal.
+    let result = call(&mut beta, "snapshot", json!({ "tab": tab }), BETA);
+    not_a_lease_refusal(&result);
+
+    // hitl is write-gated deliberately (one-writer by design): beta's start refuses before page work.
+    let before = cdp_count(&seen);
+    let result = call(&mut beta, "hitl", json!({ "tab": tab, "action": "start" }), BETA);
+    refused(&result, &format!("leased by {ALPHA}"));
+    assert_eq!(cdp_count(&seen), before, "hitl refusal must not start page work");
+
     // Expired: a 1 s lease, waited out, refuses its former holder before page work.
     let tab2 = text(&call(&mut alpha, "tabs", json!({ "action": "new" }), ALPHA))["tab"].as_i64().unwrap();
     let acquired = text(&call(&mut alpha, "lease", json!({ "action": "acquire", "tab": tab2, "ttlSeconds": 1 }), ALPHA));

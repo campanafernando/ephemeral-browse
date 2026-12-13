@@ -10,6 +10,7 @@ use super::{connected, text, tool, tool_text};
 use crate::relay::Leases;
 use crate::serve::SessionClaim;
 use crate::tools::{LeaseEnforce, LEASE_WRITE_TOOLS, lease_effective_owner, lease_enforce_from, lease_enforced, lease_write_refusal};
+use browse_core::secrets::{ResolvedSecret, SecretRef, SecretResolver, SecretValue};
 
 fn secs(seconds: u64) -> Duration {
     Duration::from_secs(seconds)
@@ -1188,4 +1189,84 @@ async fn lease_enforcement_gates_write_tools_at_dispatch() {
     assert!(!navigated.is_error, "{}", tool_text(&navigated));
     let read = enforced_tool(&relay, mode, "snapshot", json!({ "tab": tab }), Some(beta)).await;
     assert!(!read.is_error && snapshot_calls.load(Ordering::SeqCst) == snapshot_before + 1, "{}", tool_text(&read));
+}
+
+/// Counts `resolve` calls, so a lease refusal can be proven to stop before the secret resolver.
+struct CountingResolver {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl SecretResolver for CountingResolver {
+    async fn resolve(&self, _reference: &SecretRef) -> anyhow::Result<ResolvedSecret> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(ResolvedSecret::new(SecretValue::new("test-value")?, vec!["https://example.test".into()])?)
+    }
+}
+
+/// Clears the process-wide resolver slot even when the test fails.
+struct ResolverGuard;
+
+impl Drop for ResolverGuard {
+    fn drop(&mut self) {
+        crate::serve::clear_secret_resolver();
+    }
+}
+
+/// A `fill_secret` stand-in that resolves through the relay's resolver slot (as the real tool does) and answers ok.
+struct StubSecretTool {
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl browse_core::Tool for StubSecretTool {
+    fn spec(&self) -> browse_core::ToolSpec {
+        browse_core::ToolSpec {
+            name: "fill_secret".into(),
+            description: "lease-enforcement secret stub".into(),
+            input_schema: json!({ "type": "object", "properties": { "tab": { "type": "integer" }, "secret_ref": { "type": "string" }, "selector": { "type": "string" } } }),
+            output_schema: None,
+        }
+    }
+
+    async fn call(&self, _ctx: browse_core::ToolContext, _args: Value) -> anyhow::Result<browse_core::ToolOutput> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        let resolver = crate::serve::current_secret_resolver().expect("the test resolver is installed");
+        let reference = SecretRef::parse("vault://test/secret")?;
+        resolver.resolve(&reference).await?;
+        Ok(browse_core::ToolOutput::text(json!({ "stub": "fill_secret" }).to_string()))
+    }
+}
+
+/// Two sessions on one tab: the non-holder's `fill_secret` is refused by the lease gate before the resolver runs
+/// (zero resolver calls), and the holder's call reaches the resolver and succeeds.
+#[tokio::test]
+async fn lease_enforcement_refuses_fill_secret_before_the_resolver() {
+    let (h, _seen, _events) = connected("profile-lease-resolver", 1300).await;
+    let relay = h.handle.relay.clone();
+    let resolver_calls = Arc::new(AtomicUsize::new(0));
+    crate::serve::set_secret_resolver(Arc::new(CountingResolver { calls: resolver_calls.clone() }));
+    let _resolver = ResolverGuard;
+    let secret_calls = Arc::new(AtomicUsize::new(0));
+    relay
+        .tools
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .push(Arc::new(StubSecretTool { calls: secret_calls.clone() }));
+    let tab = opened_tab(&relay, json!({})).await;
+    let (alpha, beta) = ("ses_resolver_alpha", "ses_resolver_beta");
+    let acquired = tool_session(&relay, "lease", json!({ "action": "acquire", "tab": tab }), Some(alpha)).await;
+    assert!(!acquired.is_error, "{}", tool_text(&acquired));
+
+    let args = json!({ "tab": tab, "secret_ref": "vault://test/secret", "selector": "#pw" });
+    let refused = enforced_tool(&relay, LeaseEnforce::Write, "fill_secret", args.clone(), Some(beta)).await;
+    let message = tool_text(&refused);
+    assert!(refused.is_error && message.contains(&format!("leased by {alpha}")), "{message}");
+    assert_eq!(resolver_calls.load(Ordering::SeqCst), 0, "a refused fill_secret must never reach the resolver");
+    assert_eq!(secret_calls.load(Ordering::SeqCst), 0, "a refused fill_secret must not start the tool");
+
+    let filled = enforced_tool(&relay, LeaseEnforce::Write, "fill_secret", args, Some(alpha)).await;
+    assert!(!filled.is_error && tool_text(&filled).contains("\"stub\":\"fill_secret\""), "{}", tool_text(&filled));
+    assert_eq!(resolver_calls.load(Ordering::SeqCst), 1, "the holder's fill_secret resolves once");
+    assert_eq!(secret_calls.load(Ordering::SeqCst), 1, "the holder's fill_secret runs");
 }
