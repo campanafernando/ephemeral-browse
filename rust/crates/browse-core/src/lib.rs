@@ -457,6 +457,24 @@ pub const CLIENT_HEADER: &str = "OpenCode-Browser-Client";
 /// The tools an MCP client asked for (`browse mcp --tools plain|execute|all`); OPENCODE_BROWSER_TOOLS on the relay wins.
 pub const TOOLS_HEADER: &str = "OpenCode-Browser-Tools";
 pub const CALL_HEADER: &str = "OpenCode-Browser-Call";
+/// The OpenCode session that made a tool call, from the MCP request's `_meta` (see [SESSION_META_KEY]). Sent only on
+/// tool calls, never on `tools/list`; the relay validates it again and never logs it.
+pub const SESSION_HEADER: &str = "OpenCode-Browser-Session";
+/// The per-request `_meta` key carrying the OpenCode session id on MCP requests.
+pub const SESSION_META_KEY: &str = "ai.opencode/sessionID";
+
+/// Whether `value` is a session id either side may trust: `[A-Za-z0-9._:-]{1,256}` and nothing else (no spaces,
+/// controls, slashes or non-ASCII). Absent or invalid ids are ignored, never an error.
+pub fn valid_session_id(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 256
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+}
+
+/// `value` as a session id, when it is one; None (absent/invalid) means the caller has no session.
+pub fn claimed_session_id(value: Option<&str>) -> Option<String> {
+    value.filter(|value| valid_session_id(value)).map(str::to_string)
+}
 
 #[cfg(test)]
 mod tests {
@@ -476,6 +494,19 @@ mod tests {
         assert_eq!(schema_mismatch(&schema, &json!({ "clicked": "a" })).as_deref(), Some("/filled is required but missing"));
         assert_eq!(schema_mismatch(&schema, &json!({ "filled": [1] })).as_deref(), Some("/filled/0 must be object, got 1"));
         assert_eq!(schema_mismatch(&json!({ "type": "integer" }), &json!(1.5)).as_deref(), Some("the result must be integer, got 1.5"));
+    }
+
+    #[test]
+    fn session_ids_match_the_opencode_shape_only() {
+        for good in ["ses_abc123", "550e8400-e29b-41d4-a716-446655440000", "a.b:c-d_e", "x", &"a".repeat(256)] {
+            assert!(valid_session_id(good), "{good:?}");
+            assert_eq!(claimed_session_id(Some(good)).as_deref(), Some(good));
+        }
+        for bad in ["", " has space", "trailing ", "bad/slash", "bad+plus", "bad\r\nX: 1", "bad\ttab", "bad\nline", "bad\u{1}ctl", "snowman-☃", &"a".repeat(257)] {
+            assert!(!valid_session_id(bad), "{bad:?} must not be a session id");
+            assert_eq!(claimed_session_id(Some(bad)), None, "{bad:?}");
+        }
+        assert_eq!(claimed_session_id(None), None);
     }
 
     #[test]

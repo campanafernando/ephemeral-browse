@@ -366,10 +366,20 @@ fn authorized(method: &str, path: &str, extra: &[(&str, &str)], body: Option<&[u
     }
 }
 
+/// Whether a client name may go on the wire as a header value: headers are written raw (`http::request`), so a
+/// `clientInfo.name` with CR/LF would smuggle headers into the request. Client names are tokens (`opencode`,
+/// `claude-code`); anything else is sent as no name.
+fn valid_client_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 64
+        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
 /// The header naming the MCP client, when there is one, and the tools it asked for (`browse mcp --tools`): the relay
-/// decides its tools and instructions by them.
+/// decides its tools and instructions by them. An invalid client name goes out as no name (an empty value), never
+/// verbatim. The session header is never built here: it belongs to tool calls only (`call_keyed_session`).
 fn client_header<'a>(client: Option<&'a str>, requested: Option<&'a str>) -> Vec<(&'static str, &'a str)> {
-    let mut headers: Vec<_> = client.map(|name| (browse_core::CLIENT_HEADER, name)).into_iter().collect();
+    let mut headers: Vec<_> = client.map(|name| (browse_core::CLIENT_HEADER, if valid_client_name(name) { name } else { "" })).into_iter().collect();
     headers.extend(requested.map(|surface| (browse_core::TOOLS_HEADER, surface)));
     headers
 }
@@ -385,10 +395,20 @@ pub fn call(request: &ToolCallRequest, client: Option<&str>) -> anyhow::Result<T
 
 /// [call], with a key for the call (browse_core::CALL_HEADER) that [cancel] can stop it by.
 pub fn call_keyed(request: &ToolCallRequest, client: Option<&str>, key: Option<&str>) -> anyhow::Result<ToolOutput> {
+    call_keyed_session(request, client, key, None)
+}
+
+/// [call_keyed], with the caller's OpenCode session (browse_core::SESSION_HEADER) from the MCP request's `_meta`.
+/// An absent or invalid session is not sent. Tool calls only: `tools`/`specs` never carry it.
+pub fn call_keyed_session(request: &ToolCallRequest, client: Option<&str>, key: Option<&str>, session: Option<&str>) -> anyhow::Result<ToolOutput> {
     let body = serde_json::to_vec(request)?;
     let mut headers = client_header(client, None);
     if let Some(key) = key {
         headers.push((browse_core::CALL_HEADER, key));
+    }
+    let session = browse_core::claimed_session_id(session);
+    if let Some(session) = session.as_deref() {
+        headers.push((browse_core::SESSION_HEADER, session));
     }
     Ok(serde_json::from_value(authorized("POST", "/tools/call", &headers, Some(&body), None)?)?)
 }
@@ -556,6 +576,21 @@ mod tests {
         assert_eq!(cli.iter().filter(|s| s.name == "pdf").count(), 1);
         let all = with_labs(local_specs(), local_specs());
         assert_eq!(all.len(), local_specs().len(), "a listed Labs tool isn't added twice");
+    }
+
+    #[test]
+    fn a_client_name_with_crlf_never_reaches_the_wire_verbatim() {
+        // Headers are written raw; a clientInfo.name carrying CR/LF must go out as no name, not as smuggled headers.
+        for name in ["opencode\r\nOpenCode-Browser-Session: ses_victim", "bad name", "bad\nname", "", &"a".repeat(65)] {
+            assert_eq!(
+                client_header(Some(name), None),
+                vec![(browse_core::CLIENT_HEADER, "")],
+                "{name:?} must not be forwarded verbatim"
+            );
+        }
+        assert_eq!(client_header(Some("opencode"), None), vec![(browse_core::CLIENT_HEADER, "opencode")]);
+        assert_eq!(client_header(Some("claude-code"), Some("plain")), vec![(browse_core::CLIENT_HEADER, "claude-code"), (browse_core::TOOLS_HEADER, "plain")]);
+        assert!(client_header(None, None).is_empty(), "no client, no header: the CLI path and tools/list carry no session either");
     }
 
     #[test]
