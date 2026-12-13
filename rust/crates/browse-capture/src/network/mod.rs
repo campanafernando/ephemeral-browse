@@ -564,21 +564,24 @@ async fn end_with_tab(weak: Weak<state::CaptureState>, shared: Arc<Shared>, reas
     active.events_task.take();
     let entries = active.shared.drain(&format!("the capture ended before the request completed: {reason}")).await;
     network.last_entries = Some(entries.clone());
-    let mut result = stop_result(&active, entries).await;
+    // No ToolContext here to read the tab's filled-secret registry: the relay scrubs this result (it is returned by
+    // a later stop call) with the tab's registry before it leaves, and HAR export seeds finish() itself.
+    let mut result = stop_result(&active, entries, &[]).await;
     result["endedBecause"] = json!(reason);
     network.ended = Some(reason);
     network.ended_result = Some(result);
 }
 
-async fn stop_result(active: &Active, entries: Vec<CapturedEntry>) -> Value {
+async fn stop_result(active: &Active, entries: Vec<CapturedEntry>, seed: &[String]) -> Value {
     let tab = active.tab;
     let started_at = active.started_at.clone();
     let (captured_body_bytes, truncated_body_count, dropped_entry_count, missed_event_count) = {
         let inner = active.shared.inner.lock().unwrap();
         (inner.budget.captured_body_bytes, inner.budget.truncated_body_count, inner.dropped_entry_count, inner.missed_event_count)
     };
+    let seed = seed.to_vec();
     tokio::task::spawn_blocking(move || {
-        let (redacted, omissions) = finish(&entries);
+        let (redacted, omissions) = finish(&entries, &seed);
         let mut result = json!({
             "active": false,
             "tab": tab,
@@ -602,7 +605,8 @@ async fn stop_result(active: &Active, entries: Vec<CapturedEntry>) -> Value {
 }
 
 async fn stop(ctx: &ToolContext, args: &Value) -> anyhow::Result<ToolOutput> {
-    let capture = state::get(ctx, target_tab(args)?).await?;
+    let tab = target_tab(args)?;
+    let capture = state::get(ctx, tab).await?;
     let mut network = capture.network.lock().await;
     let Some(mut active) = network.active.take() else {
         if let Some(result) = network.ended_result.take() {
@@ -620,7 +624,8 @@ async fn stop(ctx: &ToolContext, args: &Value) -> anyhow::Result<ToolOutput> {
     if let Some(sub) = sub {
         sub.stop().await;
     }
-    let result = stop_result(&active, entries).await;
+    let seed = browse_core::secrets::tab_values(ctx, tab).await;
+    let result = stop_result(&active, entries, &seed).await;
     json_output(&result)
 }
 

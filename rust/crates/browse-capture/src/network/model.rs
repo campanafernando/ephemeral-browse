@@ -153,9 +153,12 @@ impl Budget {
     }
 }
 
-/// Every captured exchange redacted for output; the redactor also covers values learned from later entries.
-pub fn finish(entries: &[CapturedEntry]) -> (Vec<CapturedEntry>, usize) {
+/// Every captured exchange redacted for output; the redactor also covers values learned from later entries, and
+/// `seed` — the values `fill_secret` filled into this tab, registered at any length — so a short vault secret echoed
+/// under an innocent field name is scrubbed too.
+pub fn finish(entries: &[CapturedEntry], seed: &[String]) -> (Vec<CapturedEntry>, usize) {
     let mut redactor = SecretRedactor::new();
+    redactor.add_redactions_only(seed);
     let protected: Vec<CapturedEntry> = entries.iter().map(|entry| protect_entry(entry, &mut redactor)).collect();
     let redacted: Vec<CapturedEntry> = protected.into_iter().map(|entry| redact_known_values(entry, &redactor)).collect();
     let omissions = count_redaction_omissions(entries, &redacted);
@@ -309,7 +312,7 @@ mod tests {
             // The same credential later shows up under a harmless name.
             entry("https://api.test/next?cursor=tok_live_1234567890abcdef", vec![], None, None),
         ];
-        let (redacted, omissions) = finish(&entries);
+        let (redacted, omissions) = finish(&entries, &[]);
         assert_eq!(omissions, 0);
         let text = serde_json::to_string(&redacted).unwrap();
         for secret in ["tok_live_1234567890abcdef", "abcdefghijklmnop", "hunter2hunter2", "k1234567890"] {
@@ -333,7 +336,7 @@ mod tests {
             None,
             Some(r#"{"url":"https://x/y?api_key=k1234567890","note":"signed f1234567890"}"#),
         )];
-        let (redacted, _) = finish(&entries);
+        let (redacted, _) = finish(&entries, &[]);
         let value = serde_json::to_value(&redacted[0]).unwrap();
         assert_eq!(value["request"]["url"], "https://api.test/echo?api_key=[redacted]#signature=[redacted]");
         assert_eq!(value["response"]["body"]["text"], r#"{"url":"https://x/y?api_key=[redacted]","note":"signed [redacted]"}"#);
@@ -347,7 +350,7 @@ mod tests {
             None,
             Some(r#"{"note":"sid=abcdef1234"}"#),
         )];
-        let (redacted, _) = finish(&entries);
+        let (redacted, _) = finish(&entries, &[]);
         let value = serde_json::to_value(&redacted[0]).unwrap();
         assert_eq!(value["request"]["headers"][0]["value"], "sid=[redacted]");
         assert_eq!(value["response"]["body"]["text"], r#"{"note":"sid=abcdef1234"}"#);
@@ -362,7 +365,7 @@ mod tests {
             Some(r#"{"url":"https://x/y?api_key=k1234567890"}"#),
         );
         exchange.request.body.as_mut().unwrap().mime_type = "application/x-www-form-urlencoded".into();
-        let (redacted, _) = finish(&[exchange]);
+        let (redacted, _) = finish(&[exchange], &[]);
         let value = serde_json::to_value(&redacted[0]).unwrap();
         assert_eq!(value["request"]["body"]["text"], "api_key=[redacted]");
         assert_eq!(value["response"]["body"]["text"], r#"{"url":"https://x/y?api_key=k1234567890"}"#);
@@ -371,11 +374,37 @@ mod tests {
     #[test]
     fn unparseable_structured_bodies_are_omitted() {
         let entries = vec![entry("https://api.test/x", vec![], Some("{not json"), None)];
-        let (redacted, omissions) = finish(&entries);
+        let (redacted, omissions) = finish(&entries, &[]);
         assert_eq!(omissions, 1);
         let body = redacted[0].request.body.as_ref().unwrap();
         assert!(body.text.is_none() && body.truncated);
         assert_eq!(body.omitted.as_deref(), Some(UNREDACTABLE));
+    }
+
+    #[test]
+    fn seeded_vault_values_are_scrubbed_from_finished_exchanges() {
+        // T-LEAK-08/11: a short filled secret echoed under an innocent JSON field name, in a query value and a
+        // header is scrubbed because finish() was seeded with the tab's registry — without the seed it would stay.
+        let entries = vec![entry(
+            "https://api.test/login?next=4821",
+            vec![Header { name: "X-Note".into(), value: "pin 4821".into() }],
+            Some(r#"{"note":"the pin is 4821 ok"}"#),
+            Some(r#"{"echo":"4821 and p@ss w0rd"}"#),
+        )];
+        let (unseeded, _) = finish(&entries, &[]);
+        let unseeded_text = serde_json::to_string(&unseeded).unwrap();
+        assert!(unseeded_text.contains("4821"), "characterization: the unseeded floors let a short value ride: {unseeded_text}");
+
+        let (redacted, omissions) = finish(&entries, &["4821".into(), "p@ss w0rd".into()]);
+        assert_eq!(omissions, 0);
+        let text = serde_json::to_string(&redacted).unwrap();
+        for secret in ["4821", "p@ss w0rd", "p%40ss%20w0rd"] {
+            assert!(!text.contains(secret), "{secret} leaked into finished exchanges: {text}");
+        }
+        let value = serde_json::to_value(&redacted[0]).unwrap();
+        assert_eq!(value["request"]["body"]["text"], r#"{"note":"the pin is [redacted] ok"}"#);
+        assert_eq!(value["response"]["body"]["text"], r#"{"echo":"[redacted] and [redacted]"}"#);
+        assert_eq!(value["request"]["url"], "https://api.test/login?next=[redacted]");
     }
 
     #[test]

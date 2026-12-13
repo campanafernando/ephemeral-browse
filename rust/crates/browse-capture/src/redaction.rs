@@ -204,6 +204,14 @@ impl SecretRedactor {
         }
     }
 
+    /// Remember every value a `fill_secret` filled into this tab, so a short PIN or one-time code is scrubbed at any
+    /// length (`always` bypasses the ordinary floors) from bodies, URLs, headers and text alike.
+    pub fn add_redactions_only(&mut self, values: &[String]) {
+        for value in values {
+            self.add_redaction_only(value);
+        }
+    }
+
     fn scrub(&mut self, value: &str, field: &str) -> String {
         if value.is_empty() {
             return String::new();
@@ -660,5 +668,21 @@ mod tests {
         assert_eq!(redactor.redact_text("longsecretvalue123"), "[redacted]");
         redactor.protect_headers(&[header("X-Token", "short")]);
         assert_eq!(redactor.redact_text("a short word"), "a short word");
+    }
+
+    #[test]
+    fn seeded_vault_values_are_redacted_at_every_length() {
+        // T-LEAK-11: a filled PIN4/OTP7 is registered with add_redaction_only semantics, so it is scrubbed from an
+        // innocent-named JSON field and a URL-encoded echo even though both are below the ordinary floors.
+        let mut redactor = SecretRedactor::new();
+        redactor.add_redactions_only(&["4821".into(), "p@ss w0rd".into()]);
+        // protect_body scrubs secret-named fields; the body-string pass finish() runs afterwards covers the rest.
+        assert_eq!(redactor.protect_body(r#"{"password":"4821","note":"the pin is 4821 ok"}"#, Some("application/json")).unwrap(), r#"{"password":"[redacted]","note":"the pin is 4821 ok"}"#);
+        assert_eq!(redactor.redact_known_body_substrings("the pin is 4821 ok", 16), "the pin is [redacted] ok");
+        assert_eq!(redactor.redact_text("q=p%40ss%20w0rd and 4821"), "q=[redacted] and [redacted]");
+        assert_eq!(redactor.redact_known_body_substrings("echo 4821", 16), "echo [redacted]");
+        // Without the seed the short value stays (the capture floor the vault registration exists to defeat).
+        let plain = SecretRedactor::new();
+        assert_eq!(plain.redact_known_body_substrings("echo 4821", 16), "echo 4821");
     }
 }

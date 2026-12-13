@@ -16,6 +16,7 @@ mod navigation;
 pub mod page;
 mod schemas;
 mod scripts;
+pub(crate) mod secret;
 mod settle;
 pub mod snapshot;
 pub mod state;

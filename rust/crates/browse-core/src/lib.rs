@@ -27,6 +27,274 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::Arc;
 
+/// Blind secret injection: logical `vault://` refs resolved inside the relay, values that never print or serialize, and
+/// a per-tab registry of filled values that tool output is scrubbed with.
+pub mod secrets {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+
+    use async_trait::async_trait;
+    use serde_json::Value;
+    use zeroize::Zeroize;
+
+    use super::{TabId, ToolContext};
+
+    /// What a registered value is replaced with.
+    pub const REDACTED: &str = "[redacted]";
+    const MAX_REF_CHARS: usize = 256;
+
+    /// A logical secret reference: `vault://<path>`. The path is what a resolver maps to a value; it never carries a
+    /// field selector, query or fragment.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SecretRef(String);
+
+    impl SecretRef {
+        pub fn parse(raw: &str) -> anyhow::Result<Self> {
+            let raw = raw.trim();
+            if raw.is_empty() {
+                anyhow::bail!("a secret ref is required, like vault://team/app/password");
+            }
+            let Some(path) = raw.strip_prefix("vault://") else {
+                anyhow::bail!("secret refs look like vault://<path>, not {raw:?}");
+            };
+            if path.is_empty() {
+                anyhow::bail!("vault:// needs a path, like vault://team/app/password");
+            }
+            if path.chars().count() > MAX_REF_CHARS {
+                anyhow::bail!("a secret ref path is at most {MAX_REF_CHARS} characters");
+            }
+            if path.starts_with('/') || path.ends_with('/') {
+                anyhow::bail!("a secret ref path does not start or end with `/`");
+            }
+            if !path.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'/')) {
+                anyhow::bail!("a secret ref path takes only letters, digits and . _ - / (no query, fragment, spaces or escapes)");
+            }
+            if path.split('/').any(|segment| matches!(segment, "" | "." | "..")) {
+                anyhow::bail!("a secret ref path has no empty, `.` or `..` segments");
+            }
+            Ok(Self(path.to_string()))
+        }
+
+        pub fn path(&self) -> &str {
+            &self.0
+        }
+    }
+
+    impl std::fmt::Display for SecretRef {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(formatter, "vault://{}", self.0)
+        }
+    }
+
+    /// A secret's plaintext. It has no `Debug`/`Display` plaintext, no `Serialize` and no `Clone`: the value leaves
+    /// only through [SecretValue::expose], at the one place that fills it, and it is zeroed on drop.
+    pub struct SecretValue(String);
+
+    impl SecretValue {
+        pub fn new(value: impl Into<String>) -> anyhow::Result<Self> {
+            let value = value.into();
+            if value.is_empty() {
+                anyhow::bail!("the resolver returned an empty secret; refusing to fill it");
+            }
+            Ok(Self(value))
+        }
+
+        /// The plaintext, for the fill call only. Never put it in a tool result, log or error.
+        pub fn expose(&self) -> &str {
+            &self.0
+        }
+
+        pub fn chars(&self) -> usize {
+            self.0.chars().count()
+        }
+    }
+
+    impl std::fmt::Debug for SecretValue {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(formatter, "SecretValue([hidden: {} characters])", self.chars())
+        }
+    }
+
+    impl std::fmt::Display for SecretValue {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(formatter, "[hidden: {} characters]", self.chars())
+        }
+    }
+
+    impl Drop for SecretValue {
+        fn drop(&mut self) {
+            self.0.zeroize();
+        }
+    }
+
+    /// A resolved ref: the value and the exact https origins it may be filled into (the ref↔origin pair binding).
+    pub struct ResolvedSecret {
+        value: SecretValue,
+        origins: Vec<String>,
+    }
+
+    impl ResolvedSecret {
+        pub fn new(value: SecretValue, origins: Vec<String>) -> anyhow::Result<Self> {
+            if origins.is_empty() {
+                anyhow::bail!("the resolver did not bind the secret to any origin; refusing to fill it");
+            }
+            Ok(Self { value, origins })
+        }
+
+        pub fn value(&self) -> &SecretValue {
+            &self.value
+        }
+
+        pub fn origins(&self) -> &[String] {
+            &self.origins
+        }
+    }
+
+    impl std::fmt::Debug for ResolvedSecret {
+        fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            write!(formatter, "ResolvedSecret({:?} for {:?})", self.value, self.origins)
+        }
+    }
+
+    /// Resolves a logical ref. The result must carry the value and the exact origins it may be filled into; leaving
+    /// the origins empty is refused by [ResolvedSecret::new]. A resolver is provider-specific and lives outside this
+    /// crate: the public fork has no provider, and no resolver means filling fails closed.
+    #[async_trait]
+    pub trait SecretResolver: Send + Sync {
+        async fn resolve(&self, reference: &SecretRef) -> anyhow::Result<ResolvedSecret>;
+    }
+
+    /// Values filled into a tab, since it opened (or since its relay state survived): per-tab scope, no TTL. The
+    /// registry lives in the tab's `TabState`, so it is dropped with the tab (or a relay restart), and never scrubs
+    /// another tab's output. Every length is redacted (`add_redaction_only` semantics), because PINs and one-time
+    /// codes are secrets too.
+    #[derive(Default)]
+    pub struct SecretRegistry {
+        values: Mutex<HashSet<String>>,
+    }
+
+    impl SecretRegistry {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        pub fn register(&self, value: &str) {
+            if value.is_empty() {
+                return;
+            }
+            self.values.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(value.to_string());
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.values.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty()
+        }
+
+        pub fn values(&self) -> Vec<String> {
+            let mut values: Vec<String> = self.values.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().cloned().collect();
+            values.sort();
+            values
+        }
+
+        pub fn redact_text(&self, text: &str) -> String {
+            redact_text_with(&self.values(), text)
+        }
+
+        pub fn redact_value(&self, value: &mut Value) {
+            redact_value_with(&self.values(), value)
+        }
+    }
+
+    /// The tab's secret registry (created on first use). Fails when the tab is gone, so a caller that must register a
+    /// value refuses instead of filling something it cannot scrub later.
+    pub async fn tab_registry(ctx: &ToolContext, tab: TabId) -> anyhow::Result<Arc<SecretRegistry>> {
+        let state = ctx.state(tab).await?;
+        Ok(state.get_or_insert(|| Arc::new(SecretRegistry::default())).await)
+    }
+
+    /// The values registered for a tab, for the capture side that seeds its own redactor.
+    pub async fn tab_values(ctx: &ToolContext, tab: TabId) -> Vec<String> {
+        tab_registry(ctx, tab).await.map(|registry| registry.values()).unwrap_or_default()
+    }
+
+    fn redact_text_with(values: &[String], text: &str) -> String {
+        let mut forms: Vec<String> = Vec::new();
+        for value in values {
+            for form in forms_of(value) {
+                if !form.is_empty() && !forms.contains(&form) {
+                    forms.push(form);
+                }
+            }
+        }
+        forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
+        let mut output = text.to_string();
+        for form in forms {
+            if output.contains(&form) {
+                output = output.replace(&form, REDACTED);
+            }
+        }
+        output
+    }
+
+    fn redact_value_with(values: &[String], value: &mut Value) {
+        match value {
+            Value::String(text) => *text = redact_text_with(values, text),
+            Value::Array(items) => {
+                for item in items {
+                    redact_value_with(values, item);
+                }
+            }
+            Value::Object(map) => {
+                for item in map.values_mut() {
+                    redact_value_with(values, item);
+                }
+            }
+            Value::Number(number) => {
+                let text = number.to_string();
+                if values.iter().any(|value| value == &text) {
+                    *value = Value::String(REDACTED.into());
+                }
+            }
+            Value::Bool(flag) => {
+                let text = flag.to_string();
+                if values.iter().any(|value| value == &text) {
+                    *value = Value::String(REDACTED.into());
+                }
+            }
+            Value::Null => {}
+        }
+    }
+
+    /// The spellings a value can take in tool text: its bytes, its JSON-escaped form (inside a JSON string) and its
+    /// URL-encoded form (a page echoing it in a URL or form).
+    fn forms_of(value: &str) -> Vec<String> {
+        let mut forms = vec![value.to_string()];
+        if let Ok(json) = serde_json::to_string(value)
+            && json.len() >= 2 {
+                let inner = json[1..json.len() - 1].to_string();
+                if inner != value {
+                    forms.push(inner);
+                }
+            }
+        let encoded = encode_uri_component(value);
+        if encoded != value {
+            forms.push(encoded);
+        }
+        forms
+    }
+
+    fn encode_uri_component(text: &str) -> String {
+        let mut out = String::with_capacity(text.len());
+        for byte in text.bytes() {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')') {
+                out.push(byte as char);
+            } else {
+                out.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        out
+    }
+}
+
 /// A tool's failure the agent can act on, returned as a tool error result instead of a transport error.
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
@@ -289,6 +557,15 @@ pub trait Browser: Send + Sync {
     async fn check_input(&self, _tab: TabId, _action: &str) -> Result<(), String> {
         Ok(())
     }
+    /// The resolver for `vault://` refs; None when none is configured and secret fills must fail closed.
+    fn secret_resolver(&self) -> Option<Arc<dyn secrets::SecretResolver>> {
+        None
+    }
+    /// Whether a secret bound to `origins` may be filled into `frame_url` in this tab. The relay checks the tab's
+    /// allowlist (https, explicit, no private hosts) and the ref's own origins; a browser that cannot check refuses.
+    async fn check_secret_target(&self, _tab: TabId, _frame_url: &str, _origins: &[String]) -> anyhow::Result<()> {
+        anyhow::bail!("This browser cannot verify where a secret would be filled, so no secret was filled")
+    }
     fn set_busy(&self, _tab: TabId, _key: &str, _busy: bool) {}
     fn resolve_tab(&self, value: &Value) -> anyhow::Result<TabId> {
         tab_arg(value)
@@ -492,6 +769,79 @@ mod tests {
         assert_eq!(tab_argument(&json!("  work-mail  ")).unwrap(), TabArg::Chosen("work-mail".into()));
         assert_eq!(tab_argument(&json!("b2")).unwrap(), TabArg::Chosen("b2".into()));
         assert!(tab_arg(&json!("work-mail")).is_err(), "only the relay resolves chosen ids");
+    }
+
+    #[test]
+    fn secret_refs_are_strict() {
+        use crate::secrets::SecretRef;
+
+        for raw in [
+            "",
+            "   ",
+            "vault://",
+            "vault:///team/app",
+            "vault://team/app/",
+            "vault://../pii/x",
+            "vault://kv/./x",
+            "vault://kv//data//x",
+            r"vault://kv\data\x",
+            "VAULT://kv/x",
+            "vault://kv/x?y=1",
+            "vault://kv/x#../y",
+            "vault://kv/%2e%2e/pii",
+            "vault://kv/x y",
+            "vault://kv/x\ninjected",
+            "https://kv/x",
+        ] {
+            assert!(SecretRef::parse(raw).is_err(), "{raw:?} must be refused");
+        }
+        let reference = SecretRef::parse("vault://team/app/password").unwrap();
+        assert_eq!(reference.path(), "team/app/password");
+        assert_eq!(reference.to_string(), "vault://team/app/password");
+        assert!(SecretRef::parse(&format!("vault://{}", "a".repeat(257))).is_err());
+    }
+
+    #[test]
+    fn secret_values_never_print_plaintext() {
+        use crate::secrets::{ResolvedSecret, SecretValue};
+
+        let value = SecretValue::new("CANARY-p@ss w0rd").unwrap();
+        assert_eq!(value.expose(), "CANARY-p@ss w0rd");
+        assert_eq!(value.chars(), 16);
+        assert!(!format!("{value:?}").contains("CANARY"));
+        assert!(!format!("{value}").contains("CANARY"));
+        assert!(format!("{value:?}").contains("hidden: 16 characters"));
+        assert!(SecretValue::new("").is_err(), "an empty resolver value must fail closed");
+
+        let resolved = ResolvedSecret::new(value, vec!["https://app.example".into()]).unwrap();
+        assert!(!format!("{resolved:?}").contains("CANARY"));
+        let value = SecretValue::new("x").unwrap();
+        assert!(ResolvedSecret::new(value, Vec::new()).is_err(), "a ref without origins must fail closed");
+    }
+
+    #[test]
+    fn registered_secrets_are_scrubbed_at_every_length_and_encoding() {
+        use crate::secrets::SecretRegistry;
+        use serde_json::json;
+
+        let registry = SecretRegistry::new();
+        registry.register("4821");
+        registry.register("p@ss w0rd");
+        assert_eq!(registry.redact_text("code 4821 and 4821 again"), "code [redacted] and [redacted] again");
+        assert_eq!(registry.redact_text("p@ss w0rd"), "[redacted]");
+        // A page echoes the value URL-encoded, or JSON escapes it inside a tool result.
+        assert_eq!(registry.redact_text("q=p%40ss%20w0rd"), "q=[redacted]");
+        assert_eq!(registry.redact_text(r#"{"note":"p@ss w0rd"}"#), r#"{"note":"[redacted]"}"#);
+        registry.register("say \"hi\"");
+        assert_eq!(registry.redact_text(r#"{"note":"say \"hi\""}"#), r#"{"note":"[redacted]"}"#);
+        let mut value = json!({ "value": "p@ss w0rd", "pin": 4821, "nested": ["4821"] });
+        registry.redact_value(&mut value);
+        assert_eq!(value, json!({ "value": "[redacted]", "pin": "[redacted]", "nested": ["[redacted]"] }));
+
+        let mut escaped = json!({ "value": "p@ss w0rd" });
+        registry.redact_value(&mut escaped);
+        let text = serde_json::to_string(&escaped).unwrap();
+        assert!(!text.contains("p@ss"));
     }
 
     #[test]

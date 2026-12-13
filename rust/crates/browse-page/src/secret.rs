@@ -1,0 +1,793 @@
+//! `fill_secret`: blind injection of a `vault://` secret into a text field.
+//!
+//! The value is resolved inside Rust and only ever handed to the page's fill call. The guard order is target →
+//! tab allowlist on the element's frame → resolve (once) → ref↔origin pair binding → fill-time re-check on the
+//! element actually filled. The value is registered in the tab's secret registry before the first fill attempt, so
+//! snapshots, eval results, captures and tool errors for this tab afterwards have it replaced with `[redacted]` —
+//! at any length. The site still receives the value when filled; that is the honest limit of blind injection.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::{Result, anyhow, bail};
+use browse_core::secrets::{SecretRef, SecretRegistry, tab_registry};
+use browse_core::{TabId, ToolContext, ToolOutput};
+use serde_json::{Value, json};
+
+use crate::actions;
+use crate::aftermath::AfterOptions;
+use crate::input::{Input, Interrupted};
+use crate::page::{Element, TabPage, v};
+use crate::target::{self, ResolveOptions, Spec};
+use crate::tools::{Ctx, bool_arg, open_input, run_action, str_arg, target_label, timeout_arg};
+
+/// How long one resolve may take; the whole call is bounded by the tool timeout on top of this.
+const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
+
+pub(crate) async fn fill_secret(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
+    // Parse first: an invalid ref or a missing target refuses before the page is touched and before any resolve.
+    let (reference, spec) = parse_secret_args(&args)?;
+    let resolver = ctx
+        .browser
+        .secret_resolver()
+        .ok_or_else(|| anyhow!("no secret resolver is configured, so {reference} cannot be filled; nothing was filled"))?;
+    let c = open_input(&ctx, &args, "fill_secret").await?;
+    let timeout = timeout_arg(&args, crate::tools::ACTION_TIMEOUT_MS);
+    let force = bool_arg(&args, "force");
+    run_action(&c, AfterOptions::default(), move |c, input, out| {
+        Box::pin(async move {
+            // Target first, then the tab check on that element's frame: an invalid target or a refused frame means
+            // the resolver is never called.
+            let first = target::resolve(&c.page, &c.tab_state, &spec, ResolveOptions { timeout, act: true }).await?;
+            let (frame_url, _) = frame_url_generation(&c.page, &first.element)?;
+            check_target(c, &frame_url, &[]).await?;
+
+            // Resolve exactly once, even if the fill below retries on a stale element. The resolver's own error
+            // text is never forwarded: it may carry the value it failed on.
+            let bound = timeout.min(RESOLVE_TIMEOUT);
+            let resolved = match tokio::time::timeout(bound, resolver.resolve(&reference)).await {
+                Ok(Ok(resolved)) => resolved,
+                Ok(Err(_)) => bail!("could not resolve {reference}: the resolver failed, so nothing was filled"),
+                Err(_) => bail!("could not resolve {reference} within {} ms: the resolver timed out, so nothing was filled", bound.as_millis()),
+            };
+            // Pair binding: the ref's own origins must include this frame's origin, not only the tab allowlist.
+            check_target(c, &frame_url, resolved.origins()).await?;
+
+            let value = resolved.value();
+            let chars = value.chars();
+            let registry = tab_registry(&c.ctx, c.page.tab()).await?;
+            registry.register(value.expose());
+
+            let label = fill_with_one_stale_retry(c, input, &spec, value.expose(), timeout, force, resolved.origins(), &registry).await?;
+            out.insert("ref".into(), json!(reference.to_string()));
+            out.insert("target".into(), label);
+            out.insert("filled".into(), json!(format!("[hidden: {chars} characters]")));
+            Ok(())
+        })
+    })
+    .await
+}
+
+/// The secret ref and the target spec from `fill_secret` arguments. The vault ref rides in `secret_ref`, or in
+/// `ref` when it starts with `vault://`; the target is a `selector`, a `target_ref`, or a snapshot `ref` when
+/// `secret_ref` named the secret.
+pub(crate) fn parse_secret_args(args: &Value) -> Result<(SecretRef, Spec)> {
+    let secret_ref = str_arg(args, "secret_ref").filter(|text| !text.trim().is_empty());
+    let plain_ref = str_arg(args, "ref").filter(|text| !text.trim().is_empty());
+    let raw = secret_ref
+        .or_else(|| plain_ref.filter(|text| text.trim().starts_with("vault://")))
+        .ok_or_else(|| anyhow!("fill_secret needs a secret ref: secret_ref (or ref) like vault://team/app/password"))?;
+    let reference = SecretRef::parse(raw)?;
+    let selector = str_arg(args, "selector").filter(|text| !text.trim().is_empty());
+    let target_ref = str_arg(args, "target_ref")
+        .filter(|text| !text.trim().is_empty())
+        .or_else(|| secret_ref.and_then(|_| plain_ref).filter(|text| !text.trim().starts_with("vault://")));
+    let spec = match (selector, target_ref) {
+        (Some(selector), _) => Spec::Selector(selector.to_string()),
+        (None, Some(reference_ref)) => Spec::Ref(reference_ref.trim().to_string()),
+        (None, None) => bail!("fill_secret needs a target: a selector, or the field's snapshot ref"),
+    };
+    Ok((reference, spec))
+}
+
+fn frame_url_generation(page: &TabPage, element: &Element) -> Result<(String, u64)> {
+    let info = page.frame(&element.frame).ok_or_else(|| anyhow!("The field's frame is gone (it navigated away or was removed), so no secret was filled"))?;
+    if info.url.is_empty() {
+        bail!("The field's frame has no URL yet, so no secret was filled where it cannot be checked");
+    }
+    Ok((info.url, info.generation))
+}
+
+async fn check_target(c: &Ctx, frame_url: &str, origins: &[String]) -> Result<()> {
+    c.ctx.browser.check_secret_target(c.page.tab(), frame_url, origins).await
+}
+
+/// One fill attempt: re-resolve the target, refuse non-text kinds, wait until editable/reachable, re-check the
+/// frame at fill time, then fill. A stale first attempt is retried once by the caller without re-resolving.
+async fn fill_attempt(c: &Ctx, input: &mut Input<'_>, spec: &Spec, text: &str, timeout: Duration, force: bool, origins: &[String]) -> Result<Value> {
+    let resolved = target::resolve(&c.page, &c.tab_state, spec, ResolveOptions { timeout, act: true }).await?;
+    let kind = c.page.call_element(&resolved.element, "kind", vec![], false).await?;
+    match kind.as_str().unwrap_or("other") {
+        "checkbox" | "radio" | "select" | "select-multiple" | "file" => {
+            bail!("fill_secret fills text fields, not a {} ({})", kind.as_str().unwrap_or("other"), target_label(spec, &resolved.label))
+        }
+        _ => {}
+    }
+    let deadline = Instant::now() + timeout;
+    actions::wait_editable(&c.page, &resolved, deadline, force).await?;
+    let resolved = actions::ensure_reachable(&c.page, &c.tab_state, input, spec, deadline, force).await?;
+    // Re-check at fill time on the element actually about to be filled: a navigation since the first check (or a
+    // re-resolution onto another frame) refuses here, still before any fill call.
+    let (frame_url, _) = frame_url_generation(&c.page, &resolved.element)?;
+    check_target(c, &frame_url, origins).await?;
+    let label = target_label(spec, &resolved.label);
+    let state = c.page.call_element(&resolved.element, "fill", vec![v(text)], true).await?;
+    match state.as_str() {
+        Some("needsinput") => {
+            if c.page.call_element(&resolved.element, "isFocused", vec![], false).await?.as_bool() != Some(true) {
+                bail!("{} did not take focus (it may be disabled, hidden, covered or not editable), so nothing was typed", label);
+            }
+            input.insert_text(text).await?;
+        }
+        Some("error:notconnected") => bail!("{} was removed from the page while filling it", label),
+        _ => {}
+    }
+    Ok(label)
+}
+
+async fn fill_with_one_stale_retry(
+    c: &Ctx,
+    input: &mut Input<'_>,
+    spec: &Spec,
+    text: &str,
+    timeout: Duration,
+    force: bool,
+    origins: &[String],
+    registry: &Arc<SecretRegistry>,
+) -> Result<Value> {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
+        match fill_attempt(c, input, spec, text, timeout, force, origins).await {
+            Ok(label) => return Ok(label),
+            Err(error) if attempt == 1 && (crate::page::is_stale(&error) || error.to_string().contains("navigated or re-rendered")) => continue,
+            Err(error) => return Err(scrub_error(registry, error)),
+        }
+    }
+}
+
+fn scrub_error(registry: &SecretRegistry, error: anyhow::Error) -> anyhow::Error {
+    if error.downcast_ref::<Interrupted>().is_some() {
+        return error;
+    }
+    anyhow!(registry.redact_text(&format!("{error:#}")))
+}
+
+/// Scrubs this tab's filled secrets from tool text (snapshot output). No registry yet, or none filled: unchanged.
+pub(crate) async fn scrub_text(ctx: &ToolContext, tab: TabId, text: &str) -> String {
+    match tab_registry(ctx, tab).await {
+        Ok(registry) if !registry.is_empty() => registry.redact_text(text),
+        _ => text.to_string(),
+    }
+}
+
+/// Scrubs this tab's filled secrets from a structured result (eval output), at any length and encoding.
+pub(crate) async fn scrub_value(ctx: &ToolContext, tab: TabId, value: &mut Value) {
+    if let Ok(registry) = tab_registry(ctx, tab).await {
+        if !registry.is_empty() {
+            registry.redact_value(value);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use async_trait::async_trait;
+    use browse_core::secrets::{ResolvedSecret, SecretResolver, SecretValue};
+    use browse_core::{
+        Arg as DriverArg, Browser, CallOptions, CaptureDriver, Content, DocumentId, DragOutcome, DriverError, Eval, Evaluated, Frame, FrameId, HandoffResult,
+        PageEvent, PointerEvent, Realm, Receiver, RemoteRef, TabDriver, TabInfo, TabOptions, TabState, World,
+    };
+    use serde_json::json;
+    use tokio::sync::broadcast;
+
+    const CANARY: &str = "CANARY-p@ss w0rd";
+    const REF: &str = "vault://team/app/password";
+
+    // -- argument parsing ---------------------------------------------------
+
+    #[test]
+    fn secret_args_parse_both_ref_spellings_and_targets() {
+        let (reference, spec) = parse_secret_args(&json!({ "secret_ref": REF, "selector": "#pw" })).unwrap();
+        assert_eq!(reference.path(), "team/app/password");
+        assert_eq!(spec.label(), "#pw");
+
+        let (reference, spec) = parse_secret_args(&json!({ "ref": REF, "selector": "#pw" })).unwrap();
+        assert_eq!(reference.to_string(), REF);
+        assert_eq!(spec.label(), "#pw");
+
+        let (_, spec) = parse_secret_args(&json!({ "secret_ref": REF, "ref": "e12" })).unwrap();
+        assert_eq!(spec.label(), "e12");
+
+        let (_, spec) = parse_secret_args(&json!({ "ref": REF, "target_ref": "e7" })).unwrap();
+        assert_eq!(spec.label(), "e7");
+
+        // A selector beats a snapshot ref, as in the other page tools.
+        let (_, spec) = parse_secret_args(&json!({ "secret_ref": REF, "ref": "e12", "selector": "#pw" })).unwrap();
+        assert_eq!(spec.label(), "#pw");
+
+        for args in [
+            json!({ "selector": "#pw" }),
+            json!({ "secret_ref": REF }),
+            json!({ "ref": REF }),
+            json!({ "ref": "e12" }),
+            json!({ "secret_ref": "  ", "selector": "#pw" }),
+        ] {
+            assert!(parse_secret_args(&args).is_err(), "{args} must refuse");
+        }
+    }
+
+    #[test]
+    fn secret_refs_refuse_traversal_and_smuggling() {
+        for raw in [
+            "",
+            "vault://",
+            "vault://../pii/x",
+            "vault://kv/%2e%2e/pii",
+            "vault://kv//data//x",
+            r"vault://kv\data\x",
+            "VAULT://kv/x",
+            "vault://kv/x?y=1",
+            "vault://kv/x#../y",
+            "vault://kv/x y",
+            "vault://kv/x\u{0}y",
+            "vault://kv/x\ninjected",
+            "https://kv/x",
+        ] {
+            let args = json!({ "secret_ref": raw, "selector": "#pw" });
+            assert!(parse_secret_args(&args).is_err(), "{raw:?} must refuse at parse");
+        }
+        let huge = format!("vault://{}", "a".repeat(10_000));
+        assert!(parse_secret_args(&json!({ "secret_ref": huge, "selector": "#pw" })).is_err());
+    }
+
+    // -- fakes --------------------------------------------------------------
+
+    enum ResolverMode {
+        Value { canary: String, origins: Vec<String> },
+        Fail(String),
+        Hang,
+    }
+
+    struct FakeResolver {
+        calls: Mutex<Vec<String>>,
+        mode: ResolverMode,
+    }
+
+    impl FakeResolver {
+        fn value(canary: &str, origins: &[&str]) -> Arc<Self> {
+            Arc::new(Self { calls: Mutex::new(Vec::new()), mode: ResolverMode::Value { canary: canary.to_string(), origins: origins.iter().map(|o| o.to_string()).collect() } })
+        }
+        fn calls(&self) -> Vec<String> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait]
+    impl SecretResolver for FakeResolver {
+        async fn resolve(&self, reference: &SecretRef) -> anyhow::Result<ResolvedSecret> {
+            self.calls.lock().unwrap().push(reference.path().to_string());
+            match &self.mode {
+                ResolverMode::Value { canary, origins } => Ok(ResolvedSecret::new(SecretValue::new(canary.clone())?, origins.clone())?),
+                ResolverMode::Fail(message) => Err(anyhow!("{message}")),
+                ResolverMode::Hang => {
+                    tokio::time::sleep(Duration::from_secs(60)).await;
+                    unreachable!()
+                }
+            }
+        }
+    }
+
+    fn eval_ok(value: Evaluated) -> Eval {
+        Ok(Ok(value))
+    }
+
+    struct FakeState_ {
+        frames: Vec<Frame>,
+        kind: String,
+        fill_status: String,
+        stale_left: AtomicUsize,
+        fills: Mutex<Vec<String>>,
+        inserts: Mutex<Vec<String>>,
+        content_frame: Option<String>,
+        events: broadcast::Sender<PageEvent>,
+    }
+
+    struct FakeDriver {
+        state: Arc<FakeState_>,
+    }
+
+    impl FakeDriver {
+        fn document_of(&self, frame: &str) -> DocumentId {
+            self.state.frames.iter().find(|frame_info| frame_info.id.as_str() == frame).map(|frame_info| frame_info.document).unwrap_or(DocumentId(1))
+        }
+        fn element_ref(&self, frame: &str) -> RemoteRef {
+            RemoteRef::new(FrameId::from(frame), World::Isolated, self.document_of(frame), "element")
+        }
+        fn parent_of(&self, frame: &str) -> Option<String> {
+            self.state.frames.iter().find(|info| info.id.as_str() == frame).and_then(|info| info.parent.as_ref().map(|parent| parent.as_str().to_string()))
+        }
+    }
+
+    #[async_trait]
+    impl CaptureDriver for FakeDriver {
+        async fn console(&self) -> browse_core::DriverResult<browse_core::Subscription<browse_core::ConsoleEvent>> {
+            Err(DriverError::Unsupported("console"))
+        }
+        async fn network(&self, _: browse_core::NetworkOptions) -> browse_core::DriverResult<browse_core::Subscription<browse_core::NetworkEvent>> {
+            Err(DriverError::Unsupported("network"))
+        }
+        async fn body(&self, _: &browse_core::RequestId, _: browse_core::BodyKind) -> browse_core::DriverResult<Option<Vec<u8>>> {
+            Ok(None)
+        }
+    }
+
+    #[async_trait]
+    impl TabDriver for FakeDriver {
+        fn events(&self) -> broadcast::Receiver<PageEvent> {
+            self.state.events.subscribe()
+        }
+        async fn frames(&self) -> browse_core::DriverResult<Vec<Frame>> {
+            Ok(self.state.frames.clone())
+        }
+        async fn navigate(&self, _: &str, _: Option<&str>) -> browse_core::DriverResult<Option<browse_core::NavigationId>> {
+            Err(DriverError::Unsupported("navigate"))
+        }
+        async fn reload(&self, _: bool) -> browse_core::DriverResult<()> {
+            Err(DriverError::Unsupported("reload"))
+        }
+        async fn traverse_history(&self, _: i32) -> browse_core::DriverResult<bool> {
+            Ok(false)
+        }
+        async fn evaluate(&self, realm: &Realm, _: &str, _: CallOptions) -> Eval {
+            eval_ok(Evaluated::Object(RemoteRef::new(realm.frame.clone(), World::Isolated, self.document_of(realm.frame.as_str()), "helpers")))
+        }
+        async fn call(&self, on: &Receiver, function: &str, args: &[DriverArg], _: CallOptions) -> Eval {
+            let frame = match on {
+                Receiver::Ref(handle) => handle.frame.as_str().to_string(),
+                Receiver::Global(realm) => realm.frame.as_str().to_string(),
+            };
+            if !function.starts_with("function (spec") {
+                return eval_ok(Evaluated::Json(json!(true)));
+            }
+            let method = function
+                .split("this.")
+                .nth(1)
+                .and_then(|rest| rest.split('(').next())
+                .unwrap_or("")
+                .to_string();
+            let spec_values: Vec<Value> = match args.first() {
+                Some(DriverArg::Json(Value::String(text))) => serde_json::from_str(text).unwrap_or_default(),
+                _ => Vec::new(),
+            };
+            let arg = |index: usize| spec_values.get(index).and_then(|entry| entry.get("v")).cloned().unwrap_or(Value::Null);
+            match method.as_str() {
+                "query" => eval_ok(Evaluated::Node(self.element_ref(&frame))),
+                "describe" => eval_ok(Evaluated::Json(json!("textbox \"Password\""))),
+                "kind" => eval_ok(Evaluated::Json(json!(self.state.kind))),
+                "checkStates" => eval_ok(Evaluated::Json(json!("ok"))),
+                "clickPoint" => eval_ok(Evaluated::Json(json!({ "x": 10, "y": 10, "inViewport": true }))),
+                "frameOffset" => eval_ok(Evaluated::Json(json!({ "x": 0, "y": 0 }))),
+                "hitTest" => eval_ok(Evaluated::Json(json!("done"))),
+                "isFocused" => eval_ok(Evaluated::Json(json!(true))),
+                "fill" => {
+                    if self.state.stale_left.load(Ordering::SeqCst) > 0 {
+                        self.state.stale_left.fetch_sub(1, Ordering::SeqCst);
+                        return Err(DriverError::Stale);
+                    }
+                    self.state.fills.lock().unwrap().push(arg(1).as_str().unwrap_or("").to_string());
+                    eval_ok(Evaluated::Json(json!(self.state.fill_status)))
+                }
+                _ => eval_ok(Evaluated::Json(Value::Null)),
+            }
+        }
+        async fn release(&self, _: Vec<RemoteRef>) {}
+        async fn adopt(&self, _: &RemoteRef, _: World) -> browse_core::DriverResult<RemoteRef> {
+            Err(DriverError::Unsupported("adopt"))
+        }
+        async fn frame_element(&self, frame: &FrameId) -> browse_core::DriverResult<RemoteRef> {
+            let parent = self.parent_of(frame.as_str()).unwrap_or_else(|| "main".to_string());
+            Ok(RemoteRef::new(FrameId::from(parent.as_str()), World::Isolated, self.document_of(&parent), format!("owner:{frame}")))
+        }
+        async fn content_frame(&self, _: &RemoteRef) -> browse_core::DriverResult<Option<FrameId>> {
+            Ok(self.state.content_frame.as_ref().map(|id| FrameId::from(id.as_str())))
+        }
+        async fn set_files(&self, _: &RemoteRef, _: &[std::path::PathBuf]) -> browse_core::DriverResult<()> {
+            Err(DriverError::Unsupported("set_files"))
+        }
+        async fn pointer(&self, _: PointerEvent) -> browse_core::DriverResult<()> {
+            Ok(())
+        }
+        async fn key(&self, _: browse_core::KeyEvent) -> browse_core::DriverResult<()> {
+            Ok(())
+        }
+        async fn insert_text(&self, text: &str) -> browse_core::DriverResult<()> {
+            self.state.inserts.lock().unwrap().push(text.to_string());
+            Ok(())
+        }
+        async fn drag(
+            &self,
+            _: (f64, f64),
+            _: (f64, f64),
+            _: &[browse_core::PointerStep],
+            _: browse_core::Modifiers,
+        ) -> browse_core::DriverResult<browse_core::DragOutcome> {
+            Ok(DragOutcome::NotDraggable)
+        }
+        async fn answer_dialog(&self, _: bool, _: Option<&str>) -> browse_core::DriverResult<()> {
+            Ok(())
+        }
+        async fn viewport(&self) -> browse_core::DriverResult<browse_core::Viewport> {
+            Err(DriverError::Unsupported("viewport"))
+        }
+        async fn screenshot(&self, _: browse_core::Screenshot) -> browse_core::DriverResult<browse_core::Image> {
+            Err(DriverError::Unsupported("screenshot"))
+        }
+        fn capture(&self) -> &dyn CaptureDriver {
+            self
+        }
+    }
+
+    fn origin_of(url: &str) -> String {
+        let after = url.strip_prefix("https://").unwrap_or(url);
+        let host = after.split('/').next().unwrap_or(after);
+        host.strip_suffix(":443").unwrap_or(host).to_string()
+    }
+
+    struct FakeBrowser {
+        driver: Arc<FakeDriver>,
+        states: Mutex<HashMap<TabId, Arc<TabState>>>,
+        read_only: bool,
+        resolver: Option<Arc<dyn SecretResolver>>,
+        allowed_origins: Vec<String>,
+        checks: Mutex<Vec<(String, Vec<String>)>>,
+        pair_checks: AtomicUsize,
+        /// When set, pair checks (origins non-empty) refuse from this count on: a frame that goes bad between the
+        /// first check and the fill-time re-check.
+        deny_pair_from: Option<usize>,
+    }
+
+    #[async_trait]
+    impl Browser for FakeBrowser {
+        async fn open_tab(&self, _: Option<&str>, _: &TabOptions) -> anyhow::Result<TabInfo> {
+            anyhow::bail!("not in tests")
+        }
+        async fn tabs(&self) -> anyhow::Result<Vec<TabInfo>> {
+            let mut info = TabInfo::simple(1);
+            info.options.read_only = self.read_only;
+            Ok(vec![info])
+        }
+        async fn close_tab(&self, _: TabId) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn tab_driver(&self, _: TabId) -> anyhow::Result<Arc<dyn TabDriver>> {
+            Ok(self.driver.clone())
+        }
+        async fn state(&self, tab: TabId) -> anyhow::Result<Arc<TabState>> {
+            let mut states = self.states.lock().unwrap();
+            Ok(states.entry(tab).or_insert_with(|| Arc::new(TabState::default())).clone())
+        }
+        async fn handoff(&self, _: TabId, _: &str) -> anyhow::Result<HandoffResult> {
+            anyhow::bail!("not in tests")
+        }
+        async fn human_input(&self, _: TabId) -> bool {
+            false
+        }
+        async fn read_only(&self, _: TabId) -> bool {
+            self.read_only
+        }
+        fn secret_resolver(&self) -> Option<Arc<dyn SecretResolver>> {
+            self.resolver.clone()
+        }
+        async fn check_secret_target(&self, _: TabId, frame_url: &str, origins: &[String]) -> anyhow::Result<()> {
+            self.checks.lock().unwrap().push((frame_url.to_string(), origins.to_vec()));
+            let origin = origin_of(frame_url);
+            if !frame_url.starts_with("https://") || !self.allowed_origins.iter().any(|allowed| origin_of(allowed) == origin) {
+                anyhow::bail!("{frame_url} is not an explicitly allowed https origin");
+            }
+            if !origins.is_empty() {
+                let count = self.pair_checks.fetch_add(1, Ordering::SeqCst) + 1;
+                if self.deny_pair_from.is_some_and(|from| count >= from) {
+                    anyhow::bail!("{frame_url} refused at fill-time re-check");
+                }
+                if !origins.iter().any(|bound| origin_of(bound) == origin) {
+                    anyhow::bail!("{frame_url} is not an origin this secret is bound to");
+                }
+            }
+            Ok(())
+        }
+    }
+
+    struct Harness {
+        ctx: ToolContext,
+        driver_state: Arc<FakeState_>,
+        browser: Arc<FakeBrowser>,
+    }
+
+    fn setup(
+        main_url: &str,
+        child_url: Option<&str>,
+        allowed: &[&str],
+        resolver: Option<Arc<dyn SecretResolver>>,
+        kind: &str,
+        fill_status: &str,
+        stale_once: bool,
+        deny_pair_from: Option<usize>,
+        read_only: bool,
+    ) -> Harness {
+        let mut frames = vec![Frame { id: FrameId::from("main"), parent: None, url: main_url.to_string(), name: String::new(), document: DocumentId(1) }];
+        if let Some(url) = child_url {
+            frames.push(Frame { id: FrameId::from("child"), parent: Some(FrameId::from("main")), url: url.to_string(), name: String::new(), document: DocumentId(1) });
+        }
+        let driver_state = Arc::new(FakeState_ {
+            frames,
+            kind: kind.to_string(),
+            fill_status: fill_status.to_string(),
+            stale_left: AtomicUsize::new(if stale_once { 1 } else { 0 }),
+            fills: Mutex::new(Vec::new()),
+            inserts: Mutex::new(Vec::new()),
+            content_frame: child_url.map(|_| "child".to_string()),
+            events: broadcast::channel(16).0,
+        });
+        let driver = Arc::new(FakeDriver { state: driver_state.clone() });
+        let browser = Arc::new(FakeBrowser {
+            driver,
+            states: Mutex::new(HashMap::new()),
+            read_only,
+            resolver,
+            allowed_origins: allowed.iter().map(|origin| origin.to_string()).collect(),
+            checks: Mutex::new(Vec::new()),
+            pair_checks: AtomicUsize::new(0),
+            deny_pair_from,
+        });
+        Harness { ctx: ToolContext { browser: browser.clone(), file_roots: Vec::new() }, driver_state, browser }
+    }
+
+    fn fills(harness: &Harness) -> Vec<String> {
+        let mut filled = harness.driver_state.fills.lock().unwrap().clone();
+        filled.extend(harness.driver_state.inserts.lock().unwrap().iter().cloned());
+        filled
+    }
+
+    async fn call_fill_secret(harness: &Harness, args: Value) -> ToolOutput {
+        let tools = crate::tools();
+        let tool = tools.iter().find(|tool| tool.spec().name == "fill_secret").unwrap();
+        tool.call(harness.ctx.clone(), args).await.unwrap()
+    }
+
+    fn output_text(output: &ToolOutput) -> String {
+        let mut text = output
+            .content
+            .iter()
+            .filter_map(|content| match content {
+                Content::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        if let Some(structured) = &output.structured_content {
+            text.push_str(&serde_json::to_string(structured).unwrap());
+        }
+        text
+    }
+
+    fn child_setup(child_url: &str, resolver: Arc<FakeResolver>) -> Harness {
+        setup("https://evil.example/", Some(child_url), &["https://app.example"], Some(resolver), "password", "ok", false, None, false)
+    }
+
+    // -- happy paths ----------------------------------------------------------
+
+    #[tokio::test]
+    async fn fills_into_an_oopif_frame_on_the_bound_origin() {
+        // T-RES-01: the main frame is evil; the element's frame (the checked URL) is the bound origin.
+        let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
+        let harness = child_setup("https://app.example/login", resolver.clone());
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#payframe >> frame >> text=Password" })).await;
+        assert!(!output.is_error, "{}", output_text(&output));
+        let text = output_text(&output);
+        assert!(text.contains(REF), "{text}");
+        assert!(text.contains("[hidden: 16 characters]"), "{text}");
+        assert!(!text.contains(CANARY), "the canary reached tool output: {text}");
+        assert_eq!(resolver.calls(), vec!["team/app/password"]);
+        assert_eq!(fills(&harness), vec![CANARY]);
+        let checks = harness.browser.checks.lock().unwrap().clone();
+        assert!(checks.iter().all(|(url, _)| url.starts_with("https://app.example/")), "every check used the element frame URL: {checks:?}");
+        assert!(checks.iter().any(|(_, origins)| origins == &["https://app.example".to_string()]), "the pair check ran: {checks:?}");
+        // Registered for later scrubbing of this tab, at any length.
+        let registry = tab_registry(&harness.ctx, 1).await.unwrap();
+        assert_eq!(registry.values(), vec![CANARY.to_string()]);
+    }
+
+    #[tokio::test]
+    async fn fills_via_insert_text_when_the_field_needs_input() {
+        let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver.clone()), "text", "needsinput", false, None, false);
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "ref": REF, "selector": "#pw" })).await;
+        assert!(!output.is_error, "{}", output_text(&output));
+        assert_eq!(harness.driver_state.inserts.lock().unwrap().clone(), vec![CANARY]);
+        assert!(!output_text(&output).contains(CANARY));
+    }
+
+    #[tokio::test]
+    async fn a_stale_first_fill_retries_without_resolving_twice() {
+        // T-RES-14: the page re-renders under the first fill; the retry re-resolves the target but not the secret.
+        let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver.clone()), "password", "ok", true, None, false);
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(!output.is_error, "{}", output_text(&output));
+        assert_eq!(resolver.calls().len(), 1, "the resolver is called once, even across the stale retry");
+        assert_eq!(fills(&harness), vec![CANARY]);
+    }
+
+    // -- refusals before any fill ----------------------------------------------
+
+    #[tokio::test]
+    async fn refuses_a_frame_outside_the_tab_allowlist_before_resolving() {
+        // T-RES-02 (mirror): main frame allowed, element frame evil -> refused, resolver never called.
+        let resolver = FakeResolver::value(CANARY, &["https://app.example", "https://evil.example"]);
+        let harness = setup("https://app.example/", Some("https://evil.example/login"), &["https://app.example"], Some(resolver.clone()), "password", "ok", false, None, false);
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#payframe >> frame >> text=Password" })).await;
+        assert!(output.is_error, "{}", output_text(&output));
+        assert!(resolver.calls().is_empty(), "a refused frame must not dispense the secret");
+        assert!(fills(&harness).is_empty());
+        let checks = harness.browser.checks.lock().unwrap().clone();
+        assert_eq!(checks.len(), 1);
+        assert!(checks[0].0.starts_with("https://evil.example/"), "the element frame URL was checked, not the main URL: {checks:?}");
+    }
+
+    #[tokio::test]
+    async fn refuses_a_ref_bound_to_another_origin() {
+        // T-RES-12/F8: both origins are tab-allowed, but this ref is bound to app.example only.
+        let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
+        let harness = setup("https://forms.example/", None, &["https://app.example", "https://forms.example"], Some(resolver.clone()), "password", "ok", false, None, false);
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(output.is_error, "{}", output_text(&output));
+        assert!(output_text(&output).contains("bound to"), "{}", output_text(&output));
+        assert_eq!(resolver.calls().len(), 1);
+        assert!(fills(&harness).is_empty(), "no fill may happen on a pair mismatch");
+        assert!(!output_text(&output).contains(CANARY));
+    }
+
+    #[tokio::test]
+    async fn refuses_when_the_frame_goes_bad_before_the_fill() {
+        // T-RES-06: the fill-time re-check refuses (the frame navigated between the first check and the fill).
+        let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver.clone()), "password", "ok", false, Some(2), false);
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(output.is_error, "{}", output_text(&output));
+        assert_eq!(resolver.calls().len(), 1);
+        assert!(fills(&harness).is_empty(), "the canary must never reach a fill call");
+    }
+
+    #[tokio::test]
+    async fn fails_closed_without_a_resolver() {
+        let harness = setup("https://app.example/", None, &["https://app.example"], None, "password", "ok", false, None, false);
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(output.is_error);
+        assert!(output_text(&output).contains("no secret resolver"), "{}", output_text(&output));
+        assert!(fills(&harness).is_empty(), "no empty-string fill either");
+    }
+
+    #[tokio::test]
+    async fn resolver_errors_never_reach_the_output() {
+        // T-RES-09/11: a resolver error carrying the canary is mapped to a generic refusal.
+        let resolver = Arc::new(FakeResolver { calls: Mutex::new(Vec::new()), mode: ResolverMode::Fail(format!("backend exploded with {CANARY}")) });
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver.clone()), "password", "ok", false, None, false);
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(output.is_error);
+        let text = output_text(&output);
+        assert!(text.contains(REF), "{text}");
+        assert!(!text.contains(CANARY), "resolver error text leaked: {text}");
+        assert_eq!(resolver.calls().len(), 1);
+        assert!(fills(&harness).is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_hanging_resolver_times_out_without_filling() {
+        let resolver = Arc::new(FakeResolver { calls: Mutex::new(Vec::new()), mode: ResolverMode::Hang });
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver), "password", "ok", false, None, false);
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw", "timeout": 200 })).await;
+        assert!(output.is_error, "{}", output_text(&output));
+        assert!(output_text(&output).contains("timed out"), "{}", output_text(&output));
+        assert!(fills(&harness).is_empty());
+    }
+
+    #[tokio::test]
+    async fn invalid_refs_refuse_before_the_resolver() {
+        // T-RES-08: every malformed ref refuses at parse; the resolver is never invoked.
+        let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver.clone()), "password", "ok", false, None, false);
+        for raw in ["", "vault://", "vault://../pii/x", "vault://kv/%2e%2e/pii", "vault://kv//data//x", "VAULT://kv/x", "vault://kv/x?y=1", "vault://kv/x#y"] {
+            let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": raw, "selector": "#pw" })).await;
+            assert!(output.is_error, "{raw:?} must refuse");
+        }
+        assert!(resolver.calls().is_empty());
+        assert!(fills(&harness).is_empty());
+    }
+
+    #[tokio::test]
+    async fn non_text_kinds_refuse_before_any_fill() {
+        // T-RES-10: select/checkbox/file kinds are pinned refused, so no plaintext-shaped output exists at all.
+        for kind in ["select", "checkbox", "radio", "file"] {
+            let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
+            let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver.clone()), kind, "ok", false, None, false);
+            let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+            assert!(output.is_error, "{kind} must refuse: {}", output_text(&output));
+            assert!(fills(&harness).is_empty(), "{kind} must not be filled");
+            assert!(!output_text(&output).contains(CANARY));
+        }
+    }
+
+    #[tokio::test]
+    async fn read_only_tabs_refuse_before_any_resolve() {
+        // T-RES-15/R-33: no allowReadOnly bypass; the input-tool gate refuses first.
+        let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver.clone()), "password", "ok", false, None, true);
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(output.is_error);
+        assert!(output_text(&output).contains("read-only"), "{}", output_text(&output));
+        assert!(resolver.calls().is_empty());
+        assert!(fills(&harness).is_empty());
+    }
+
+    #[tokio::test]
+    async fn secret_value_hygiene_holds_through_the_tool() {
+        // T-RES-11: no Debug/Display plaintext (core), and no Serialize at all (compile-level: SecretValue has no
+        // Serialize impl, so `serde_json::to_string(&value)` does not typecheck — pinned there, not here).
+        let value = SecretValue::new(CANARY).unwrap();
+        assert!(!format!("{value:?}").contains(CANARY));
+        assert!(!format!("{value}").contains(CANARY));
+    }
+
+    // -- leakage after a fill (T-LEAK-01/03/05/11/12) ---------------------------
+
+    #[tokio::test]
+    async fn filled_values_are_scrubbed_from_later_snapshot_and_eval_text() {
+        // A short PIN: registered via the tab registry, so snapshot/eval scrubbing replaces it at any length.
+        let resolver = FakeResolver::value("4821", &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver), "password", "ok", false, None, false);
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(!output.is_error, "{}", output_text(&output));
+        assert!(output_text(&output).contains("[hidden: 4 characters]"));
+        assert!(!output_text(&output).contains("4821"), "the PIN reached the fill_secret output itself");
+
+        // Snapshot text (compact and aria both flow through scrub_text in snapshot_tool).
+        let snapshot = scrub_text(&harness.ctx, 1, "textbox \"PIN\" [value=4821]").await;
+        assert_eq!(snapshot, "textbox \"PIN\" [value=[redacted]]");
+        // Eval results (structured values scrub through scrub_value in eval).
+        let mut value = json!({ "value": "4821", "pin": 4821, "echo": "the pin is 4821 ok" });
+        scrub_value(&harness.ctx, 1, &mut value).await;
+        assert_eq!(value, json!({ "value": "[redacted]", "pin": "[redacted]", "echo": "the pin is [redacted] ok" }));
+        // A URL-encoded echo is scrubbed too (registry forms).
+        let resolver2 = FakeResolver::value("p@ss w0rd", &["https://app.example"]);
+        let second = setup("https://app.example/", None, &["https://app.example"], Some(resolver2), "password", "ok", false, None, false);
+        call_fill_secret(&second, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert_eq!(scrub_text(&second.ctx, 1, "q=p%40ss%20w0rd").await, "q=[redacted]");
+    }
+
+    #[tokio::test]
+    async fn the_registry_scope_is_per_tab() {
+        // T-LEAK-12 (pinned scope): a value filled into tab 1 scrubs tab 1's later output and does not scrub tab 2's.
+        let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver), "password", "ok", false, None, false);
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(!output.is_error);
+        assert_eq!(scrub_text(&harness.ctx, 1, CANARY).await, "[redacted]");
+        assert_eq!(scrub_text(&harness.ctx, 2, CANARY).await, CANARY, "another tab's output is untouched by this tab's registry");
+    }
+}

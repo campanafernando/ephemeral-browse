@@ -680,6 +680,19 @@ impl Browser for RelayBrowser {
         Ok(())
     }
 
+    fn secret_resolver(&self) -> Option<Arc<dyn browse_core::secrets::SecretResolver>> {
+        crate::serve::current_secret_resolver()
+    }
+
+    async fn check_secret_target(&self, tab: TabId, frame_url: &str, origins: &[String]) -> anyhow::Result<()> {
+        let patterns = {
+            let st = self.0.st();
+            let entry = st.tabs.get(&tab).context("The tab went away")?;
+            entry.options.allowed_origins.clone()
+        };
+        crate::domain::check_secret_target_patterns(frame_url, patterns.as_deref(), origins).map_err(anyhow::Error::msg)
+    }
+
     /// A numeric tab id, or a caller-chosen id like `work-mail`.
     fn resolve_tab(&self, value: &Value) -> anyhow::Result<TabId> {
         match browse_core::tab_argument(value)? {

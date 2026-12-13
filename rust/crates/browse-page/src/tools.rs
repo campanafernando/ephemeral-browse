@@ -38,7 +38,7 @@ struct PageTool {
 /// The tools that act on the page like a person. A read-only tab refuses them before any CDP work: some of them
 /// (`select`, `fill` on selects and date-like inputs, `upload`) would otherwise succeed through Runtime JavaScript,
 /// which read-only tabs allow because snapshots need it.
-const INPUT_TOOLS: &[&str] = &["click", "fill", "type", "press", "select", "hover", "drag", "upload"];
+const INPUT_TOOLS: &[&str] = &["click", "fill", "fill_secret", "type", "press", "select", "hover", "drag", "upload"];
 
 #[async_trait]
 impl Tool for PageTool {
@@ -80,6 +80,7 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
         PageTool { name: "snapshot", description: SNAPSHOT, schema: snapshot_schema, handler: |c, a| Box::pin(snapshot_tool(c, a)) },
         PageTool { name: "click", description: CLICK, schema: click_schema, handler: |c, a| Box::pin(click(c, a)) },
         PageTool { name: "fill", description: FILL, schema: fill_schema, handler: |c, a| Box::pin(fill(c, a)) },
+        PageTool { name: "fill_secret", description: FILL_SECRET, schema: fill_secret_schema, handler: |c, a| Box::pin(crate::secret::fill_secret(c, a)) },
         PageTool { name: "type", description: TYPE, schema: type_schema, handler: |c, a| Box::pin(type_tool(c, a)) },
         PageTool { name: "press", description: PRESS, schema: press_schema, handler: |c, a| Box::pin(press(c, a)) },
         PageTool { name: "select", description: SELECT, schema: select_schema, handler: |c, a| Box::pin(select(c, a)) },
@@ -342,8 +343,12 @@ async fn snapshot_tool(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
     let c = open(&ctx, &args).await?;
     let options = snapshot::Options::from_args(&args);
     let output = snapshot::snapshot(&c.page, &c.tab_state, &options).await;
+    let tab = c.page.tab();
     c.page.release().await;
     let text = output?;
+    // A secret fill_secret put into a text/readonly field reads back here in plain text; the tab's registry
+    // replaces it (any length) before the snapshot reaches the caller.
+    let text = crate::secret::scrub_text(&ctx, tab, &text).await;
     Ok(ToolOutput::text(if text.is_empty() { "(the page has nothing to show)".to_string() } else { text }))
 }
 
@@ -1113,7 +1118,7 @@ async fn eval(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
         }
     };
     c.page.release().await;
-    let (value, hint) = match outcome? {
+    let (mut value, hint) = match outcome? {
         eval::Outcome::Value(value) => (value, None),
         eval::Outcome::Undefined { block } => {
             let hint = (block && !eval::has_return(&expression)).then_some(
@@ -1122,6 +1127,8 @@ async fn eval(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
             (Value::Null, hint)
         }
     };
+    // Reading a filled field back through eval must not undo fill_secret: the tab's registry scrubs it here.
+    crate::secret::scrub_value(&ctx, c.page.tab(), &mut value).await;
     if let Some(hint) = hint {
         return Ok(ToolOutput { structured_content: Some(json!({ "value": null, "hint": hint })), ..json_output(json!({ "result": null, "hint": hint })) });
     }
