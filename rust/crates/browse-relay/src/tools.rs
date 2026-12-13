@@ -364,12 +364,13 @@ tokio::task_local! {
     pub(crate) static LEASE_ENFORCE_OVERRIDE: LeaseEnforce;
 }
 
-/// The input tools `write` mode gates: the page-mutating calls a worker makes in a tab it holds.
-pub(crate) const LEASE_WRITE_TOOLS: &[&str] = &["fill", "fill_secret", "click", "type", "press", "select", "upload"];
+/// The tools `write` mode gates: the page-mutating calls a worker makes in a tab it holds, plus `eval` and
+/// `execute`, which can mutate the page just as surely (and `execute` runs the other tools inside the relay,
+/// past this dispatch check, so leaving it ungated would bypass the gate entirely).
+pub(crate) const LEASE_WRITE_TOOLS: &[&str] = &["fill", "fill_secret", "click", "type", "press", "select", "upload", "eval", "execute"];
 
-/// The further tools only `all` mode gates. `execute` is here so a code-mode script cannot reach a gated tool
-/// without the lease either (it runs the other tools inside the relay, past the dispatch check).
-pub(crate) const LEASE_ALL_EXTRA_TOOLS: &[&str] = &["navigate", "hover", "drag", "scroll", "eval", "dialog", "emulate", "webmcp", "execute"];
+/// The further tools only `all` mode gates.
+pub(crate) const LEASE_ALL_EXTRA_TOOLS: &[&str] = &["navigate", "hover", "drag", "scroll", "dialog", "emulate", "webmcp"];
 
 /// Whether `tool` is gated under `mode`. Never gated, in either mode: the read-only tools (`snapshot`,
 /// `wait_for`), the bookkeeping/operator tools (`status`, `tabs`, `lease`, `settings`, `handoff`,
@@ -492,7 +493,7 @@ impl Tool for LeaseTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "lease".into(),
-            description: "Coordinate one writer per tab among workers: acquire/renew/release/status/list a short-lived lease on a tab, with a fencing number that increases on every new grant. Held by another owner, acquire fails naming the holder, fencing and when it expires. A lease is advisory by default, and it's lost when the relay restarts. When the relay runs with OPENCODE_BROWSER_LEASE_ENFORCE=write, the input tools (fill, fill_secret, click, type, press, select, upload) refuse before any page work unless the caller's session (or, when session-less, its explicit owner) holds the tab's live lease; =all also gates navigate, hover, drag, scroll, eval, dialog, emulate, webmcp and execute. Lent tabs the user handed over, and the read-only/bookkeeping tools, are never gated.".into(),
+            description: "Coordinate one writer per tab among workers: acquire/renew/release/status/list a short-lived lease on a tab, with a fencing number that increases on every new grant. Held by another owner, acquire fails naming the holder, fencing and when it expires. A lease is advisory by default, and it's lost when the relay restarts. When the relay runs with OPENCODE_BROWSER_LEASE_ENFORCE=write, the write tools (fill, fill_secret, click, type, press, select, upload, eval, execute) refuse before any page work unless the caller's session (or, when session-less, its explicit owner) holds the tab's live lease; =all also gates navigate, hover, drag, scroll, dialog, emulate and webmcp. Lent tabs the user handed over, and the read-only/bookkeeping tools, are never gated.".into(),
             input_schema: object(
                 json!({
                     "action": { "type": "string", "enum": ["acquire", "renew", "release", "status", "list"] },

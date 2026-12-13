@@ -931,8 +931,10 @@ fn lease_enforce_env_values_and_tool_sets() {
         assert!(lease_enforced(All, tool), "{tool} must be gated in all mode");
         assert!(!lease_enforced(Off, tool), "{tool} must not be gated when off");
     }
-    // Only `all` reaches past the input tools, and the read-only/bookkeeping tools are never gated.
-    for tool in ["navigate", "hover", "drag", "scroll", "eval", "dialog", "emulate", "webmcp", "execute"] {
+    // `eval` and `execute` are write-gated too (asserted via LEASE_WRITE_TOOLS above): both can mutate the
+    // page, and `execute` can call gated tools in-process past dispatch. Only `all` reaches the remaining
+    // page tools, and the read-only/bookkeeping tools are never gated.
+    for tool in ["navigate", "hover", "drag", "scroll", "dialog", "emulate", "webmcp"] {
         assert!(!lease_enforced(Write, tool), "{tool} must not be gated in write mode");
         assert!(lease_enforced(All, tool), "{tool} must be gated in all mode");
     }
@@ -972,6 +974,11 @@ fn lease_write_refusal_holder_expired_lent_and_spoof() {
     // another explicit owner are refused naming the holder and its fencing.
     assert_eq!(check(&mut leases, Write, "fill", 601, &valid("ses_alpha"), None, false, now), None);
     assert_eq!(check(&mut leases, Write, "fill_secret", 601, &valid("ses_alpha"), Some("ses_alpha"), false, now), None);
+    // `eval`/`execute` are write-gated like the input tools: the holder runs them, another session refuses.
+    assert_eq!(check(&mut leases, Write, "eval", 601, &valid("ses_alpha"), None, false, now), None);
+    assert_eq!(check(&mut leases, Write, "execute", 601, &valid("ses_alpha"), None, false, now), None);
+    assert!(check(&mut leases, Write, "eval", 601, &valid("ses_beta"), None, false, now).unwrap().contains("leased by ses_alpha"));
+    assert!(check(&mut leases, Write, "execute", 601, &valid("ses_beta"), None, false, now).unwrap().contains("leased by ses_alpha"));
     assert_eq!(check(&mut leases, Write, "fill", 601, &SessionClaim::Absent, Some("ses_alpha"), false, now), None);
     let refused = check(&mut leases, Write, "fill", 601, &valid("ses_beta"), None, false, now).unwrap();
     assert!(refused.contains("leased by ses_alpha") && refused.contains("fencing 1") && refused.contains("lease status"), "{refused}");
@@ -1034,7 +1041,8 @@ fn register_stub(relay: &Arc<crate::relay::Relay>, name: &'static str, calls: &A
 /// Dispatch-level enforcement (`serve.rs`), under a scoped `write` mode (the MCP test covers the real
 /// `OPENCODE_BROWSER_LEASE_ENFORCE=write` environment variable): a write tool reaches
 /// its page work only for the lease holder; no lease, another session/owner, a spoofed owner, an invalid
-/// session and an expired lease all refuse before the stub is called, `fill_secret` included. Ungated tools,
+/// session and an expired lease all refuse before the stub is called, `fill_secret`, `eval` and `execute`
+/// included. Ungated tools,
 /// lent-bound tab bookkeeping and the default-off mode are unchanged; `all` additionally gates `navigate`.
 #[tokio::test]
 async fn lease_enforcement_gates_write_tools_at_dispatch() {
@@ -1044,10 +1052,14 @@ async fn lease_enforcement_gates_write_tools_at_dispatch() {
     let (alpha, beta) = ("ses_enforce_alpha", "ses_enforce_beta");
     let fill_calls = Arc::new(AtomicUsize::new(0));
     let secret_calls = Arc::new(AtomicUsize::new(0));
+    let eval_calls = Arc::new(AtomicUsize::new(0));
+    let execute_calls = Arc::new(AtomicUsize::new(0));
     let navigate_calls = Arc::new(AtomicUsize::new(0));
     let snapshot_calls = Arc::new(AtomicUsize::new(0));
     register_stub(&relay, "fill", &fill_calls);
     register_stub(&relay, "fill_secret", &secret_calls);
+    register_stub(&relay, "eval", &eval_calls);
+    register_stub(&relay, "execute", &execute_calls);
     register_stub(&relay, "navigate", &navigate_calls);
     register_stub(&relay, "snapshot", &snapshot_calls);
     let tab = opened_tab(&relay, json!({})).await;
@@ -1073,6 +1085,21 @@ async fn lease_enforcement_gates_write_tools_at_dispatch() {
     let filled = enforced_tool(&relay, mode, "fill_secret", json!({ "tab": tab, "secret_ref": "vault://test/secret", "selector": "#pw" }), Some(alpha)).await;
     assert!(!filled.is_error && tool_text(&filled).contains("\"stub\":\"fill_secret\""), "{}", tool_text(&filled));
     assert_eq!((fill_calls.load(Ordering::SeqCst), secret_calls.load(Ordering::SeqCst)), (1, 1));
+
+    // `eval` and `execute` are write-gated too: another session is refused before page work (execute could
+    // otherwise reach the gated tools above in-process), while the holder's eval/execute run.
+    for (name, arguments, calls) in [
+        ("eval", json!({ "tab": tab, "expression": "document.title" }), &eval_calls),
+        ("execute", json!({ "tab": tab, "code": "return await tools.fill({ tab, selector: '#field', value: 'x' })" }), &execute_calls),
+    ] {
+        let refused = enforced_tool(&relay, mode, name, arguments.clone(), Some(beta)).await;
+        let message = tool_text(&refused);
+        assert!(refused.is_error && message.contains(&format!("leased by {alpha}")) && message.contains("fencing 1"), "{name}: {message}");
+        assert_eq!(calls.load(Ordering::SeqCst), 0, "{name} refusal must not reach page work");
+        let ran = enforced_tool(&relay, mode, name, arguments, Some(alpha)).await;
+        assert!(!ran.is_error && tool_text(&ran).contains(&format!("\"stub\":\"{name}\"")), "{name} holder: {}", tool_text(&ran));
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "{name} holder call must reach page work");
+    }
 
     for (name, arguments) in [
         ("fill", json!({ "tab": tab, "selector": "#field", "value": "x" })),
