@@ -22,6 +22,22 @@ pub fn chrome_binary() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("BROWSE_TEST_CHROME") {
         return Some(PathBuf::from(path));
     }
+    playwright_chrome().or_else(local_chrome_installs)
+}
+
+/// A Chrome-for-Testing install dropped under /tmp/opencode/chrome/<dir>/chrome (federation lanes).
+fn local_chrome_installs() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir("/tmp/opencode/chrome")
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path().join("chrome"))
+        .filter(|path| path.exists())
+        .collect();
+    candidates.sort();
+    candidates.pop()
+}
+
+fn playwright_chrome() -> Option<PathBuf> {
     let home = std::env::var("HOME").ok()?;
     let cache = PathBuf::from(home).join(".cache/ms-playwright");
     let mut candidates: Vec<PathBuf> = std::fs::read_dir(&cache)
