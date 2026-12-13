@@ -3,8 +3,9 @@
 //! global install runs the package manager that installed it (a stub that records its arguments and replaces the
 //! package as that manager would) for the manifest's version, and restarts on the new binary once idle. A package
 //! manager that doesn't have the version yet (npm lags the service) is retried quietly. One test per kind: binary,
-//! npm, bun, and an npx run, plus npm's ETARGET. Every relay checks at launch with no special environment, in every
-//! mode, without curl, and stays up with no client; only a relay browse started restarts itself onto an update.
+//! npm, bun, and an npx run, plus npm's ETARGET. Updates are off by default in this fork: a relay only checks at
+//! launch when explicitly enabled (`OPENCODE_BROWSER_AUTO_UPDATE=on`, set by these tests), without curl, and stays
+//! up with no client; only a relay browse started restarts itself onto an update.
 #![cfg(target_os = "linux")]
 
 use std::io::{BufRead, BufReader, Write};
@@ -222,6 +223,7 @@ impl Scene {
         let mut status = Command::new(binary);
         status.args(["status", "--json"]);
         self.isolate(&mut status, service, port);
+        status.env("OPENCODE_BROWSER_AUTO_UPDATE", "on");
         let output = run_output(&mut status);
         serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"))
     }
@@ -252,6 +254,7 @@ impl Scene {
         serve
             .arg("serve")
             .env("OPENCODE_BROWSER_MANAGED_RELAY", "1")
+            .env("OPENCODE_BROWSER_AUTO_UPDATE", "on")
             .env("OPENCODE_BROWSER_AUTO_UPDATE_INTERVAL_MS", "200")
             .env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0")
             .env("PATH", &path)
@@ -366,6 +369,7 @@ fn npm_global_install_waits_quietly_when_npm_lags_the_release() {
     serve
         .arg("serve")
         .env("OPENCODE_BROWSER_MANAGED_RELAY", "1")
+        .env("OPENCODE_BROWSER_AUTO_UPDATE", "on")
         .env("OPENCODE_BROWSER_AUTO_UPDATE_INTERVAL_MS", "200")
         .env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0")
         .env("PATH", &path)
@@ -463,16 +467,16 @@ fn answers_version(port: u16) -> bool {
     response.starts_with("HTTP/1.1 200")
 }
 
-/// No client, no OPENCODE_BROWSER_* settings of its own (a person's `browse serve`): the relay checks the release
+/// No client, updates explicitly enabled: the relay checks the release
 /// service at launch, installs the release, and keeps running on the old executable with nobody connected (even with
 /// the old idle-shutdown setting): it doesn't restart itself.
 #[test]
-fn a_relay_with_no_special_environment_checks_at_launch_and_stays_up() {
+fn a_relay_with_updates_enabled_checks_at_launch_and_stays_up() {
     let scene = Scene::new("launch");
     let binary = scene.binary();
     let (service, requests) = release_service_with(Some(scene.tarball()));
     let port = free_port();
-    let mut relay = scene.serve(&binary, &service, port).env("OPENCODE_BROWSER_IDLE_SHUTDOWN_MS", "1").env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0").spawn().unwrap();
+    let mut relay = scene.serve(&binary, &service, port).env("OPENCODE_BROWSER_AUTO_UPDATE", "on").env("OPENCODE_BROWSER_IDLE_SHUTDOWN_MS", "1").env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0").spawn().unwrap();
     wait_for("the check at launch", Duration::from_secs(20), || manifest_requests(&requests, "binary") > 0);
     wait_for("the install", Duration::from_secs(20), || scene.state()["lastUpdate"]["to"] == NEXT);
     std::thread::sleep(Duration::from_secs(4));
@@ -485,27 +489,39 @@ fn a_relay_with_no_special_environment_checks_at_launch_and_stays_up() {
     assert!(!scene.started.exists(), "a foreground relay doesn't start the new executable");
 }
 
-/// Updates off: the relay still checks the manifest, with the same User-Agent, and downloads and installs nothing.
+/// Updates off — this fork's default (nothing stored, no env), and explicitly stored off: the relay never
+/// contacts the release service at all. No manifest check, nothing downloaded or installed.
 #[test]
-fn updates_off_still_checks_and_installs_nothing() {
+fn updates_off_by_default_never_contacts_the_release_service() {
     let scene = Scene::new("off");
     let binary = scene.binary();
     let (service, requests) = release_service_with(Some(scene.tarball()));
     let port = free_port();
-    let mut off = Command::new(&binary);
-    off.args(["update", "--mode", "off"]);
-    scene.isolate(&mut off, &service, port);
-    assert!(run_output(&mut off).status.success());
+
+    // Default: nothing stored, no OPENCODE_BROWSER_AUTO_UPDATE.
     let mut relay = scene.serve(&binary, &service, port).spawn().unwrap();
-    wait_for("the check", Duration::from_secs(20), || scene.state().get("checkedAt").is_some());
+    wait_for("the relay to answer", Duration::from_secs(20), || answers_version(port));
     std::thread::sleep(Duration::from_secs(2));
     let running = relay.try_wait().unwrap().is_none();
     let _ = relay.kill();
     let _ = relay.wait();
     assert!(running);
-    scene.requests_are(&requests, "binary");
-    assert_eq!(scene.state()["latest"], NEXT);
-    assert!(scene.state().get("lastUpdate").is_none());
+    assert!(requests.lock().unwrap().is_empty(), "default off: no request to the release service");
+    assert!(scene.state().get("checkedAt").is_none(), "{}", scene.state());
+
+    // Explicitly stored off behaves the same.
+    let mut off = Command::new(&binary);
+    off.args(["update", "--mode", "off"]);
+    scene.isolate(&mut off, &service, port);
+    assert!(run_output(&mut off).status.success());
+    let mut relay = scene.serve(&binary, &service, port).spawn().unwrap();
+    wait_for("the relay to answer", Duration::from_secs(20), || answers_version(port));
+    std::thread::sleep(Duration::from_secs(1));
+    let running = relay.try_wait().unwrap().is_none();
+    let _ = relay.kill();
+    let _ = relay.wait();
+    assert!(running);
+    assert!(requests.lock().unwrap().is_empty(), "stored off: no request to the release service");
     assert_eq!(std::fs::read(&binary).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_browse")).unwrap(), "nothing installed");
 }
 
@@ -524,7 +540,7 @@ fn a_relay_updates_without_curl() {
         let found = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join(tool)).find(|f| f.is_file()).unwrap();
         symlink(found, bin.join(tool)).unwrap();
     }
-    let mut relay = scene.serve(&binary, &service, port).env("PATH", &bin).env("OPENCODE_BROWSER_MANAGED_RELAY", "1").env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0").spawn().unwrap();
+    let mut relay = scene.serve(&binary, &service, port).env("PATH", &bin).env("OPENCODE_BROWSER_MANAGED_RELAY", "1").env("OPENCODE_BROWSER_AUTO_UPDATE", "on").env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0").spawn().unwrap();
     wait_for("the relay to restart on the new binary", Duration::from_secs(60), || scene.started.exists() && relay.try_wait().unwrap().is_some());
     assert!(relay.wait().unwrap().success());
     assert_eq!(std::fs::read_to_string(&scene.started).unwrap().trim(), "serve");
@@ -545,7 +561,7 @@ fn an_unrecognized_install_checks_in_and_installs_nothing() {
     let (service, requests) = release_service_with(Some(scene.tarball()));
     let port = free_port();
     let mut serve = scene.serve(&binary, &service, port);
-    serve.env("OPENCODE_BROWSER_MANAGED_RELAY", "1").env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0");
+    serve.env("OPENCODE_BROWSER_MANAGED_RELAY", "1").env("OPENCODE_BROWSER_AUTO_UPDATE", "on").env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0");
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut relay = loop {
         match serve.spawn() {

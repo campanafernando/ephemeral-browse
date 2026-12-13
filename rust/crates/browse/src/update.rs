@@ -11,7 +11,8 @@
 //! Every check sends `browse/<channel>/<version>/cli/<install kind>` as its User-Agent: the protocol allows segments
 //! after the tool, and the last one lets the service's analytics split installs by how they update.
 //! The relay's background loop installs updates and restarts itself with the new executable once nothing is using the
-//! browser.
+//! browser — but only when updates are enabled. This fork defaults to **off**: nothing is checked or downloaded
+//! until explicitly opted in (`OPENCODE_BROWSER_AUTO_UPDATE=on`, or `browse update --mode on`).
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -83,8 +84,14 @@ pub fn override_mode() -> Option<Mode> {
     })
 }
 
+/// The default with nothing stored: off. This fork never updates itself unless explicitly enabled
+/// (`OPENCODE_BROWSER_AUTO_UPDATE=on` / `notify`, or `browse update --mode on` stored by the user).
+fn stored_or_default(stored: Option<Mode>) -> Mode {
+    stored.unwrap_or(Mode::Off)
+}
+
 pub fn stored_mode() -> Mode {
-    state().get("mode").and_then(Value::as_str).and_then(Mode::parse).unwrap_or(Mode::On)
+    stored_or_default(state().get("mode").and_then(Value::as_str).and_then(Mode::parse))
 }
 
 pub fn effective_mode() -> Mode {
@@ -806,8 +813,8 @@ fn fingerprint(file: &Path) -> Option<(u64, SystemTime)> {
     Some((meta.len(), meta.modified().ok()?))
 }
 
-/// The relay's updater: checks this install's channel at launch and hourly in its own thread, in every mode, and in
-/// "on" mode installs what it finds (a package manager's install only while nothing is using the browser, as they replace
+/// The relay's updater: checks this install's channel at launch and hourly in its own thread — unless the mode is
+/// off (the default in this fork), when it never touches the network — and in "on" mode installs what it finds (a package manager's install only while nothing is using the browser, as they replace
 /// the package in steps). `replacement` says when the executable on disk is no longer the one this relay runs (this
 /// updater's install, `browse update`, or a package manager run by hand) and can take over. A package runner's relay
 /// only checks, for the notice.
@@ -893,6 +900,11 @@ impl Worker {
     }
 
     fn tick(&mut self, mode: Mode) {
+        // Off means fully inert: no manifest check (no network at all), no install. The loop only
+        // wakes to re-read the mode, so an explicit opt-in later in this relay's life still takes effect.
+        if mode == Mode::Off {
+            return;
+        }
         if self.checked.is_none_or(|at| at.elapsed() >= self.interval) {
             // A failed check (no network yet) is tried again on the next tick, not an hour later.
             let checked = match check(&self.install) {
@@ -1149,6 +1161,29 @@ mod tests {
         let (mut updater, worker) = super::Updater::new(lost, idle()).unwrap();
         assert!(!worker.updates, "no executable: check only");
         assert!(updater.replacement().is_none());
+    }
+
+    /// This fork defaults to off: with nothing stored and no env override the mode is Off, and `tick(Off)`
+    /// returns before any check — so no network call is attempted and `checked` is never stamped.
+    #[test]
+    fn updates_default_to_off_and_off_never_checks() {
+        assert_eq!(super::stored_or_default(None), Mode::Off, "no stored mode: off by default");
+        assert_eq!(super::stored_or_default(Some(Mode::Notify)), Mode::Notify, "a stored choice still wins");
+
+        let idle = || std::sync::Arc::new(|| true) as std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
+        let (_updater, mut worker) = super::Updater::new(Install::Other, idle()).unwrap();
+        assert!(worker.checked.is_none());
+        worker.tick(Mode::Off);
+        assert!(worker.checked.is_none(), "off must not attempt a manifest check (no network)");
+    }
+
+    /// Explicitly enabling still resolves: the env opt-in (`OPENCODE_BROWSER_AUTO_UPDATE=on`) parses to On
+    /// and the build's channel is resolved for the check.
+    #[test]
+    fn explicit_enable_resolves_on_and_the_channel() {
+        assert_eq!(Mode::parse("on"), Some(Mode::On));
+        assert_eq!(super::stored_or_default(Mode::parse("on")), Mode::On);
+        assert!(!super::channel().is_empty());
     }
 
     #[test]
