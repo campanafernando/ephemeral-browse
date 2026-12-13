@@ -5,7 +5,7 @@ import path from "node:path"
 import { spawnSync } from "node:child_process"
 import type { BrowserCdp } from "./lib/cdp.ts"
 import type { Fixtures } from "./lib/fixtures.ts"
-import { exec, type McpClient } from "./lib/mcp.ts"
+import { exec, metaForSession, type McpClient } from "./lib/mcp.ts"
 import { relayJson, sleep } from "./lib/env.ts"
 
 export type Ctx = {
@@ -28,6 +28,20 @@ function assert(condition: unknown, message: string): asserts condition {
 export async function sessionTargets(session: string): Promise<any[]> {
   const targets = await relayJson<any[]>("/json/list")
   return targets.filter((t) => t.opencodeBrowserSessionId === session)
+}
+
+/** Opens a plain (unnamed) tab and returns its numeric id — the lease scenarios race on that id. */
+async function openPlainTab(client: McpClient): Promise<number> {
+  const opened = await client.call("tabs", { action: "new" })
+  assert(!opened.isError, `tabs new: ${opened.text.slice(0, 200)}`)
+  const tab = opened.data?.tab
+  assert(typeof tab === "number", `no numeric tab id: ${j(opened.data)}`)
+  return tab
+}
+
+/** One `lease` call, with the calling session in `_meta` when given (session-less when omitted). */
+function callLease(client: McpClient, args: Record<string, unknown>, sessionID?: string) {
+  return sessionID === undefined ? client.call("lease", args) : client.call("lease", args, 60_000, { sessionID })
 }
 
 export const scenarios: Scenario[] = [
@@ -436,6 +450,131 @@ export const scenarios: Scenario[] = [
       return { tab, winner, fencing }
     } finally {
       // The runner's session_delete won't close this plain tab, so close it here on every path.
+      if (tab !== undefined) await client.call("tabs", { action: "close", tab }).catch(() => undefined)
+    }
+  } },
+  { name: "lease-session-race", tags: ["lease"], timeoutMs: 60_000, run: async ({ client }) => {
+    // ST-L1 (stress/report.md §3.2): four distinct MCP sessions (`_meta`, no explicit owner) race one
+    // numeric tab over the real relay — exactly one wins at fencing 1, losers are refused naming the
+    // holder, a loser spoofing the winner's owner gets the generic mismatch naming neither session, and
+    // the next grant is fencing 2. Needs the Rust binary (BROWSE_STRESS_BINARY): no `lease` in the TS CLI.
+    const sessions = ["ses_stress_a", "ses_stress_b", "ses_stress_c", "ses_stress_d"]
+    const tabs: number[] = []
+    try {
+      const tab = await openPlainTab(client)
+      tabs.push(tab)
+      const results = await Promise.all(sessions.map((sessionID) => callLease(client, { action: "acquire", tab, ttlSeconds: 30 }, sessionID)))
+      const won = results.map((result, i) => ({ session: sessions[i], result })).filter((entry) => !entry.result.isError)
+      assert(won.length === 1, `expected exactly one winner: ${j(results.map((r) => ({ isError: r.isError, text: r.text.slice(0, 160) })))}`)
+      const { session: winner, result: win } = won[0]!
+      assert(win.data?.held === true && win.data?.owner === winner && win.data?.fencing === 1, `winner: ${j(win.data)}`)
+      for (const [i, result] of results.entries()) {
+        if (sessions[i] === winner) continue
+        assert(result.isError && result.text.includes(`leased by ${winner}`) && result.text.includes("fencing 1"), `${sessions[i]}: ${result.text.slice(0, 200)}`)
+      }
+      const status = await callLease(client, { action: "status", tab })
+      assert(!status.isError && status.data?.held === true && status.data?.owner === winner && status.data?.fencing === 1, `status: ${status.text.slice(0, 200)}`)
+      const loser = sessions.find((session) => session !== winner)!
+      const loserRenew = await callLease(client, { action: "renew", tab }, loser)
+      assert(loserRenew.isError && loserRenew.text.includes(`only ${winner} can`), `loser renew: ${loserRenew.text.slice(0, 200)}`)
+      const loserRelease = await callLease(client, { action: "release", tab }, loser)
+      assert(loserRelease.isError && loserRelease.text.includes(`only ${winner} can`), `loser release: ${loserRelease.text.slice(0, 200)}`)
+      // Explicit owner != calling session: refused before the held check, naming neither session string.
+      const spoof = await callLease(client, { action: "acquire", tab, owner: winner }, loser)
+      assert(spoof.isError && spoof.text.trim() === "owner must match the calling session", `spoof: ${spoof.text.slice(0, 200)}`)
+      assert(!spoof.text.includes(winner) && !spoof.text.includes(loser), `spoof named a session: ${spoof.text.slice(0, 200)}`)
+      const renewed = await callLease(client, { action: "renew", tab, owner: winner }, winner)
+      assert(!renewed.isError && renewed.data?.fencing === 1, `winner renew: ${renewed.text.slice(0, 200)}`)
+      const released = await callLease(client, { action: "release", tab }, winner)
+      assert(!released.isError && released.data?.held === false, `winner release: ${released.text.slice(0, 200)}`)
+      const second = await callLease(client, { action: "acquire", tab, ttlSeconds: 30 }, loser)
+      assert(!second.isError && second.data?.owner === loser && second.data?.fencing === 2, `second grant: ${second.text.slice(0, 200)}`)
+      assert(!(await callLease(client, { action: "release", tab }, loser)).isError, "second owner release")
+      // ST-L1b sub-case: a session carried only by catalog calls (server/discover, tools/list) does not
+      // stick to the next bare tools/call; the full modern `_meta` on the call itself does carry it.
+      const tab2 = await openPlainTab(client)
+      tabs.push(tab2)
+      await client.request("server/discover", { _meta: metaForSession("ses_stress_catalog") }, 30_000)
+      await client.request("tools/list", { _meta: metaForSession("ses_stress_catalog") }, 30_000)
+      const bare = await callLease(client, { action: "acquire", tab: tab2, ttlSeconds: 30 })
+      assert(bare.isError && bare.text.includes("owner is required for acquire"), `catalog session stuck to a bare call: ${bare.text.slice(0, 200)}`)
+      const modern = await client.call("lease", { action: "acquire", tab: tab2, ttlSeconds: 30 }, 60_000, { meta: metaForSession("ses_stress_modern") })
+      assert(!modern.isError && modern.data?.held === true && modern.data?.owner === "ses_stress_modern" && modern.data?.fencing === 1, `modern _meta acquire: ${modern.text.slice(0, 200)}`)
+      const modernRelease = await client.call("lease", { action: "release", tab: tab2 }, 60_000, { meta: metaForSession("ses_stress_modern") })
+      assert(!modernRelease.isError && modernRelease.data?.held === false, `modern _meta release: ${modernRelease.text.slice(0, 200)}`)
+      return { tab, winner, secondOwner: loser }
+    } finally {
+      for (const tab of tabs) await client.call("tabs", { action: "close", tab }).catch(() => undefined)
+    }
+  } },
+  { name: "lease-session-pooled", tags: ["lease"], timeoutMs: 60_000, run: async ({ client }) => {
+    // ST-L2 (stress/report.md §3.2): one pooled McpClient, interleaved identities — session A on tab1,
+    // a session-less explicit owner on tab2, A again on tab1, session C on tab3. The claim is per
+    // `tools/call`: the bare call must not inherit A's session, and each status names its own owner.
+    const tabs: number[] = []
+    try {
+      const [tab1, tab2, tab3] = [await openPlainTab(client), await openPlainTab(client), await openPlainTab(client)]
+      tabs.push(tab1, tab2, tab3)
+      const a = "ses_stress_pooled_a"
+      const c = "ses_stress_pooled_c"
+      const acquiredA = await callLease(client, { action: "acquire", tab: tab1, ttlSeconds: 30 }, a)
+      assert(!acquiredA.isError && acquiredA.data?.owner === a && acquiredA.data?.fencing === 1, `A acquire: ${acquiredA.text.slice(0, 200)}`)
+      const acquiredB = await callLease(client, { action: "acquire", tab: tab2, owner: "worker-1", ttlSeconds: 30 })
+      assert(!acquiredB.isError && acquiredB.data?.owner === "worker-1" && acquiredB.data?.fencing === 1, `explicit-owner acquire inherited a session: ${acquiredB.text.slice(0, 200)}`)
+      const renewedA = await callLease(client, { action: "renew", tab: tab1, ttlSeconds: 30 }, a)
+      assert(!renewedA.isError && renewedA.data?.owner === a && renewedA.data?.fencing === 1, `A renew: ${renewedA.text.slice(0, 200)}`)
+      const acquiredC = await callLease(client, { action: "acquire", tab: tab3, ttlSeconds: 30 }, c)
+      assert(!acquiredC.isError && acquiredC.data?.owner === c && acquiredC.data?.fencing === 1, `C acquire: ${acquiredC.text.slice(0, 200)}`)
+      for (const [tab, owner] of [[tab1, a], [tab2, "worker-1"], [tab3, c]] as const) {
+        const status = await callLease(client, { action: "status", tab })
+        assert(!status.isError && status.data?.held === true && status.data?.owner === owner && status.data?.fencing === 1, `status tab ${tab}: ${status.text.slice(0, 200)}`)
+      }
+      assert((await callLease(client, { action: "release", tab: tab1 }, a)).data?.held === false, "A release")
+      assert((await callLease(client, { action: "release", tab: tab2, owner: "worker-1" })).data?.held === false, "worker-1 release")
+      assert((await callLease(client, { action: "release", tab: tab3 }, c)).data?.held === false, "C release")
+      return { tabs, owners: [a, "worker-1", c] }
+    } finally {
+      for (const tab of tabs) await client.call("tabs", { action: "close", tab }).catch(() => undefined)
+    }
+  } },
+  { name: "lease-contention-nway", tags: ["lease"], timeoutMs: 60_000, run: async ({ client }) => {
+    // ST-L3 (stress/report.md §3.2): 8 sessions race one tab over 5 waves (released between waves) —
+    // exactly one winner per wave, fencing exactly 1..5, losers never bump it and are never refused by
+    // the tab busy guard. Wave 3 adds a storm: 20 concurrent winner renews while the 7 losers acquire.
+    const sessions = Array.from({ length: 8 }, (_, i) => `ses_stress_n${i}`)
+    let tab: number | undefined
+    try {
+      const started = Date.now()
+      tab = await openPlainTab(client)
+      for (let wave = 1; wave <= 5; wave++) {
+        const results = await Promise.all(sessions.map((sessionID) => callLease(client, { action: "acquire", tab, ttlSeconds: 30 }, sessionID)))
+        const won = results.map((result, i) => ({ session: sessions[i], result })).filter((entry) => !entry.result.isError)
+        assert(won.length === 1, `wave ${wave}: expected exactly one winner: ${j(results.map((r) => ({ isError: r.isError, text: r.text.slice(0, 120) })))}`)
+        const winner = won[0]!.session
+        assert(won[0]!.result.data?.owner === winner && won[0]!.result.data?.fencing === wave, `wave ${wave} winner: ${j(won[0]!.result.data)}`)
+        for (const [i, result] of results.entries()) {
+          if (sessions[i] === winner) continue
+          assert(result.isError && result.text.includes(`leased by ${winner}`) && result.text.includes(`fencing ${wave}`) && !/busy/i.test(result.text), `wave ${wave} ${sessions[i]}: ${result.text.slice(0, 200)}`)
+        }
+        if (wave === 3) {
+          const losers = sessions.filter((session) => session !== winner)
+          const renews = Array.from({ length: 20 }, () => callLease(client, { action: "renew", tab, ttlSeconds: 30 }, winner))
+          const retries = losers.map((sessionID) => callLease(client, { action: "acquire", tab, ttlSeconds: 30 }, sessionID))
+          const settled = await Promise.all([...renews, ...retries])
+          for (const result of settled.slice(0, 20))
+            assert(!result.isError && result.data?.fencing === wave, `wave 3 renew: ${result.text.slice(0, 200)}`)
+          for (const [i, result] of settled.slice(20).entries())
+            assert(result.isError && result.text.includes(`leased by ${winner}`) && !/busy/i.test(result.text), `wave 3 ${losers[i]} acquire: ${result.text.slice(0, 200)}`)
+          const status = await callLease(client, { action: "status", tab })
+          assert(!status.isError && status.data?.held === true && status.data?.owner === winner && status.data?.fencing === wave, `wave 3 status: ${status.text.slice(0, 200)}`)
+        }
+        const released = await callLease(client, { action: "release", tab }, winner)
+        assert(!released.isError && released.data?.held === false, `wave ${wave} release: ${released.text.slice(0, 200)}`)
+      }
+      const ms = Date.now() - started
+      assert(ms < 60_000, `contention took ${ms} ms`)
+      return { tab, waves: 5, ms }
+    } finally {
       if (tab !== undefined) await client.call("tabs", { action: "close", tab }).catch(() => undefined)
     }
   } },
