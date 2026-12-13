@@ -82,7 +82,7 @@ pub(crate) fn parse_secret_args(args: &Value) -> Result<(SecretRef, Spec)> {
     let selector = str_arg(args, "selector").filter(|text| !text.trim().is_empty());
     let target_ref = str_arg(args, "target_ref")
         .filter(|text| !text.trim().is_empty())
-        .or_else(|| secret_ref.and_then(|_| plain_ref).filter(|text| !text.trim().starts_with("vault://")));
+        .or_else(|| secret_ref.and(plain_ref).filter(|text| !text.trim().starts_with("vault://")));
     let spec = match (selector, target_ref) {
         (Some(selector), _) => Spec::Selector(selector.to_string()),
         (None, Some(reference_ref)) => Spec::Ref(reference_ref.trim().to_string()),
@@ -146,6 +146,7 @@ async fn fill_attempt(c: &Ctx, input: &mut Input<'_>, spec: &Spec, text: &str, t
     Ok(label)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn fill_with_one_stale_retry(
     c: &Ctx,
     input: &mut Input<'_>,
@@ -184,10 +185,9 @@ pub(crate) async fn scrub_text(ctx: &ToolContext, tab: TabId, text: &str) -> Str
 
 /// Scrubs this tab's filled secrets from a structured result (eval output), at any length and encoding.
 pub(crate) async fn scrub_value(ctx: &ToolContext, tab: TabId, value: &mut Value) {
-    if let Ok(registry) = tab_registry(ctx, tab).await {
-        if !registry.is_empty() {
-            registry.redact_value(value);
-        }
+    if let Ok(registry) = tab_registry(ctx, tab).await
+        && !registry.is_empty() {
+        registry.redact_value(value);
     }
 }
 
@@ -530,6 +530,7 @@ mod tests {
         browser: Arc<FakeBrowser>,
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn setup(
         main_url: &str,
         child_url: Option<&str>,
