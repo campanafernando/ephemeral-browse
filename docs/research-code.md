@@ -255,3 +255,36 @@ not executed; CDP-vs-debugger same-tab conflict inferred from extension
 code + Chrome docs (later proven in lab — see `docs/limits-stress.md`);
 `cli/` legacy not audited beyond shipped-status; trademark law beyond
 literal MIT not verified.
+
+## 12. Post-v1 addendum — code map for session / resolver / HITL rect
+
+Section 1's tool counts and seam notes are the v1 record (`browse-page`
+16 tools then). On this branch (one `browse mcp`, no new service):
+
+- **Session:** validator + `SESSION_HEADER`/`SESSION_META_KEY` in
+  `browse-core`; per-request `_meta` extraction in `browse/src/mcp.rs`;
+  `call_keyed_session` header push (tool calls only) in
+  `browse/src/relay.rs`; relay `SessionClaim` task-local + generic lease
+  logging in `browse-relay/src/serve.rs`; `lease_effective_owner`
+  (Valid/Invalid/Absent) in `browse-relay/src/tools.rs`. Chosen over a
+  `ToolContext.session` field to avoid constructor churn in non-relay
+  crates; nested `execute` inherits the scope.
+- **Secrets:** `secrets` module in `browse-core` (`SecretRef`,
+  `SecretValue`, `ResolvedSecret`, `SecretResolver`, per-tab
+  `SecretRegistry` in tab state); `browse-page/src/secret.rs`
+  (`fill_secret`, registered in `tools.rs` — page tools 16 → 17) with
+  snapshot/eval scrubbing wired in `tools.rs`; relay frame/pair checks in
+  `browse-relay/src/domain.rs` + `browser.rs` hooks, process-wide resolver
+  slot (`set_secret_resolver`) + post-call scrub in `serve.rs`; capture
+  seeding (`add_redactions_only`, network `finish(entries, seed)`, HAR/
+  extract) in `browse-capture`. No provider HTTP anywhere in the fork.
+- **HITL rect:** `browse-page/src/challenge.rs` only (`RectCss`,
+  first-visible selection, `locate`/`target` via `element_rect_in_page`,
+  origin-only `Outcome.url`). No relay/transport change, no
+  `DOM.getBoxModel`.
+
+Verified counts (`pdf` off): relay 6 + page 17 + capture 11 + `execute` 1 =
+linked 35; Plain 33; Execute 6 (`EXECUTE_SURFACE` in
+`browse-relay/src/surface.rs` unchanged — `fill_secret` not added there);
+all_mcp 34. The frozen ephemeral-v1 binary (`bdd22a5`) has none of this.
+Detail/residuals: `docs/federation-v1.md`.

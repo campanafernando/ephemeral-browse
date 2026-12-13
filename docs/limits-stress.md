@@ -188,3 +188,28 @@ The built Rust binary is mandatory — the default TS CLI
 (`cli/dist/cli.mjs`) has no `lease`. `lease-race` needs a real browser on a
 stress box; the local gate is cargo unit + MCP tests. Detail:
 `docs/federation-v0.md`.
+
+## 10. Post-v1 addendum — session / `fill_secret` / HITL rect gates (2026-12-13)
+
+Superseded counts: §9's linked 34 / Plain 32 / Execute 6 / all_mcp 33 become
+linked 35 / Plain 33 / Execute 6 / all_mcp 34 (`pdf` off, verified from
+`surface.rs`/`tools()`; `lease` Plain+Execute, `fill_secret` Plain/All only).
+One MCP only; the frozen ephemeral-v1 binary (`bdd22a5`) includes none of
+`lease`/session/`fill_secret`/rect. `lease` remains advisory and in-memory;
+session binding is correlation, not authentication/enforcement (see
+`docs/federation-v1.md` §2).
+
+Local gates (runbook in `docs/federation-v1.md` §5):
+`cargo test -p browse-core`, `-p browse-relay`,
+`cargo test -p browse --test mcp_protocol`, `-p browse-page`, `-p browse-capture`.
+Honest gaps carried forward: resolver lane used fake-driver tests (no
+real-Chromium OOPIF e2e); HITL Chromium e2e compiled but skipped without a
+browser — a skip is not a pass, run the `BROWSE_TEST_CHROME` gate; one
+pre-existing `browse-capture` recording failure reproduced on the clean base.
+
+Stress: `lease-race` (legacy explicit-owner path) is unchanged and still
+needs the built Rust binary on a stress box. There is **no stress scenario
+yet** for distinct-session racing, `fill_secret` leakage, or challenge
+rects — those are covered locally (MCP/lease tests, fake-driver page tests,
+unit redaction tests) until scenarios are added. Do not cite `lease-race`
+as session/`fill_secret` stress evidence.

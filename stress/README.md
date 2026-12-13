@@ -223,3 +223,27 @@ and warm-profile runs separately.
 Results go to `~/stress-results/<time>-stealth/` (or `--out`): top-level `results.json` + `summary.md` plus per-browser
 `<browser>/{probe.json,scorecard.json,summary.md,probe.png,<site>.png}`. Exit codes: `0` pass, `1` fail / below
 `--min-score` / baseline regression, `2` infrastructure error. Keep live-site results private.
+
+## Fork addendum — `lease` scenario (ephemeral-browse)
+
+> Describes modifications to upstream `anomalyco/browse` @ `8901003`. MIT
+> License (see `LICENSE`).
+
+The fork adds a `lease-race` scenario (`stress/scenarios.ts`, tag `lease`):
+four explicit owners race `acquire` on one numeric tab; exactly one wins,
+losers get holder/fencing errors, the winner renews/releases, next acquire
+gets fencing+1. It runs only against the built Rust binary (the default TS
+CLI has no `lease`):
+
+```sh
+BROWSE_STRESS_BINARY=<built rust browse> node stress/run-scenarios.ts --only lease-race
+```
+
+A later branch build binds `lease` owner to the MCP session when present
+(correlation, not authentication; the lease stays advisory/in-memory) and
+adds Plain-surface `fill_secret` + challenge rects. Verified counts there
+(`pdf` off): linked 35 / Plain 33 / Execute 6 / all_mcp 34. **No stress
+scenario exists yet for distinct-session racing, `fill_secret`, or rects** —
+`lease-race` exercises only the legacy explicit-owner path; local cargo/MCP
+gates are the evidence for those (see `docs/federation-v1.md`). The frozen
+ephemeral-v1 binary includes none of `lease`/`fill_secret`/session/rect.

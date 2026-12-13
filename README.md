@@ -23,9 +23,10 @@ Developer Edition and Firefox Nightly (beta, directly over WebDriver BiDi, no ex
 This repository is an unofficial fork of `anomalyco/browse` 0.3.1 @ `8901003`
 (MIT, see `LICENSE`). The upstream extension, protocol v3 and `OPENCODE_BROWSER_*`
 env vars are unchanged in v1; only the Rust engine/MCP/relay binary differs.
-The 26 visible upstream tools are preserved byte-identical. Six tools are added
+The 26 visible upstream tools are preserved byte-identical. Seven tools are added
 on top — five scrape/job tools, plus the generic `lease` tool (see
-[federation-v0](docs/federation-v0.md)):
+[federation-v0](docs/federation-v0.md)) and `fill_secret` (see
+[federation-v1](docs/federation-v1.md)):
 
 | Tool | What it does | Surface / limits |
 |---|---|---|
@@ -34,7 +35,8 @@ on top — five scrape/job tools, plus the generic `lease` tool (see
 | `download` | Same-origin file download into file roots via in-page fetch, atomic `.part` + rename, sha256 returned | Plain; same-origin only, ≤5 MiB |
 | `job_status` | Scrape-job status by `job_id` (`running\|completed\|failed\|cancelled\|input_required`) | Plain + Execute; in-memory, last 128 |
 | `job_cancel` | Cooperative cancel of a running scrape job (idempotent on finished jobs) | Plain + Execute |
-| `lease` | Coordinate one writer per tab among workers: `acquire`/`renew`/`release`/`status`/`list` a short-lived lease on a tab, with a `fencing` number that increases on every new grant | Plain + Execute; `ttlSeconds` 1–3600, default 60; advisory only, in-memory (lost on relay restart) |
+| `lease` | Coordinate one writer per tab among workers: `acquire`/`renew`/`release`/`status`/`list` a short-lived lease on a tab, with a `fencing` number that increases on every new grant | Plain + Execute; `ttlSeconds` 1–3600, default 60; advisory only, in-memory (lost on relay restart); owner bound to the MCP session when one is present (below) |
+| `fill_secret` | Blind fill from a logical `vault://` ref resolved inside the relay — the value is never sent to the model, and the result only reports `[hidden: N characters]` | Plain (+ All); text fields only; fails closed with no resolver configured; element frame must be an explicitly allowed https origin **and** an origin the resolver bound to that ref; the site still receives the value |
 
 `lease` semantics (v0): `acquire` grants if the tab is free, expired, or already
 held by the same `owner` (same-owner acquire renews, fencing unchanged); every
@@ -45,13 +47,76 @@ reports held/free with owner, fencing and `expiresInMs`; `list` shows all
 active leases. A lease is **advisory only in v0**: no other tool checks it, so a
 worker that ignores `lease` can still write to the tab. Leases live in relay
 memory and are lost on relay restart (fencing then resets — do not compare
-fencing numbers across restarts). `owner` is an explicit caller-supplied label;
-there is no session identity in v0. The same `browse mcp` binary/config exposes
-it — no wrapper, service or Docker change; rebuild/replace the binary to ship.
+fencing numbers across restarts). In v0 `owner` was an explicit caller-supplied
+label; the post-v1 slice on this branch binds it to the MCP session when one is
+present (next paragraph). The same `browse mcp` binary/config exposes it — no
+wrapper, service or Docker change; rebuild/replace the binary to ship. A lease
+stays **advisory**: gaining a real owner does not make any other tool check it.
 
-Tool counts (`pdf` Labs off): before `lease`, linked 33, Plain 31, Execute 5,
-all_mcp 32; with `lease`, linked 34, Plain 32, Execute 6, all_mcp 33. The 26
-upstream tools remain intact; `lease` is the 6th fork addition.
+**Session identity (post-v1): bound owner, not authentication.** On every
+`tools/call` the MCP proxy reads `params._meta["ai.opencode/sessionID"]`
+(per-request, never loop state), validates it (`[A-Za-z0-9._:-]{1,256}`,
+string-only, no trim/coerce), and forwards a valid value as the
+`OpenCode-Browser-Session` header on tool calls only — never on
+`tools/list`/`/instructions`/`GET /tools`, and never into logs or non-lease
+output (the lease `owner`/holder in the caller's own answer is the one
+by-design exception). At the relay: a valid session becomes the effective
+lease owner (no explicit `owner` needed; an explicit `owner` equal to the
+session is accepted, a different one is refused with `owner must match the
+calling session`); a present-but-invalid direct header refuses
+`acquire`/`renew`/`release` with `invalid session header` (`status`/`list`
+unaffected; an invalid `_meta` value via the MCP proxy is dropped instead and
+falls back to the legacy explicit-owner path, itself allowlisted to
+`[A-Za-z0-9._:-]{1,128}`); no session (CLI/stress) keeps the legacy
+explicit-owner path unchanged. This is **correlation, not authentication**: a
+holder of the relay token can forge any valid session header, and
+`lease status`/`list` disclose the holder to cooperating clients by design.
+It stops an honest client naming another session's owner; it proves nothing
+about who sent a request, and it enforces nothing beyond `lease` itself.
+
+**Secrets: `vault://` refs and `fill_secret` (post-v1).** The public fork
+carries only a generic `SecretResolver` trait — no OpenBao (or any provider)
+client — and fails closed while no private deployment installs a resolver via
+`browse_relay::set_secret_resolver`. A ref is a strict logical name
+(`vault://<path>`, no empty/`.`/`..` segments, query/fragment/escapes or
+control characters); a resolved value travels in a type that never prints or
+serializes plaintext. `fill_secret { secret_ref|ref, selector|target_ref|ref, tab, force?, timeout? }`
+(no `submit`) then, in order: resolves the target, checks the **element's own
+frame URL** (not the main/tab URL) against the tab allowlist with `https` and
+an explicit (non-wildcard) rule, resolves the ref **once** (bounded at 10 s,
+resolver error text never forwarded), enforces the **origin↔ref pair
+binding** — the resolver returns the origins allowed for that ref and the
+frame's origin must be one of them — registers the value in the tab's secret
+registry, and fills with a fill-time frame re-check (one stale retry without
+re-resolving). Select/checkbox/radio/file kinds and read-only fields are
+refused before any fill. Afterwards the value is scrubbed (`[redacted]`) from
+that tab's snapshots (both modes), `eval` results (both worlds), relay tool
+output/warnings, and capture exports (network stop, HAR, `extract` rows)
+seeded from the registry — at every length, including PIN/OTP-length values
+and their JSON-escaped/URL-encoded forms. The registry is **per-tab** for the
+tab's lifetime (no TTL; dropped on tab close or relay restart). Honest
+limits: the destination site still receives the value (its JS can read the
+field), screenshots/recordings can show a text-type secret in pixels, and a
+value echoed by the page into a *different* tab is not scrubbed there.
+
+**HITL challenge rect (S4a, post-v1).** A challenge `Detection`/`Outcome` in
+the navigate/click aftermath now also carries
+`selector` (first visible probe selector), `frame` (driver frame id) and
+`rect_css {x,y,width,height}` in page CSS pixels, composed through the
+frame-owner chain — omitted when no selector is visible or the element has
+gone, detection otherwise intact; the outcome `url` is origin-only (no
+query/fragment/userinfo). Rect only: no screenshot clip, stream, offset
+click or resume in this slice.
+
+Tool counts (`pdf` Labs off), counted from `surface.rs` `tools()`/
+`EXECUTE_SURFACE` and the `tools()` registries (relay 6 + page 17 + capture
+11 + `execute` 1 = linked 35): linked 35, Plain 33 (linked − `execute` −
+`pdf`), Execute 6 (unchanged — `lease` is on the Execute surface, `fill_secret`
+is not), all_mcp 34. Before this slice (`lease` only) they were linked 34 /
+Plain 32 / Execute 6 / all_mcp 33. The 26 upstream tools remain intact;
+`lease` is the 6th fork addition, `fill_secret` the 7th. **The frozen
+ephemeral-v1 binary (`bdd22a5`) includes none of** `lease`, session binding,
+`fill_secret` or the challenge rect — rebuild from this branch to get them.
 
 ### Build from source (fork)
 
@@ -71,8 +136,13 @@ auto-update for this fork in v1.
 Known v1 limitations: scrape jobs live in memory and are lost on relay
 restart; the per-tab lease covers only the five new tools (legacy tools on
 the same tab may still interleave); `download` is same-origin only (≤5 MiB).
-The generic `lease` tool is likewise advisory in v0 and in-memory (lost on
-relay restart, fencing resets then); it does not stop a worker that ignores it.
+The generic `lease` tool is likewise advisory and in-memory (lost on relay
+restart, fencing resets then); it does not stop a worker that ignores it, and
+session binding does not change that (correlation, not authentication —
+above). `fill_secret` fails closed until a private deployment installs a
+resolver, and no provider client ships in this public fork. Challenge rects
+are a detection-time snapshot (S4a only). Detail and residuals:
+[federation-v1](docs/federation-v1.md).
 
 ### Attribution / license
 
@@ -82,7 +152,7 @@ opencode — see `LICENSE`, kept intact. This fork is not official and is not
 affiliated with or endorsed by Anomaly/opencode. Upstream documentation
 follows below, unchanged.
 
-Fork docs: [scope-v1](docs/scope-v1.md) · [release notes (ephemeral-v1)](docs/release-notes-ephemeral-v1.md) · [research-code](docs/research-code.md) · [research-web](docs/research-web.md) · [limits-stress](docs/limits-stress.md) · [federation-v0](docs/federation-v0.md).
+Fork docs: [scope-v1](docs/scope-v1.md) · [release notes (ephemeral-v1)](docs/release-notes-ephemeral-v1.md) · [research-code](docs/research-code.md) · [research-web](docs/research-web.md) · [limits-stress](docs/limits-stress.md) · [federation-v0](docs/federation-v0.md) · [federation-v1](docs/federation-v1.md) · [openbao-lab](docs/openbao-lab.md).
 
 Attribution and license: see [NOTICE](NOTICE) and [LICENSE](LICENSE).
 
