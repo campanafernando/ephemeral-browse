@@ -884,6 +884,30 @@ pub async fn call_tool_with_session(relay: &Arc<Relay>, request: ToolCallRequest
     if let Some(registry) = &registry_found {
         scrub_output(registry, &mut output);
     }
+    // T-LEAK-01: `tabs`/`status` render every tab's URL and title, including tabs this call did not touch,
+    // and only the call's own tab registry was scrubbed above. A page can write a filled value into its
+    // own URL (a GET form, `history.replaceState`), so a listing is scrubbed with every tab's registry.
+    // Per-tab tools keep their per-tab scope (a filled value echoed by another tab's page still shows
+    // there -- the documented residual); only these whole-listing tools widen the scrub.
+    if matches!(name.as_str(), "tabs" | "status") {
+        let merged = SecretRegistry::new();
+        let listed: Vec<i64> = {
+            let st = relay.st();
+            let mut tabs: Vec<i64> = st.tabs.keys().copied().collect();
+            tabs.sort_unstable();
+            tabs
+        };
+        for candidate in listed {
+            if let Some(registry) = tab_secret_registry(relay, candidate).await {
+                for value in registry.values() {
+                    merged.register(&value);
+                }
+            }
+        }
+        if !merged.is_empty() {
+            scrub_output(&merged, &mut output);
+        }
+    }
     if output.is_error {
         let text: String = output.content.iter().filter_map(|c| if let Content::Text { text } = c { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join(" ");
         // A handoff the user didn't finish (timeout, closed, cancelled) is an outcome, not a failure.

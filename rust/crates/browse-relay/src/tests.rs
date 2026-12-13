@@ -2218,3 +2218,107 @@ async fn recording_busy_publishes_recording_flag_on_page_status() {
     })
     .await;
 }
+
+/// A stand-in page tool whose text echoes whatever the page (or a failing resolver) handed it, canary
+/// included -- the shape a filled value takes when a later snapshot/eval/error carries it out of the tab.
+struct CanaryEchoTool;
+
+#[async_trait::async_trait]
+impl browse_core::Tool for CanaryEchoTool {
+    fn spec(&self) -> browse_core::ToolSpec {
+        browse_core::ToolSpec { name: "canary_echo".into(), description: "test echo".into(), input_schema: json!({ "type": "object", "properties": { "mode": { "type": "string" } } }), output_schema: None }
+    }
+    async fn call(&self, _ctx: browse_core::ToolContext, args: Value) -> anyhow::Result<browse_core::ToolOutput> {
+        const CANARY: &str = "FILL-CANARY-leaklog-7";
+        match args["mode"].as_str().unwrap_or("") {
+            "ok" => Ok(browse_core::ToolOutput { content: vec![browse_core::Content::Text { text: format!("filled {CANARY} and p@ss w0rd!") }], is_error: false, structured_content: Some(json!({ "echo": CANARY })) }),
+            "stale" => Err(anyhow::anyhow!("the field was stale and navigated or re-rendered with {CANARY}")),
+            _ => Err(anyhow::anyhow!("the resolver exploded with {CANARY}")),
+        }
+    }
+}
+
+/// T-LEAK-02: a value registered in a tab's secret registry (as `fill_secret` registers it) is scrubbed
+/// from that tab's tool results -- text and structured content, success, resolver-error and stale paths --
+/// before the result reaches the caller or the relay log line written for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn filled_canary_is_scrubbed_from_results_and_the_relay_log() {
+    const CANARY: &str = "FILL-CANARY-leaklog-7";
+    const SYMBOL: &str = "p@ss w0rd!";
+    let (h, _seen, _events) = connected("profile-leaklog", 530).await;
+    let relay = h.handle.relay.clone();
+    let browser = h.handle.browser();
+    let tab = browser.open_tab(Some("about:blank"), &TabOptions::default()).await.unwrap().tab;
+
+    // Register both canaries exactly as a fill into this tab would.
+    let ctx = browse_core::ToolContext { browser: Arc::new(crate::browser::RelayBrowser(relay.clone())), file_roots: Vec::new() };
+    let registry = browse_core::secrets::tab_registry(&ctx, tab).await.unwrap();
+    registry.register(CANARY);
+    registry.register(SYMBOL);
+
+    relay.tools.write().unwrap_or_else(|poisoned| poisoned.into_inner()).push(Arc::new(CanaryEchoTool));
+    // The log path is process-global and other tests run in parallel: point it at this harness's file and
+    // re-point before the calls; absence assertions hold regardless of whose lines land here.
+    crate::log::set_path(h.paths.relay_log());
+
+    for mode in ["ok", "fail", "stale"] {
+        crate::log::set_path(h.paths.relay_log());
+        let output = tool(&relay, "canary_echo", json!({ "tab": tab, "mode": mode })).await;
+        let rendered = format!("{:?}", output.content) + &serde_json::to_string(&output.structured_content).unwrap();
+        assert!(!rendered.contains(CANARY), "{mode} leaked the canary into the result: {rendered}");
+        assert!(!rendered.contains(SYMBOL) && !rendered.contains("p%40ss%20w0rd%21"), "{mode} leaked the symbol canary: {rendered}");
+        assert!(rendered.contains("[redacted]"), "{mode} should show the redaction, not silence: {rendered}");
+    }
+
+    // Error calls log `tool.error` lines: keep re-pointing the log and re-calling until one lands in this
+    // harness's file, so the sweep below covers a log that demonstrably recorded these errors.
+    let mut log = String::new();
+    for _ in 0..20 {
+        crate::log::set_path(h.paths.relay_log());
+        let _ = tool(&relay, "canary_echo", json!({ "tab": tab, "mode": "fail" })).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        log = std::fs::read_to_string(h.paths.relay_log()).unwrap_or_default();
+        if log.contains("tool.error") {
+            break;
+        }
+    }
+    assert!(log.contains("tool.error"), "the log sweep needs a recorded error line to mean anything: {log}");
+    for canary in [CANARY, SYMBOL, "p%40ss%20w0rd%21"] {
+        assert!(!log.contains(canary), "relay log must not contain {canary}: {log}");
+    }
+}
+
+/// T-LEAK-01: a filled value a page wrote into its own URL must not ride out in a `tabs`/`status`
+/// listing made without a tab argument (those render every tab's URL, so they are scrubbed with
+/// every tab's registry -- while a tab-scoped tool keeps its per-tab scope).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tabs_and_status_listings_scrub_filled_values_from_tab_urls() {
+    const CANARY: &str = "TABURL-CANARY-leak01-9";
+    // Refresh asks getTargetInfo per listing; "" answers keep the stored URL (see TargetAnswers).
+    let urls = TargetUrls::default();
+    for tab in [540, 541] {
+        urls.lock().unwrap().queued.insert(tab, VecDeque::from(vec!["".to_string(); 16]));
+    }
+    let (h, _seen, _events) = connected_with_urls("profile-leak01", 540, urls).await;
+    let relay = h.handle.relay.clone();
+    let browser = h.handle.browser();
+    let tab_a = browser.open_tab(None, &TabOptions::default()).await.unwrap().tab;
+    let tab_b = browser.open_tab(None, &TabOptions::default()).await.unwrap().tab;
+    assert_eq!((tab_a, tab_b), (540, 541));
+
+    // The canary was filled into tab A; A's page then put it in A's URL (GET form / replaceState).
+    let ctx = browse_core::ToolContext { browser: Arc::new(crate::browser::RelayBrowser(relay.clone())), file_roots: Vec::new() };
+    browse_core::secrets::tab_registry(&ctx, tab_a).await.unwrap().register(CANARY);
+    {
+        let mut st = relay.st();
+        st.tabs.get_mut(&tab_a).unwrap().url = format!("https://app.example/login?token={CANARY}&next=/home");
+    }
+
+    for (tool_name, args) in [("tabs", json!({})), ("tabs", json!({ "action": "list" })), ("status", json!({}))] {
+        let output = tool(&relay, tool_name, args).await;
+        let rendered = format!("{:?}", output.content) + &serde_json::to_string(&output.structured_content).unwrap_or_default();
+        assert!(!rendered.contains(CANARY), "T-LEAK-01: {tool_name} listing leaked the filled value from a tab URL: {rendered}");
+        assert!(rendered.contains("[redacted]"), "{tool_name} listing should show the redaction in the URL: {rendered}");
+        assert!(rendered.contains("next=/home") || rendered.contains("next%3D%2Fhome") || tool_name == "status", "the rest of the URL survives: {rendered}");
+    }
+}

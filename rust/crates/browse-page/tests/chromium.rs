@@ -1444,3 +1444,287 @@ async fn read_only_tabs_refuse_input_tools() {
     assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('out').textContent" })).await, "\"nothing yet\"");
     assert!(h.ok("snapshot", json!({})).await.contains("Sign up"));
 }
+
+// -- T-RES-01: fill_secret into a real cross-origin (OOPIF) frame ----------------
+
+const OOPIF_CANARY: &str = "OOPIF-CANARY-pass-42";
+
+/// Every `check_secret_target` call a `SecretBrowser` saw: (frame URL, pair-binding origins).
+type SecretChecks = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<String>)>>>;
+
+struct StaticSecretResolver {
+    value: String,
+    origins: Vec<String>,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl browse_core::secrets::SecretResolver for StaticSecretResolver {
+    async fn resolve(&self, _reference: &browse_core::secrets::SecretRef) -> anyhow::Result<browse_core::secrets::ResolvedSecret> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        browse_core::secrets::ResolvedSecret::new(browse_core::secrets::SecretValue::new(self.value.clone())?, self.origins.clone())
+    }
+}
+
+fn secret_origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split('/').next()?;
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    if authority.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}").to_lowercase())
+}
+
+/// A `Browser` over the real Chrome driver whose secret-target check mirrors the relay's pair-binding
+/// semantics for these exact loopback origins (the lab harness in `openbao_it.rs` does the same): the
+/// *element frame's* origin must be tab-allowed, and once resolved must be among the ref's bound origins.
+struct SecretBrowser {
+    inner: browse_core::testing::SingleTabBrowser,
+    resolver: Option<std::sync::Arc<dyn browse_core::secrets::SecretResolver>>,
+    allowed_origins: Vec<String>,
+    checks: SecretChecks,
+}
+
+#[async_trait::async_trait]
+impl browse_core::Browser for SecretBrowser {
+    async fn open_tab(&self, url: Option<&str>, options: &browse_core::TabOptions) -> anyhow::Result<browse_core::TabInfo> {
+        self.inner.open_tab(url, options).await
+    }
+    async fn tabs(&self) -> anyhow::Result<Vec<browse_core::TabInfo>> {
+        self.inner.tabs().await
+    }
+    async fn close_tab(&self, tab: browse_core::TabId) -> anyhow::Result<()> {
+        self.inner.close_tab(tab).await
+    }
+    async fn tab_driver(&self, tab: browse_core::TabId) -> anyhow::Result<std::sync::Arc<dyn browse_core::TabDriver>> {
+        self.inner.tab_driver(tab).await
+    }
+    async fn state(&self, tab: browse_core::TabId) -> anyhow::Result<std::sync::Arc<browse_core::TabState>> {
+        self.inner.state(tab).await
+    }
+    async fn handoff(&self, tab: browse_core::TabId, message: &str) -> anyhow::Result<browse_core::HandoffResult> {
+        self.inner.handoff(tab, message).await
+    }
+    async fn human_input(&self, tab: browse_core::TabId) -> bool {
+        self.inner.human_input(tab).await
+    }
+    async fn connected_locally(&self, tab: browse_core::TabId) -> bool {
+        self.inner.connected_locally(tab).await
+    }
+    async fn lab_enabled(&self, tab: browse_core::TabId, lab: &str) -> bool {
+        self.inner.lab_enabled(tab, lab).await
+    }
+    async fn read_only(&self, tab: browse_core::TabId) -> bool {
+        self.inner.read_only(tab).await
+    }
+    fn set_busy(&self, tab: browse_core::TabId, key: &str, busy: bool) {
+        self.inner.set_busy(tab, key, busy);
+    }
+    fn secret_resolver(&self) -> Option<std::sync::Arc<dyn browse_core::secrets::SecretResolver>> {
+        self.resolver.clone()
+    }
+    async fn check_secret_target(&self, _tab: browse_core::TabId, frame_url: &str, origins: &[String]) -> anyhow::Result<()> {
+        self.checks.lock().unwrap().push((frame_url.to_string(), origins.to_vec()));
+        let frame_origin = secret_origin_of(frame_url).ok_or_else(|| anyhow::anyhow!("{frame_url} has no origin to check"))?;
+        if !self.allowed_origins.iter().any(|allowed| secret_origin_of(allowed).as_deref() == Some(frame_origin.as_str())) {
+            anyhow::bail!("{frame_url} is not an explicitly allowed origin for this tab");
+        }
+        if !origins.is_empty() && !origins.iter().any(|bound| secret_origin_of(bound).as_deref() == Some(frame_origin.as_str())) {
+            anyhow::bail!("{frame_url} is not an origin this secret is bound to");
+        }
+        Ok(())
+    }
+}
+
+struct SecretHarness {
+    _chrome: support::Chrome,
+    _connection: std::sync::Arc<support::Connection>,
+    _tab: std::sync::Arc<support::TabCdp>,
+    ctx: browse_core::ToolContext,
+    tools: Vec<std::sync::Arc<dyn browse_core::Tool>>,
+    server: support::Server,
+    child_origin: String,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    checks: SecretChecks,
+    _files: support::TempDir,
+}
+
+/// `allow_child`: the localhost (child) origin is tab-allowed as well as the 127.0.0.1 (main) one.
+/// `bound`: which origin the resolver binds the canary to ("child" or "main").
+impl SecretHarness {
+    async fn start(allow_child: bool, bound: &str) -> Option<SecretHarness> {
+        let server = support::Server::start().await;
+        let main_origin = format!("http://127.0.0.1:{}", server.port);
+        let child_origin = format!("http://localhost:{}", server.port);
+        let mut allowed_origins = vec![main_origin.clone()];
+        if allow_child {
+            allowed_origins.push(child_origin.clone());
+        }
+        let resolver = std::sync::Arc::new(StaticSecretResolver { value: OOPIF_CANARY.to_string(), origins: vec![if bound == "child" { child_origin.clone() } else { main_origin.clone() }], calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)) });
+        let calls = resolver.calls.clone();
+        let chrome = support::launch().await?;
+        let connection = support::Connection::connect(&chrome.ws).await;
+        let tab = support::TabCdp::open(&connection).await;
+        let files = support::TempDir::new("secret-files");
+        let state = std::sync::Arc::new(browse_core::TabState::default());
+        let driver: std::sync::Arc<dyn browse_core::TabDriver> = browse_cdp::CdpTabDriver::new(tab.clone());
+        let inner = browse_core::testing::SingleTabBrowser::new(driver).with_human(false).with_state(state);
+        let checks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let browser = SecretBrowser { inner, resolver: Some(resolver), allowed_origins, checks: checks.clone() };
+        let ctx = browse_core::ToolContext { browser: std::sync::Arc::new(browser), file_roots: vec![files.0.clone()] };
+        Some(SecretHarness { _chrome: chrome, _connection: connection, _tab: tab, ctx, tools: browse_page::tools(), server, child_origin, calls, checks, _files: files })
+    }
+
+    async fn call(&self, name: &str, mut args: Value) -> browse_core::ToolOutput {
+        let tool = self.tools.iter().find(|t| t.spec().name == name).unwrap_or_else(|| panic!("no tool {name}"));
+        if let Some(map) = args.as_object_mut()
+            && !map.contains_key("tab") {
+                map.insert("tab".into(), json!(1));
+            }
+        tool.call(self.ctx.clone(), args).await.unwrap()
+    }
+
+    async fn ok(&self, name: &str, args: Value) -> String {
+        let output = self.call(name, args.clone()).await;
+        let text = support::text_of(&output);
+        assert!(!output.is_error, "{name} {args} failed: {text}");
+        text
+    }
+
+    /// Navigates the 127.0.0.1 main page embedding the localhost child (cross-origin; launch uses
+    /// `--site-per-process`, so the child is a real OOPIF) and returns the main URL.
+    fn oopif_page(&self) -> String {
+        let child = self.server.other_origin("/oopif-child");
+        self.server.page("/oopif-main", &format!("<!doctype html><h1>Outer</h1><iframe title=\"Cross\" src=\"{child}\" style=\"width:300px;height:120px\"></iframe>"))
+    }
+
+    /// The child field's value through the eval tool: scrubbed to `[redacted]` when the canary landed
+    /// (the registry scrubs it), the plain `""` when nothing was filled.
+    async fn child_field_value(&self) -> String {
+        self.ok("eval", json!({ "expression": "document.getElementById('pw').value", "frame": "iframe[title=Cross]" })).await
+    }
+
+    fn resolver_calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+macro_rules! secret_harness {
+    ($allow_child:expr, $bound:expr) => {
+        match SecretHarness::start($allow_child, $bound).await {
+            Some(h) => h,
+            None => {
+                eprintln!("no Chromium found; skipping");
+                return;
+            }
+        }
+    };
+}
+
+const OOPIF_CHILD: &str = r#"<!doctype html><title>Child login</title><label>Password <input id="pw" type="password" name="pw"></label>"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fill_secret_into_a_real_oopif_on_the_bound_origin() {
+    // T-RES-01: the element's cross-origin frame (localhost) is the checked URL, not the main frame
+    // (127.0.0.1): both origins allowed, the ref bound to the child -> the fill lands in the OOPIF.
+    let h = secret_harness!(true, "child");
+    h.server.page("/oopif-child", OOPIF_CHILD);
+    let url = h.oopif_page();
+    h.ok("navigate", json!({ "url": url, "waitUntil": "settle" })).await;
+
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": "iframe[title=Cross] >> frame >> #pw" })).await;
+    let text = support::text_of(&output) + &serde_json::to_string(&output.structured_content).unwrap_or_default();
+    assert!(!output.is_error, "{text}");
+    assert!(text.contains(&format!("[hidden: {} characters]", OOPIF_CANARY.chars().count())), "{text}");
+    assert!(!text.contains(OOPIF_CANARY), "the canary reached fill_secret output: {text}");
+    assert_eq!(h.resolver_calls(), 1);
+    let checks = h.checks.lock().unwrap().clone();
+    assert!(checks.iter().all(|(url, _)| url.starts_with(&format!("{}/", h.child_origin))), "every check used the OOPIF child URL: {checks:?}");
+    assert!(checks.iter().any(|(_, origins)| origins.len() == 1 && origins[0] == h.child_origin), "the pair check ran with the child origin: {checks:?}");
+    // The real field received the value: eval returns it scrubbed, which only a registered fill produces.
+    assert_eq!(h.child_field_value().await, "\"[redacted]\"");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fill_secret_refuses_a_real_oopif_outside_the_tab_allowlist() {
+    // T-RES-01 mirror: main (127.0.0.1) allowed, child (localhost) not -> refused before resolving,
+    // zero fills, even though the ref is bound to the child origin.
+    let h = secret_harness!(false, "child");
+    h.server.page("/oopif-child", OOPIF_CHILD);
+    let url = h.oopif_page();
+    h.ok("navigate", json!({ "url": url, "waitUntil": "settle" })).await;
+
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": "iframe[title=Cross] >> frame >> #pw" })).await;
+    let text = support::text_of(&output);
+    assert!(output.is_error, "{text}");
+    assert!(!text.contains(OOPIF_CANARY), "{text}");
+    assert_eq!(h.resolver_calls(), 0, "a refused frame must not dispense the secret");
+    let checks = h.checks.lock().unwrap().clone();
+    assert_eq!(checks.len(), 1, "{checks:?}");
+    assert!(checks[0].0.starts_with(&format!("{}/", h.child_origin)), "the element frame URL was checked, not the main URL: {checks:?}");
+    assert_eq!(h.child_field_value().await, "\"\"", "nothing was filled into the refused OOPIF");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fill_secret_refuses_a_real_oopif_bound_to_the_main_origin() {
+    // T-RES-01 pair variant: both origins allowed, but the ref is bound to the main origin only ->
+    // refused on the pair binding after one resolve, still zero fills in the child.
+    let h = secret_harness!(true, "main");
+    h.server.page("/oopif-child", OOPIF_CHILD);
+    let url = h.oopif_page();
+    h.ok("navigate", json!({ "url": url, "waitUntil": "settle" })).await;
+
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": "iframe[title=Cross] >> frame >> #pw" })).await;
+    let text = support::text_of(&output);
+    assert!(output.is_error, "{text}");
+    assert!(text.contains("bound to"), "{text}");
+    assert!(!text.contains(OOPIF_CANARY), "{text}");
+    assert_eq!(h.resolver_calls(), 1, "resolved once, then refused on the pair binding");
+    assert_eq!(h.child_field_value().await, "\"\"", "nothing was filled on a pair mismatch");
+}
+
+// -- T-LEAK-14 / H-22: a token-bearing challenge URL ------------------------------
+
+const CHALLENGE_TOKEN: &str = "CHALTOKEN-canary-99";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_blocked_challenge_url_token_stays_out_of_the_outcome_and_warning() {
+    let h = harness!(false);
+    let page = h.server.page(
+        "/challenge-token-blocked",
+        r#"<!doctype html><title>Just a moment...</title><body>
+<div id="cf-error-details" style="position:absolute;left:10px;top:20px;width:200px;height:40px;margin:0">Sorry, you have been blocked by Cloudflare</div>
+<div class="cf-turnstile" style="position:absolute;left:400px;top:300px;width:80px;height:60px;margin:0"></div>"#,
+    );
+    let url = format!("{page}?token={CHALLENGE_TOKEN}");
+    let result = h.json("navigate", json!({ "url": url })).await;
+    let origin = format!("http://127.0.0.1:{}", h.server.port);
+    assert_eq!(result["challenge"]["url"], origin, "{result}");
+    let challenge = serde_json::to_string(&result["challenge"]).unwrap();
+    assert!(!challenge.contains(CHALLENGE_TOKEN) && !challenge.contains("token"), "the challenge outcome leaked the URL token: {challenge}");
+    let warning = result["warning"].as_str().unwrap_or_default();
+    assert!(!warning.contains(CHALLENGE_TOKEN), "the warning leaked the URL token: {warning}");
+    assert!(warning.contains(&origin), "the warning should name the origin: {warning}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cleared_challenge_url_token_stays_out_of_the_aftermath_url() {
+    let h = harness!(false);
+    // A non-interactive interstitial that clears itself a few seconds in: detect() waits it out and
+    // reports a cleared outcome, whose aftermath then carried the full token-bearing URL (fixed).
+    let page = h.server.page(
+        "/challenge-token-clears",
+        r#"<!doctype html><title>Just a moment...</title><body>
+<form id="challenge-form">Checking your browser before we continue</form>
+<script>setTimeout(() => { document.getElementById('challenge-form').remove(); document.title = 'Welcome'; document.body.innerHTML = '<main><h1>Welcome</h1><p>Everything loaded fine; here is a perfectly ordinary page with ordinary text for visitors to read.</p></main>'; }, 2600);</script>"#,
+    );
+    let url = format!("{page}?token={CHALLENGE_TOKEN}");
+    let result = h.json("navigate", json!({ "url": url })).await;
+    let origin = format!("http://127.0.0.1:{}", h.server.port);
+    assert_eq!(result["challenge"]["status"], "cleared", "{result}");
+    assert_eq!(result["challenge"]["url"], origin, "{result}");
+    assert_eq!(result["url"], origin, "the cleared aftermath url must be origin-only, not the token-bearing page URL: {result}");
+    let challenge = serde_json::to_string(&result["challenge"]).unwrap();
+    assert!(!challenge.contains(CHALLENGE_TOKEN), "the cleared outcome leaked the URL token: {challenge}");
+}

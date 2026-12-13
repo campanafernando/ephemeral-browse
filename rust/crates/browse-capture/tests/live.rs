@@ -254,3 +254,39 @@ async fn full_page_screenshots_keep_the_viewport() {
     }
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// T-LEAK-07 (+11 OTP7/LONG16 classes): with the tab's secret registry seeded (as a `fill_secret` into
+/// this tab seeds it), `extract` rows -- CSS text and JSON-LD alike -- carry `[redacted]`, never a form
+/// of the filled value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn extract_scrubs_seeded_registry_values() {
+    let Some((_chrome, cdp)) = launch().await else {
+        eprintln!("skipping: no Chromium found");
+        return;
+    };
+    const OTP7: &str = "7392046";
+    const LONG: &str = "LONGCANARY-16plus-value";
+    let port = serve().await;
+    let (ctx, root, _busy) = context(&cdp);
+    goto(&cdp, &format!("http://127.0.0.1:{port}/")).await;
+
+    let registry = browse_core::secrets::tab_registry(&ctx, 1).await.unwrap();
+    registry.register(OTP7);
+    registry.register(LONG);
+    let inject = "(()=>{const s=document.createElement('script');s.type='application/ld+json';s.textContent=JSON.stringify({note:'__OTP7__',long:'__LONG__'});document.body.appendChild(s);const d=document.createElement('div');d.id='echo';d.textContent='__OTP7__ and __LONG__';document.body.appendChild(d);return true})()"
+        .replace("__OTP7__", OTP7)
+        .replace("__LONG__", LONG);
+    evaluate(&cdp, &inject).await;
+
+    let extracted = text(&call(&ctx, "extract", json!({ "css": "#echo" })).await);
+    let rendered = extracted.to_string();
+    assert!(!rendered.contains(OTP7) && !rendered.contains(LONG), "extract leaked a seeded value: {rendered}");
+    assert!(rendered.contains("[redacted]"), "extract should show the redaction: {rendered}");
+
+    let extracted = text(&call(&ctx, "extract", json!({ "json_ld": true })).await);
+    let rendered = extracted.to_string();
+    assert!(!rendered.contains(OTP7) && !rendered.contains(LONG), "json_ld extract leaked a seeded value: {rendered}");
+    assert!(rendered.contains("[redacted]"), "json_ld extract should show the redaction: {rendered}");
+
+    std::fs::remove_dir_all(root).unwrap();
+}

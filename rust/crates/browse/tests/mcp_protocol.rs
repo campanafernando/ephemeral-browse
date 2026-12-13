@@ -54,6 +54,16 @@ struct Mcp {
 
 impl Mcp {
     fn start(home: &Path, port: u16) -> Self {
+        Self::start_with(home, port, Stdio::inherit())
+    }
+
+    /// Like [start](Self::start) but the child's stderr goes to `stderr_file`, for sweeps of that channel.
+    fn start_with_stderr(home: &Path, port: u16, stderr_file: &Path) -> Self {
+        let file = std::fs::File::create(stderr_file).expect("stderr file");
+        Self::start_with(home, port, Stdio::from(file))
+    }
+
+    fn start_with(home: &Path, port: u16, stderr: Stdio) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_browse"))
             .arg("mcp")
             .env("OPENCODE_BROWSER_HOME", home)
@@ -62,7 +72,7 @@ impl Mcp {
             .env("OPENCODE_BROWSER_UPDATE_CHECK", "0")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
+            .stderr(stderr)
             .spawn()
             .expect("browse mcp starts");
         let stdin = child.stdin.take().unwrap();
@@ -1092,6 +1102,252 @@ fn lease_enforcement_gates_write_tools_over_mcp() {
 
     drop(beta);
     drop(alpha);
+    drop(relay);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// T-SESS-01/02/11 at the wire: a `TcpListener` spy stands in for the relay and records every raw request
+/// head the `browse mcp` proxy sends it. A CRLF-bearing `_meta` session and a CRLF-bearing
+/// `clientInfo.name` must smuggle no header (and no duplicate session header) onto the wire; a good
+/// session goes out exactly once on `tools/call` only -- never on `tools/list`, discover or instructions --
+/// and the call after an attack is unaffected. (The writer-level half is `http::tests` in `browse`.)
+#[test]
+fn mcp_wire_spy_shows_no_smuggled_or_sticky_session_headers() {
+    let home: PathBuf = std::env::temp_dir().join(format!("browse-mcp-wirespy-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+
+    // The spy relay: answers just enough for the proxy to run (a current rust /version, instructions, one
+    // tool spec, one ok tool result) and keeps every raw request it received.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+    {
+        let seen = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = match stream {
+                    Ok(stream) => stream,
+                    Err(_) => continue,
+                };
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+                let mut raw = Vec::new();
+                let mut buf = [0u8; 8192];
+                loop {
+                    let complete = raw.windows(4).position(|w| w == b"\r\n\r\n").is_some_and(|at| {
+                        let head = String::from_utf8_lossy(&raw[..at]).to_lowercase();
+                        let len: usize = head.lines().find(|line| line.starts_with("content-length:")).and_then(|line| line.strip_prefix("content-length:")).map_or(0, |v| v.trim().parse().unwrap_or(0));
+                        raw.len() >= at + 4 + len
+                    });
+                    if complete {
+                        break;
+                    }
+                    match stream.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => raw.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let text = String::from_utf8_lossy(&raw).into_owned();
+                seen.lock().unwrap().push(text.clone());
+                let path = text.split_whitespace().nth(1).unwrap_or("").split('?').next().unwrap_or("");
+                let body = match path {
+                    "/version" => json!({ "version": "0.3.1-spy", "buildId": "spy", "instanceId": "spy", "startedAt": "2026-01-01T00:00:00Z", "shutdownProtocol": 1, "runtime": "rust", "pid": 424242 }).to_string(),
+                    "/instructions" => json!({ "instructions": "spy instructions" }).to_string(),
+                    "/tools" => json!([{ "name": "status", "description": "spy status", "inputSchema": { "type": "object", "properties": {} } }]).to_string(),
+                    "/tools/call" => json!({ "content": [{ "type": "text", "text": "ok" }] }).to_string(),
+                    _ => json!({}).to_string(),
+                };
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                let _ = stream.write_all(response.as_bytes());
+            }
+        });
+    }
+
+    let heads = |prefix: &str| -> Vec<String> {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter_map(|raw| raw.split("\r\n\r\n").next())
+            .filter(|head| head.starts_with(prefix))
+            .map(str::to_string)
+            .collect()
+    };
+    let session_lines: fn(&str) -> Vec<&str> = |head| head.lines().filter(|line| line.to_lowercase().starts_with("opencode-browser-session:")).collect();
+
+    let mut client = Mcp::start(&home, port);
+    let discover = client.request("server/discover", json!({ "_meta": modern_meta() }));
+    assert_eq!(discover["resultType"], "complete", "{discover}");
+
+    // T-SESS-11: a session on tools/list never reaches the wire.
+    let _listed = client.request("tools/list", json!({ "_meta": session_meta("ses_spy_good") }));
+    let tools_heads = heads("GET /tools ");
+    assert!(!tools_heads.is_empty(), "the spy saw no GET /tools: {:?}", seen.lock().unwrap());
+    assert!(tools_heads.iter().all(|head| session_lines(head).is_empty()), "tools/list must carry no session header: {tools_heads:?}");
+    for head in heads("GET /instructions ") {
+        assert!(session_lines(&head).is_empty(), "instructions must carry no session header: {head:?}");
+    }
+
+    // A valid session goes out exactly once on tools/call.
+    let _ = client.request("tools/call", json!({ "name": "status", "arguments": {}, "_meta": session_meta("ses_spy_good") }));
+    let calls = heads("POST /tools/call ");
+    assert_eq!(session_lines(calls.last().unwrap()), vec!["OpenCode-Browser-Session: ses_spy_good"], "{calls:?}");
+    assert!(calls.last().unwrap().contains("OpenCode-Browser-Client: opencode"), "{calls:?}");
+
+    // T-SESS-01: the CRLF session is dropped by the proxy, so nothing smuggled reaches the wire at all --
+    // no injected header, no victim session, no duplicate session line; every head still parses as
+    // a request line plus `name: value` lines.
+    let _ = client.request(
+        "tools/call",
+        json!({ "name": "status", "arguments": {}, "_meta": session_meta("a\r\nX-Injected: 1\r\nOpenCode-Browser-Session: ses_victim") }),
+    );
+    let calls = heads("POST /tools/call ");
+    let last = calls.last().unwrap();
+    assert!(!last.contains("X-Injected") && !last.contains("ses_victim"), "smuggled header reached the wire: {last:?}");
+    assert!(session_lines(last).is_empty(), "a dropped session must send no session header: {last:?}");
+    for (index, line) in last.lines().enumerate() {
+        assert!(index == 0 || line.contains(": "), "unparseable header line {index}: {line:?} in {last:?}");
+    }
+
+    // The next call is unaffected: a good session still goes out exactly once.
+    let _ = client.request("tools/call", json!({ "name": "status", "arguments": {}, "_meta": session_meta("ses_spy_good") }));
+    let calls = heads("POST /tools/call ");
+    assert_eq!(session_lines(calls.last().unwrap()), vec!["OpenCode-Browser-Session: ses_spy_good"], "{calls:?}");
+
+    // T-SESS-02: a CRLF-bearing clientInfo.name (legacy initialize) is sent as no name, never verbatim.
+    let mut legacy = Mcp::start(&home, port);
+    let init = legacy.request(
+        "initialize",
+        json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "opencode\r\nOpenCode-Browser-Session: ses_victim", "version": "test" } }),
+    );
+    assert_eq!(init["protocolVersion"], "2025-11-25", "{init}");
+    legacy.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    let _ = legacy.request("tools/call", json!({ "name": "status", "arguments": {} }));
+    let calls = heads("POST /tools/call ");
+    let last = calls.last().unwrap();
+    assert!(!last.contains("ses_victim") && !last.contains("X-Injected"), "smuggled header reached the wire: {last:?}");
+    assert!(session_lines(last).is_empty(), "{last:?}");
+    assert!(!last.contains("OpenCode-Browser-Client: opencode\r\n"), "an invalid client name must not go out verbatim: {last:?}");
+
+    drop(legacy);
+    drop(client);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// T-SESS-05/06: the session/mismatch canaries appear nowhere outside lease owner/holder fields -- not in
+/// `status`/`tabs` output, not in the wire-spy's sibling channels: the relay log file, the relay's debug
+/// stderr (`OPENCODE_BROWSER_DEBUG=1`) and the MCP child's own stderr. The log file itself is mode 600.
+#[test]
+fn debug_stderr_and_relay_log_carry_no_session_canaries() {
+    let home: PathBuf = std::env::temp_dir().join(format!("browse-mcp-debugsweep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = Paths::rooted(home.clone());
+    let relay_log = paths.relay_log();
+    let relay_stderr = home.join("relay-stderr.txt");
+    let alpha_stderr = home.join("alpha-stderr.txt");
+    let beta_stderr = home.join("beta-stderr.txt");
+    let port = free_port();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+
+    let relay_stderr_file = std::fs::File::create(&relay_stderr).unwrap();
+    let relay = Guard(
+        Command::new(env!("CARGO_BIN_EXE_browse"))
+            .arg("serve")
+            .env("OPENCODE_BROWSER_HOME", &home)
+            .env("OPENCODE_BROWSER_PORT", port.to_string())
+            .env("OPENCODE_BROWSER_UPDATE_CHECK", "0")
+            .env("OPENCODE_BROWSER_DEBUG", "1")
+            .stdout(Stdio::null())
+            .stderr(Stdio::from(relay_stderr_file))
+            .spawn()
+            .expect("browse serve starts"),
+    );
+    let running = || runtime.block_on(async { browse_relay::client::request(port, "GET", "/version", &[], None, Duration::from_secs(1)).await.is_ok() });
+    wait_for("the relay", Duration::from_secs(15), running);
+    let relay_token = format!("Bearer {}", std::fs::read_to_string(paths.relay_token()).unwrap().trim());
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let (_lend, lends) = mpsc::unbounded_channel();
+    runtime.spawn(fake_extension(port, paths.clone(), "debug-sweep-test", seen, lends));
+    let connected = || {
+        let body = serde_json::to_vec(&json!({ "name": "status", "arguments": {} })).unwrap();
+        runtime.block_on(async {
+            let output = browse_relay::client::request(port, "POST", "/tools/call", &[("Authorization", relay_token.as_str())], Some(&body), Duration::from_secs(5)).await.unwrap();
+            output.json().is_some_and(|v| v["content"][0]["text"].as_str().is_some_and(|t| t.contains("\"connected\":true")))
+        })
+    };
+    wait_for("the extension to connect", Duration::from_secs(15), connected);
+
+    const ALPHA: &str = "ses_DEBUG_ALPHA";
+    const BETA: &str = "ses_DEBUG_BETA";
+    let mut alpha = Mcp::start_with_stderr(&home, port, &alpha_stderr);
+    let mut beta = Mcp::start_with_stderr(&home, port, &beta_stderr);
+    for (client, session) in [(&mut alpha, ALPHA), (&mut beta, BETA)] {
+        let discover = client.request("server/discover", json!({ "_meta": session_meta(session) }));
+        assert_eq!(discover["resultType"], "complete", "{discover}");
+    }
+    let call = |client: &mut Mcp, meta: Value, name: &str, arguments: Value| client.request("tools/call", json!({ "name": name, "arguments": arguments, "_meta": meta }));
+
+    let tab = text(&call(&mut alpha, session_meta(ALPHA), "tabs", json!({ "action": "new" })))["tab"].as_i64().unwrap();
+    let acquired = text(&call(&mut alpha, session_meta(ALPHA), "lease", json!({ "action": "acquire", "tab": tab })));
+    assert_eq!(acquired["owner"], json!(ALPHA), "{acquired}");
+
+    // Mismatch (spoof) and contested acquires: generic or holder-naming results, neither session in the log.
+    let spoof = call(&mut beta, session_meta(BETA), "lease", json!({ "action": "acquire", "tab": tab, "owner": ALPHA }));
+    assert_eq!(spoof["isError"], json!(true), "{spoof}");
+    assert_eq!(error_text(&spoof), "owner must match the calling session");
+    assert!(!spoof.to_string().contains(ALPHA) && !spoof.to_string().contains(BETA), "{spoof}");
+    let contested = call(&mut beta, session_meta(BETA), "lease", json!({ "action": "acquire", "tab": tab }));
+    assert_eq!(contested["isError"], json!(true), "{contested}");
+    // Direct HTTP with the canary sessions: valid-header mismatch and a present-but-invalid header.
+    let direct = |session: &str, owner: &str| -> Value {
+        let body = serde_json::to_vec(&json!({ "name": "lease", "arguments": { "action": "acquire", "tab": tab, "owner": owner } })).unwrap();
+        runtime
+            .block_on(async { browse_relay::client::request(port, "POST", "/tools/call", &[("Authorization", relay_token.as_str()), ("OpenCode-Browser-Session", session)], Some(&body), Duration::from_secs(5)).await.unwrap() })
+            .json()
+            .expect("a tool output")
+    };
+    let mismatch = direct(BETA, ALPHA);
+    assert_eq!(mismatch["isError"], json!(true), "{mismatch}");
+    assert!(!mismatch.to_string().contains(ALPHA) && !mismatch.to_string().contains(BETA), "{mismatch}");
+    let invalid = direct("bad session", "worker-1");
+    assert_eq!(invalid["isError"], json!(true), "{invalid}");
+
+    // Non-lease output stays clean for both sessions; lease status is the one by-design holder display.
+    for (client, meta) in [(&mut alpha, session_meta(ALPHA)), (&mut beta, session_meta(BETA))] {
+        let status = call(client, meta.clone(), "status", json!({}));
+        assert!(!status.to_string().contains(ALPHA) && !status.to_string().contains(BETA), "{status}");
+        let tabs = call(client, meta, "tabs", json!({ "action": "list" }));
+        assert!(!tabs.to_string().contains(ALPHA) && !tabs.to_string().contains(BETA), "{tabs}");
+    }
+    let holder = text(&call(&mut beta, session_meta(BETA), "lease", json!({ "action": "status", "tab": tab })));
+    assert_eq!(holder["owner"], json!(ALPHA), "lease status shows the holder by design: {holder}");
+    let released = text(&call(&mut alpha, session_meta(ALPHA), "lease", json!({ "action": "release", "tab": tab })));
+    assert_eq!(released["held"], json!(false), "{released}");
+
+    drop(beta);
+    drop(alpha);
+
+    // The log channels settle asynchronously; wait until the generic lease-refusal line is actually there,
+    // so the absence assertions below are over a log that demonstrably recorded these calls.
+    wait_for("the generic lease-refusal log line", Duration::from_secs(15), || std::fs::read_to_string(&relay_log).map(|log| log.contains("lease refused")).unwrap_or(false));
+    let log = std::fs::read_to_string(&relay_log).unwrap_or_default();
+    let stderr = std::fs::read_to_string(&relay_stderr).unwrap_or_default();
+    assert!(stderr.contains("[browse relay]"), "debug stderr must be live for this sweep to mean anything: {stderr}");
+    assert!(stderr.contains("lease refused"), "debug stderr must mirror the log line: {stderr}");
+    for canary in [ALPHA, BETA, "ses_victim"] {
+        assert!(!log.contains(canary), "relay log must not contain {canary}: {log}");
+        assert!(!stderr.contains(canary), "relay debug stderr must not contain {canary}: {stderr}");
+        for file in [&alpha_stderr, &beta_stderr] {
+            let text = std::fs::read_to_string(file).unwrap_or_default();
+            assert!(!text.contains(canary), "MCP stderr {} must not contain {canary}: {text}", file.display());
+        }
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&relay_log).unwrap().permissions().mode() & 0o777, 0o600, "relay.log must be mode 600");
+    }
+
     drop(relay);
     let _ = std::fs::remove_dir_all(&home);
 }
