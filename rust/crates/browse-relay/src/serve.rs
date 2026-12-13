@@ -33,9 +33,10 @@ use crate::relay::{AutoUpdateStatus, InFlight, Relay, RelayConfig};
 use crate::rlog;
 use crate::secrets::secrets_equal;
 
-/// The process-wide `vault://` resolver slot. Nothing in the public fork sets it (no provider ships here, and no
-/// OpenBao HTTP client either): secret fills then fail closed. A private deployment wires its resolver once at
-/// startup with [set_secret_resolver]; the relay is a singleton per process, so one slot is the whole surface.
+/// The process-wide `vault://` resolver slot. Only the generic HTTP resolver sets it, and only when
+/// `OPENCODE_BROWSER_SECRET_RESOLVER_URL` is configured (installed at startup in [start]); with no URL the slot
+/// stays empty and secret fills fail closed. A private deployment may also wire its own resolver once with
+/// [set_secret_resolver]; the relay is a singleton per process, so one slot is the whole surface.
 static SECRET_RESOLVER: Mutex<Option<Arc<dyn SecretResolver>>> = Mutex::new(None);
 
 /// Wires the resolver `fill_secret` resolves through. Replaces any previous one.
@@ -243,6 +244,8 @@ pub async fn start(options: ServeOptions, tools: Vec<Arc<dyn Tool>>) -> anyhow::
     // Sessions are gone: tabs are the handle, and their registry replaces the session catalog.
     let _ = std::fs::remove_file(paths.legacy_session_catalog(configured));
     relay.st().load_restorable(crate::registry::load(&paths.tab_registry(configured)));
+    // Secret fills resolve through the env-named HTTP sidecar when one is configured; unset stays fail-closed.
+    crate::http_resolver::HttpSecretResolver::install_from_env();
     relay.ready.store(true, Ordering::SeqCst);
     rlog!(
         "relay.ready",

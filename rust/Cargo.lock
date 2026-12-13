@@ -206,6 +206,7 @@ dependencies = [
  "base64 0.22.1",
  "browse-cdp",
  "browse-core",
+ "browse-relay",
  "futures-util",
  "regex-lite",
  "serde",
@@ -240,6 +241,7 @@ dependencies = [
  "signal-hook-registry",
  "tokio",
  "tokio-tungstenite 0.27.0",
+ "ureq",
  "url",
 ]
 

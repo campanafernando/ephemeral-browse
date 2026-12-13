@@ -384,6 +384,80 @@ async fn fill_secret_from_openbao_into_a_real_page() {
     assert!(eval.contains("[redacted]"), "eval output should scrub the filled value: {eval}");
 }
 
+/// The full private path: `fill_secret` -> the public `HttpSecretResolver` -> the private adapter sidecar ->
+/// the real lab. Skips unless `OPENCODE_BROWSER_SECRET_RESOLVER_URL` names a running adapter (the adapter holds
+/// the lab token; this test never sees it).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fill_secret_through_http_resolver_adapter_and_lab_into_a_real_page() {
+    let Some(token) = lab_available().await else {
+        eprintln!("openbao lab unavailable; skipping");
+        return;
+    };
+    let Some(url) = std::env::var("OPENCODE_BROWSER_SECRET_RESOLVER_URL").ok().filter(|url| !url.trim().is_empty()) else {
+        eprintln!("no secret resolver adapter configured; skipping");
+        return;
+    };
+    let bearer = std::env::var("OPENCODE_BROWSER_SECRET_RESOLVER_TOKEN").ok().filter(|token| !token.trim().is_empty());
+    let resolver: Arc<dyn SecretResolver> = Arc::new(browse_relay::http_resolver::HttpSecretResolver::new(url, bearer).unwrap());
+    let h = lab_harness!(Some(resolver), Allowed::Page);
+    assert_eq!(kv_write(&token, "browser/lab-it-http", CANARY, &h.page_origin).await.unwrap(), 200);
+    let url = h.server.page("/login", FORM);
+    h.ok("navigate", json!({ "url": url })).await;
+
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://browser/lab-it-http", "selector": "#pw" })).await;
+    let text = output_text(&output);
+    assert!(!output.is_error, "{text}");
+    assert!(text.contains("vault://browser/lab-it-http"), "{text}");
+    assert!(text.contains(&format!("[hidden: {} characters]", CANARY.chars().count())), "{text}");
+    assert!(!text.contains(CANARY), "the canary reached fill_secret output: {text}");
+    assert_eq!(h.raw_field_value("pw").await, CANARY, "the real field received the canary through the HTTP resolver");
+    assert!(h.checks.lock().unwrap().iter().any(|(_, origins)| origins == &[h.page_origin.clone()]), "the pair check ran with the bound origin");
+
+    let snapshot = h.ok("snapshot", json!({})).await;
+    assert!(!snapshot.contains(CANARY), "the canary reached snapshot text: {snapshot}");
+    let eval = h.ok("eval", json!({ "expression": "(el) => el.value", "selector": "#pw" })).await;
+    assert!(!eval.contains(CANARY), "the canary reached eval output: {eval}");
+
+    // A ref bound to another origin refuses on the pair binding: the earlier fill stays, nothing new lands.
+    assert_eq!(kv_write(&token, "browser/lab-it-http-pair", CANARY, "https://app.example").await.unwrap(), 200);
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://browser/lab-it-http-pair", "selector": "#pw" })).await;
+    let text = output_text(&output);
+    assert!(output.is_error, "{text}");
+    // The adapter refuses first (the frame origin is not among the ref's bound origins), so the relay never
+    // receives a value to pair-check: the failure surfaces as a failed resolve, still with nothing filled.
+    assert!(text.contains("could not resolve"), "{text}");
+    assert!(!text.contains(CANARY), "{text}");
+    assert_eq!(h.raw_field_value("pw").await, CANARY, "the earlier fill is untouched; the refused one added nothing");
+}
+
+/// With the adapter URL set but no sidecar answering, the HTTP resolver fails closed and nothing is filled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fill_secret_through_a_dead_http_resolver_fails_closed() {
+    let Some(token) = lab_available().await else {
+        eprintln!("openbao lab unavailable; skipping");
+        return;
+    };
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        port
+    };
+    let resolver: Arc<dyn SecretResolver> = Arc::new(
+        browse_relay::http_resolver::HttpSecretResolver::with_timeout(format!("http://127.0.0.1:{port}/resolve"), None, Duration::from_secs(2)).unwrap(),
+    );
+    let h = lab_harness!(Some(resolver), Allowed::Page);
+    let url = h.server.page("/login", FORM);
+    h.ok("navigate", json!({ "url": url })).await;
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://browser/lab-it-http", "selector": "#pw" })).await;
+    let text = output_text(&output);
+    assert!(output.is_error, "{text}");
+    assert!(text.contains("could not resolve"), "{text}");
+    assert!(!text.contains(CANARY), "{text}");
+    assert_eq!(h.raw_field_value("pw").await, "", "nothing was filled when the resolver sidecar was dead");
+    let _ = token;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fill_secret_refuses_a_ref_bound_to_another_origin_before_filling() {
     let Some(token) = lab_available().await else {

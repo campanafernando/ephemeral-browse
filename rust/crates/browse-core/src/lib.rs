@@ -162,6 +162,14 @@ pub mod secrets {
     #[async_trait]
     pub trait SecretResolver: Send + Sync {
         async fn resolve(&self, reference: &SecretRef) -> anyhow::Result<ResolvedSecret>;
+
+        /// Resolve for a fill into a frame at `frame_origin` (`scheme://authority`, when the caller knows it). The
+        /// default ignores the origin and dispenses by ref only; a resolver that can check the ref↔origin pair on
+        /// its side overrides this. The relay still pair-checks the returned origins against the frame afterwards.
+        async fn resolve_in_context(&self, reference: &SecretRef, frame_origin: Option<&str>) -> anyhow::Result<ResolvedSecret> {
+            let _ = frame_origin;
+            self.resolve(reference).await
+        }
     }
 
     /// Values filled into a tab, since it opened (or since its relay state survived): per-tab scope, no TTL. The
