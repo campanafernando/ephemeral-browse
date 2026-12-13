@@ -45,7 +45,8 @@ pub(crate) async fn fill_secret(ctx: ToolContext, args: Value) -> Result<ToolOut
             // Resolve exactly once, even if the fill below retries on a stale element. The resolver's own error
             // text is never forwarded: it may carry the value it failed on.
             let bound = timeout.min(RESOLVE_TIMEOUT);
-            let resolved = match tokio::time::timeout(bound, resolver.resolve(&reference)).await {
+            let frame_origin = origin_of(&frame_url);
+            let resolved = match tokio::time::timeout(bound, resolver.resolve_in_context(&reference, frame_origin.as_deref())).await {
                 Ok(Ok(resolved)) => resolved,
                 Ok(Err(_)) => bail!("could not resolve {reference}: the resolver failed, so nothing was filled"),
                 Err(_) => bail!("could not resolve {reference} within {} ms: the resolver timed out, so nothing was filled", bound.as_millis()),
@@ -88,6 +89,16 @@ pub(crate) fn parse_secret_args(args: &Value) -> Result<(SecretRef, Spec)> {
         (None, None) => bail!("fill_secret needs a target: a selector, or the field's snapshot ref"),
     };
     Ok((reference, spec))
+}
+
+/// `scheme://authority` of a frame URL, lowercased; None when the URL has no authority to name.
+fn origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split('/').next()?;
+    if authority.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}").to_lowercase())
 }
 
 fn frame_url_generation(page: &TabPage, element: &Element) -> Result<(String, u64)> {
