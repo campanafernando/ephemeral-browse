@@ -216,12 +216,14 @@ pub(crate) fn write_mkv(
     Ok(WriterResult { frames, end_ms, pixel_size })
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn finalize_output(
     roots: &[PathBuf],
     mkv: &Path,
     output: &Path,
     container: Container,
     frame_rate: u32,
+    end_ms: u64,
     size: (u32, u32),
     surface_width: Option<f64>,
 ) -> anyhow::Result<()> {
@@ -236,7 +238,7 @@ pub(crate) async fn finalize_output(
     let (width, height) = size;
     let surface = surface_width.map_or(width, |w| w.round().max(2.0) as u32);
     let filter = format!(
-        "scale=min(iw\\,{surface}):-1:flags=lanczos,pad=ceil(max(iw\\,{width})/2)*2:ceil(max(ih\\,{height})/2)*2:0:0:gray,crop={width}:{height}:0:0,scale=out_range=tv,format=yuv420p"
+        "scale=min(iw\\,{surface}):-1:flags=lanczos,pad=ceil(max(iw\\,{width})/2)*2:ceil(max(ih\\,{height})/2)*2:0:0:gray,crop={width}:{height}:0:0,scale=out_range=tv,format=yuv420p,tpad=stop_mode=clone:stop_duration=1"
     );
     let codec: &[&str] = match container {
         Container::Webm => &["-c:v", "libvpx", "-crf", "4", "-deadline", "good", "-cpu-used", "4", "-b:v", "6M", "-threads", "2"],
@@ -250,6 +252,7 @@ pub(crate) async fn finalize_output(
         .args(["-an", "-r", &frame_rate.to_string(), "-fps_mode", "cfr", "-vf", &filter])
         .args(["-pix_fmt", "yuv420p", "-color_range", "tv"])
         .args(codec)
+        .args(["-frames:v", &transcoded_frames(end_ms, frame_rate).to_string()])
         .args(["-f", container.name()])
         .arg(&partial)
         .stdin(std::process::Stdio::null())
