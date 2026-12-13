@@ -1056,6 +1056,28 @@ async fn drag_hover_select_reload_and_challenge() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_challenge_carries_the_first_visible_selector_and_its_page_rect() {
+    let h = harness!(false);
+    let challenge = h.server.page(
+        "/challenge-rect",
+        r#"<!doctype html><title>Just a moment...</title><body>
+<div id="cf-error-details" style="position:absolute;left:10px;top:20px;width:200px;height:40px;margin:0">Sorry, you have been blocked</div>
+<div class="cf-turnstile" style="position:absolute;left:400px;top:300px;width:80px;height:60px;margin:0"></div>"#,
+    );
+    let result = h.json("navigate", json!({ "url": challenge })).await;
+    assert_eq!(result["challenge"]["kind"], "block", "{result}");
+    // `.cf-turnstile` comes before `#cf-error-details` in probe order, so it is the one the handoff points at.
+    assert_eq!(result["challenge"]["selector"], ".cf-turnstile", "{result}");
+    let frame = result["challenge"]["frame"].as_str().unwrap_or_default();
+    assert!(!frame.is_empty(), "{result}");
+    let rect = &result["challenge"]["rect_css"];
+    assert_eq!(rect["x"].as_f64(), Some(400.0), "{result}");
+    assert_eq!(rect["y"].as_f64(), Some(300.0), "{result}");
+    assert_eq!(rect["width"].as_f64(), Some(80.0), "{result}");
+    assert_eq!(rect["height"].as_f64(), Some(60.0), "{result}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn navigation_statuses_redirects_timeouts_and_fragments() {
     let h = harness!(false);
     let landed = h.server.page("/__landed", "<!doctype html><title>Landed</title><main><h1 id=top>Landed Here</h1><p>Some Text</p></main>");
