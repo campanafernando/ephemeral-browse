@@ -971,3 +971,127 @@ fn lease_binds_to_the_mcp_session_id_per_request() {
     drop(relay);
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// Lease enforcement over MCP (the relay runs with `OPENCODE_BROWSER_LEASE_ENFORCE=write`): a write tool on a
+/// tab refuses before any page work unless the calling session holds the tab's live lease -- no lease, another
+/// session, and an expired lease all refuse, `fill_secret` included -- while the holder's fill reaches the page
+/// (the fake extension sees its CDP; it cannot complete a real fill, so "reaches the page" is the CDP count
+/// moving and the error no longer being a lease refusal) and the holder's fill_secret reaches its own
+/// fail-closed resolver check. Read-only/bookkeeping tools stay ungated.
+#[test]
+fn lease_enforcement_gates_write_tools_over_mcp() {
+    let home: PathBuf = std::env::temp_dir().join(format!("browse-mcp-lease-enforce-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = Paths::rooted(home.clone());
+    let port = free_port();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+
+    let relay = Guard(
+        Command::new(env!("CARGO_BIN_EXE_browse"))
+            .arg("serve")
+            .env("OPENCODE_BROWSER_HOME", &home)
+            .env("OPENCODE_BROWSER_PORT", port.to_string())
+            .env("OPENCODE_BROWSER_UPDATE_CHECK", "0")
+            .env("OPENCODE_BROWSER_LEASE_ENFORCE", "write")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("browse serve starts"),
+    );
+    let running = || runtime.block_on(async { browse_relay::client::request(port, "GET", "/version", &[], None, Duration::from_secs(1)).await.is_ok() });
+    wait_for("the relay", Duration::from_secs(15), running);
+    let relay_token = format!("Bearer {}", std::fs::read_to_string(paths.relay_token()).unwrap().trim());
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let (_lend, lends) = mpsc::unbounded_channel();
+    runtime.spawn(fake_extension(port, paths, "lease-enforce-test", seen.clone(), lends));
+    let connected = || {
+        let body = serde_json::to_vec(&json!({ "name": "status", "arguments": {} })).unwrap();
+        runtime.block_on(async {
+            let output = browse_relay::client::request(port, "POST", "/tools/call", &[("Authorization", relay_token.as_str())], Some(&body), Duration::from_secs(5)).await.unwrap();
+            output.json().is_some_and(|v| v["content"][0]["text"].as_str().is_some_and(|t| t.contains("\"connected\":true")))
+        })
+    };
+    wait_for("the extension to connect", Duration::from_secs(15), connected);
+
+    const ALPHA: &str = "ses_enforce_alpha";
+    const BETA: &str = "ses_enforce_beta";
+    let mut alpha = Mcp::start(&home, port);
+    let mut beta = Mcp::start(&home, port);
+    for client in [&mut alpha, &mut beta] {
+        let discover = client.request("server/discover", json!({ "_meta": modern_meta() }));
+        assert_eq!(discover["resultType"], "complete", "{discover}");
+    }
+    let call = |client: &mut Mcp, name: &str, arguments: Value, session: &str| {
+        client.request("tools/call", json!({ "name": name, "arguments": arguments, "_meta": session_meta(session) }))
+    };
+    let cdp_count = |seen: &Arc<Mutex<Vec<Value>>>| seen.lock().unwrap().iter().filter(|c| c["method"] == "debugger.sendCommand").count();
+    let refused = |result: &Value, needle: &str| {
+        assert_eq!(result["isError"], json!(true), "{result}");
+        let message = error_text(result);
+        assert!(message.contains(needle), "{message}");
+        message
+    };
+
+    let tab = text(&call(&mut alpha, "tabs", json!({ "action": "new" }), ALPHA))["tab"].as_i64().unwrap();
+
+    // No lease: fill and fill_secret refuse before any CDP reaches the extension.
+    let before = cdp_count(&seen);
+    let result = call(&mut beta, "fill", json!({ "tab": tab, "selector": "#field", "value": "x", "timeout": 1000 }), BETA);
+    assert!(refused(&result, "no live lease").contains("lease acquire"));
+    let result = call(&mut alpha, "fill_secret", json!({ "tab": tab, "secret_ref": "vault://test/secret", "selector": "#pw", "timeout": 1000 }), ALPHA);
+    refused(&result, "no live lease");
+    assert_eq!(cdp_count(&seen), before, "a lease refusal must not start page work");
+
+    // Acquired by alpha's session: beta still refuses (naming the holder), alpha reaches the page.
+    let acquired = text(&call(&mut alpha, "lease", json!({ "action": "acquire", "tab": tab }), ALPHA));
+    assert_eq!(acquired["owner"], json!(ALPHA), "{acquired}");
+
+    let before = cdp_count(&seen);
+    let result = call(&mut beta, "fill", json!({ "tab": tab, "selector": "#field", "value": "x", "timeout": 1000 }), BETA);
+    assert!(refused(&result, &format!("leased by {ALPHA}")).contains("fencing 1"));
+    let result = call(&mut beta, "fill_secret", json!({ "tab": tab, "secret_ref": "vault://test/secret", "selector": "#pw", "timeout": 1000 }), BETA);
+    refused(&result, &format!("leased by {ALPHA}"));
+    assert_eq!(cdp_count(&seen), before, "another session's refusal must not start page work");
+
+    // Bookkeeping is not gated: beta can still read the lease and the tabs.
+    let status = text(&call(&mut beta, "lease", json!({ "action": "status", "tab": tab }), BETA));
+    assert_eq!(status["owner"], json!(ALPHA), "{status}");
+    let listed = text(&call(&mut beta, "tabs", json!({ "action": "list" }), BETA));
+    assert!(listed["tabs"].as_array().is_some_and(|tabs| tabs.iter().any(|t| t["tab"] == tab)), "{listed}");
+
+    // The holder's fill and fill_secret pass the gate and start page work: CDP moves and the failure (the fake
+    // extension has no DOM to fill) is not a lease refusal.
+    let not_a_lease_refusal = |result: &Value| {
+        let message = error_text(result);
+        for needle in ["no live lease", "leased by", "lease acquire", "owner must match"] {
+            assert!(!message.contains(needle), "holder call must pass the lease gate: {message}");
+        }
+    };
+    let before = cdp_count(&seen);
+    let result = call(&mut alpha, "fill", json!({ "tab": tab, "selector": "#field", "value": "x", "timeout": 1000 }), ALPHA);
+    not_a_lease_refusal(&result);
+    assert!(cdp_count(&seen) > before, "the holder's fill must reach the page");
+    // fill_secret then fails closed on its own terms (no resolver is configured in the public binary, before
+    // the page is touched): that error, not a lease refusal and with no CDP, proves it passed the gate.
+    let before = cdp_count(&seen);
+    let result = call(&mut alpha, "fill_secret", json!({ "tab": tab, "secret_ref": "vault://test/secret", "selector": "#pw", "timeout": 1000 }), ALPHA);
+    not_a_lease_refusal(&result);
+    assert!(error_text(&result).contains("no secret resolver is configured"), "{}", error_text(&result));
+    assert_eq!(cdp_count(&seen), before, "fill_secret fails closed before the page without a resolver");
+
+    // Expired: a 1 s lease, waited out, refuses its former holder before page work.
+    let tab2 = text(&call(&mut alpha, "tabs", json!({ "action": "new" }), ALPHA))["tab"].as_i64().unwrap();
+    let acquired = text(&call(&mut alpha, "lease", json!({ "action": "acquire", "tab": tab2, "ttlSeconds": 1 }), ALPHA));
+    assert_eq!(acquired["fencing"], json!(1), "{acquired}");
+    std::thread::sleep(Duration::from_millis(1150));
+    let before = cdp_count(&seen);
+    let result = call(&mut alpha, "fill", json!({ "tab": tab2, "selector": "#field", "value": "x", "timeout": 1000 }), ALPHA);
+    assert!(refused(&result, "no live lease").contains("last fencing 1"));
+    assert_eq!(cdp_count(&seen), before);
+
+    drop(beta);
+    drop(alpha);
+    drop(relay);
+    let _ = std::fs::remove_dir_all(&home);
+}

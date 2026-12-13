@@ -500,7 +500,8 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
     let call_key = header(request, &browse_core::CALL_HEADER.to_ascii_lowercase()).filter(|k| !k.is_empty() && k.len() <= 128).map(str::to_string);
     // The caller's OpenCode session claim. Presence is explicit here: a present header that is not readable as
     // visible ASCII (or is not a valid session id) is `Invalid`, never collapsed to `Absent`. Never logged and
-    // never echoed back: the lease tool is its only reader, as the effective owner.
+    // never echoed back: its readers are the lease tool and lease enforcement (`lease_call_refusal`), as the
+    // effective owner.
     let session = SessionClaim::from_header_value(request.headers().get(browse_core::SESSION_HEADER.to_ascii_lowercase()));
     // The TypeScript client's HTTP client (Effect's) sends trace headers on every request; this build's never does.
     let typescript_client = header(request, "b3").is_some();
@@ -726,8 +727,9 @@ tokio::task_local! {
     /// The process that made the running call (OpenCode-Browser-Client-Pid).
     pub static CLIENT: Option<u32>;
     /// The OpenCode session claim of the running call (OpenCode-Browser-Session). The lease tool reads it as the
-    /// effective owner, like `RELAY`; it is not part of `ToolContext`, so a call made outside the relay (a test's
-    /// own context, the CLI) simply has no session.
+    /// effective owner, like `RELAY` (dispatch reads the same claim directly for lease enforcement, before the
+    /// call starts); it is not part of `ToolContext`, so a call made outside the relay (a test's own context, the
+    /// CLI) simply has no session.
     pub static SESSION: SessionClaim;
 }
 
@@ -788,6 +790,21 @@ pub async fn call_tool_with_session(relay: &Arc<Relay>, request: ToolCallRequest
         Ok(chosen) => chosen,
         Err(message) => return Ok(ToolOutput::error(message)),
     };
+    // Opt-in lease enforcement (`OPENCODE_BROWSER_LEASE_ENFORCE`, default off): a gated write tool on a tab the
+    // caller does not lease is refused here, before the call is marked busy or any page work starts. The
+    // refusal may name the holder to the caller (as a lease acquire refusal does); the log line stays generic.
+    if let Some(tab_id) = arguments.get("tab").and_then(Value::as_i64) {
+        let explicit_owner = arguments
+            .get("owner")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|owner| !owner.is_empty())
+            .map(str::to_string);
+        if let Some(message) = crate::tools::lease_call_refusal(relay, &request.name, tab_id, &session, explicit_owner) {
+            rlog!("tool.error", tool = request.name.clone(), tabId = tab_id, ms = 0, error = "lease refused");
+            return Ok(ToolOutput::error(message));
+        }
+    }
     if let Some(chosen) = &chosen {
         let tab = arguments["tab"].as_i64().unwrap_or_default();
         // A second call on a chosen-id tab gets a clear error instead of interleaving with the one running there.
