@@ -195,7 +195,7 @@ distinct filled value). Every registered value is replaced with
 in raw, JSON-escaped and URL-encoded forms, in: snapshots (text pass, both
 modes), `eval` results (value pass, both worlds), serve post-call tool
 output/warnings, network-stop output, HAR export bytes (incl. derived
-`postData`/`queryString`), and `extract` rows. Numbers/bools equal to a
+`postData`/`queryString`), `extract` rows, and console reads. Numbers/bools equal to a
 registered value also become `"[redacted]"`.
 
 ### Limits (honest)
@@ -209,10 +209,11 @@ registered value also become `"[redacted]"`.
   whole-listing `tabs`/`status` results (every tab's URL/title) are scrubbed
   with the union of all tabs' registries, so a filled value a page wrote
   into its own URL cannot ride out in a listing (T-LEAK-01).
-- Capture-layer gaps: console capture, recording files and screenshot
-  pixels are not scrubbed at capture (serve scrubbing covers relay tool
-  output; a text-type secret is visible in pixels, password-type fields
-  are browser-masked). The background `end_with_tab` network result is
+- Capture-layer gaps: recording files and screenshot pixels are not
+  scrubbed at capture (console reads scrub registered values at the tool
+  level and again at serve; a text-type secret is visible in pixels,
+  password-type fields are browser-masked). The background `end_with_tab`
+  network result is
   seeded with no registry (still scrubbed when returned through the relay;
   in-process consumers of the stored result bypass seeding).
 - Resolver slot is process-global (fine for the singleton relay; a

@@ -320,6 +320,11 @@ mod tests {
         /// T-RES-06 flips: (frame id, new URL, new document/generation), applied once at the named moment.
         flip_at_kind: Mutex<Option<(String, String, DocumentId)>>,
         flip_at_stale: Mutex<Option<(String, String, DocumentId)>>,
+        /// T-RES-13: when set, the element is swapped for a decoy at the first `kind` read; the original
+        /// element is then disconnected, so a later `fill` on it answers `error:notconnected` and records
+        /// no fill (the decoy is never the element this call resolved, so it is never filled either).
+        swap_at_kind: Mutex<bool>,
+        swapped: AtomicUsize,
     }
 
     impl FakeState_ {
@@ -419,6 +424,10 @@ mod tests {
                 "describe" => eval_ok(Evaluated::Json(json!("textbox \"Password\""))),
                 "kind" => {
                     self.state.flip_at_kind_once().await;
+                    if *self.state.swap_at_kind.lock().unwrap() {
+                        *self.state.swap_at_kind.lock().unwrap() = false;
+                        self.state.swapped.store(1, Ordering::SeqCst);
+                    }
                     eval_ok(Evaluated::Json(json!(self.state.kind)))
                 }
                 "checkStates" => eval_ok(Evaluated::Json(json!("ok"))),
@@ -427,6 +436,11 @@ mod tests {
                 "hitTest" => eval_ok(Evaluated::Json(json!("done"))),
                 "isFocused" => eval_ok(Evaluated::Json(json!(true))),
                 "fill" => {
+                    if self.state.swapped.load(Ordering::SeqCst) > 0 {
+                        // The resolved element was swapped out for a decoy before the fill: it is disconnected,
+                        // so the real fill helper refuses it and nothing is written anywhere.
+                        return eval_ok(Evaluated::Json(json!("error:notconnected")));
+                    }
                     if self.state.stale_left.load(Ordering::SeqCst) > 0 {
                         self.state.stale_left.fetch_sub(1, Ordering::SeqCst);
                         self.state.flip_at_stale_once().await;
@@ -588,6 +602,8 @@ mod tests {
             events: broadcast::channel(16).0,
             flip_at_kind: Mutex::new(None),
             flip_at_stale: Mutex::new(None),
+            swap_at_kind: Mutex::new(false),
+            swapped: AtomicUsize::new(0),
         });
         let driver = Arc::new(FakeDriver { state: driver_state.clone() });
         let browser = Arc::new(FakeBrowser {
@@ -796,6 +812,41 @@ mod tests {
         assert!(output.is_error, "{}", output_text(&output));
         assert!(output_text(&output).contains("timed out"), "{}", output_text(&output));
         assert!(fills(&harness).is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_empty_resolver_value_refuses_before_any_fill() {
+        // T-RES-09 (empty-value path through the tool, not only at SecretValue construction): a resolver that
+        // answers with an empty value fails closed -- generic resolve refusal, resolver called once, and neither
+        // the empty string nor anything else reaches a fill/insert call.
+        let resolver = FakeResolver::value("", &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver.clone()), "password", "ok", false, None, false);
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(output.is_error, "{}", output_text(&output));
+        let text = output_text(&output);
+        assert!(text.contains("could not resolve"), "{text}");
+        assert!(text.contains(REF), "{text}");
+        assert_eq!(resolver.calls().len(), 1, "the resolver ran once and its empty answer filled nothing");
+        assert!(fills(&harness).is_empty(), "no empty-string fill either");
+    }
+
+    #[tokio::test]
+    async fn a_decoy_swap_before_the_fill_refuses_without_filling() {
+        // T-RES-13 (wrong-field decoy): the selector resolves to the intended field, then the DOM swaps it
+        // for a visible decoy before the fill lands. The resolved element is disconnected, so the fill path
+        // refuses (`error:notconnected` -> "removed while filling") and the canary reaches no fill or insert
+        // call -- neither into the decoy nor into the swapped-out element.
+        let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver.clone()), "password", "ok", false, None, false);
+        *harness.driver_state.swap_at_kind.lock().unwrap() = true;
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(output.is_error, "{}", output_text(&output));
+        let text = output_text(&output);
+        assert!(text.contains("removed from the page while filling"), "{text}");
+        assert!(!text.contains(CANARY), "{text}");
+        assert_eq!(resolver.calls().len(), 1, "resolved once; the swap refuses after, at the fill");
+        assert!(fills(&harness).is_empty(), "the canary must never reach a fill or insert call (decoy or original)");
+        assert_eq!(harness.driver_state.swapped.load(Ordering::SeqCst), 1, "the swap really happened before the fill");
     }
 
     #[tokio::test]

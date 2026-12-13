@@ -290,3 +290,37 @@ async fn extract_scrubs_seeded_registry_values() {
 
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// T-LEAK-13 (console sink): with the tab's secret registry seeded (as a `fill_secret` into this tab seeds
+/// it), a page that `console.log`s the filled values must not ride them out in a console `read` -- the tool
+/// scrubs at read time (the relay's post-call pass then scrubs a second time). Screenshot/recording pixels
+/// remain the documented residual (`docs/federation-v1.md` Limits); nothing here claims pixel redaction.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn console_read_scrubs_seeded_registry_values() {
+    let Some((_chrome, cdp)) = launch().await else {
+        eprintln!("skipping: no Chromium found");
+        return;
+    };
+    const OTP7: &str = "7392046";
+    const LONG: &str = "LONGCANARY-16plus-value";
+    let port = serve().await;
+    let (ctx, root, _busy) = context(&cdp);
+    goto(&cdp, &format!("http://127.0.0.1:{port}/")).await;
+
+    let registry = browse_core::secrets::tab_registry(&ctx, 1).await.unwrap();
+    registry.register(OTP7);
+    registry.register(LONG);
+
+    call(&ctx, "console", json!({ "action": "start" })).await;
+    evaluate(&cdp, &format!("console.log('echo {OTP7} and {LONG}')")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let read = text(&call(&ctx, "console", json!({ "action": "read" })).await);
+    let rendered = read.to_string();
+    assert!(!rendered.contains(OTP7) && !rendered.contains(LONG), "console read leaked a seeded value: {rendered}");
+    assert!(rendered.contains("[redacted]"), "console read should show the redaction: {rendered}");
+    let entries = read["entries"].as_array().unwrap();
+    assert!(entries.iter().any(|entry| entry["text"] == "echo [redacted] and [redacted]"), "scrubbed entry text: {read}");
+    call(&ctx, "console", json!({ "action": "stop" })).await;
+
+    std::fs::remove_dir_all(root).unwrap();
+}

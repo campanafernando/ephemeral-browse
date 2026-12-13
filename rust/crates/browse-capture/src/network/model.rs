@@ -383,28 +383,34 @@ mod tests {
 
     #[test]
     fn seeded_vault_values_are_scrubbed_from_finished_exchanges() {
-        // T-LEAK-08/11: a short filled secret echoed under an innocent JSON field name, in a query value and a
-        // header is scrubbed because finish() was seeded with the tab's registry — without the seed it would stay.
+        // T-LEAK-08/11: filled secrets of every length class (PIN4, OTP7, MID10, LONG16+) echoed under an
+        // innocent JSON field name, in a query value and a header are scrubbed because finish() was seeded
+        // with the tab's registry — without the seed the short ones would stay.
         let entries = vec![entry(
-            "https://api.test/login?next=4821",
-            vec![Header { name: "X-Note".into(), value: "pin 4821".into() }],
-            Some(r#"{"note":"the pin is 4821 ok"}"#),
-            Some(r#"{"echo":"4821 and p@ss w0rd"}"#),
+            "https://api.test/login?next=7392046&mid=midcanary9",
+            vec![Header { name: "X-Note".into(), value: "pin 4821 otp 7392046".into() }],
+            Some(r#"{"note":"the pin is 4821 ok","otp":"7392046","mid":"midcanary9","long":"LONGCANARY-16plus-value"}"#),
+            Some(r#"{"echo":"4821 and p@ss w0rd plus LONGCANARY-16plus-value"}"#),
         )];
         let (unseeded, _) = finish(&entries, &[]);
         let unseeded_text = serde_json::to_string(&unseeded).unwrap();
         assert!(unseeded_text.contains("4821"), "characterization: the unseeded floors let a short value ride: {unseeded_text}");
 
-        let (redacted, omissions) = finish(&entries, &["4821".into(), "p@ss w0rd".into()]);
+        let seed: Vec<String> = ["4821", "7392046", "midcanary9", "LONGCANARY-16plus-value", "p@ss w0rd"].iter().map(|value| value.to_string()).collect();
+        let (redacted, omissions) = finish(&entries, &seed);
         assert_eq!(omissions, 0);
         let text = serde_json::to_string(&redacted).unwrap();
-        for secret in ["4821", "p@ss w0rd", "p%40ss%20w0rd"] {
+        for secret in ["4821", "7392046", "midcanary9", "LONGCANARY-16plus-value", "p@ss w0rd", "p%40ss%20w0rd"] {
             assert!(!text.contains(secret), "{secret} leaked into finished exchanges: {text}");
         }
         let value = serde_json::to_value(&redacted[0]).unwrap();
-        assert_eq!(value["request"]["body"]["text"], r#"{"note":"the pin is [redacted] ok"}"#);
-        assert_eq!(value["response"]["body"]["text"], r#"{"echo":"[redacted] and [redacted]"}"#);
-        assert_eq!(value["request"]["url"], "https://api.test/login?next=[redacted]");
+        assert_eq!(
+            value["request"]["body"]["text"],
+            r#"{"note":"the pin is [redacted] ok","otp":"[redacted]","mid":"[redacted]","long":"[redacted]"}"#
+        );
+        assert_eq!(value["response"]["body"]["text"], r#"{"echo":"[redacted] and [redacted] plus [redacted]"}"#);
+        assert_eq!(value["request"]["url"], "https://api.test/login?next=[redacted]&mid=[redacted]");
+        assert_eq!(value["request"]["headers"][0]["value"], "pin [redacted] otp [redacted]");
     }
 
     #[test]

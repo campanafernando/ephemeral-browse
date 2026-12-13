@@ -2322,3 +2322,74 @@ async fn tabs_and_status_listings_scrub_filled_values_from_tab_urls() {
         assert!(rendered.contains("next=/home") || rendered.contains("next%3D%2Fhome") || tool_name == "status", "the rest of the URL survives: {rendered}");
     }
 }
+
+/// One raw HTTP `POST /tools/call` with the given `OpenCode-Browser-Session` header lines (in order),
+/// answered with the parsed JSON body. Raw on purpose: the MCP client can never emit duplicate headers,
+/// so only a hand-written request head can pin what the relay does with them (T-SESS-10).
+async fn raw_tools_call(port: u16, token: &str, sessions: &[&str], body: &Value) -> Value {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let payload = body.to_string();
+    let mut request = format!(
+        "POST /tools/call HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+        payload.len()
+    );
+    for session in sessions {
+        request.push_str(&format!("OpenCode-Browser-Session: {session}\r\n"));
+    }
+    request.push_str("\r\n");
+    request.push_str(&payload);
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).await.unwrap();
+    let text = raw.split("\r\n\r\n").nth(1).unwrap_or_else(|| panic!("no body in response: {raw}"));
+    serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {raw}"))
+}
+
+/// The lease result object inside a raw `/tools/call` response (structured content, else the text JSON).
+fn lease_data(response: &Value) -> Value {
+    if let Some(data) = response.get("structuredContent") {
+        return data.clone();
+    }
+    let text = response["content"][0]["text"].as_str().unwrap_or_default();
+    serde_json::from_str(text).unwrap_or_else(|_| panic!("lease result is not JSON: {response}"))
+}
+
+/// T-SESS-10: duplicate `OpenCode-Browser-Session` headers are first-wins -- the first valid value is the
+/// effective session (the lease owner), the second never takes effect and never reaches the relay log.
+/// Reversing the order reverses the owner, which pins "first" rather than either value being preferred.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn duplicate_session_headers_are_first_wins_and_never_logged() {
+    const FIRST: &str = "ses_DUPFIRSTTOKEN1";
+    const SECOND: &str = "ses_DUPSECONDTOKEN2";
+    let (h, _seen, _events) = connected("profile-duphdr", 550).await;
+    let port = h.handle.port();
+    let token = h.handle.token().to_string();
+    let browser = h.handle.browser();
+    let tab = browser.open_tab(Some("about:blank"), &TabOptions::default()).await.unwrap().tab;
+
+    crate::log::set_path(h.paths.relay_log());
+    let acquire = |tab: i64| json!({ "name": "lease", "arguments": { "action": "acquire", "tab": tab, "ttlSeconds": 30 } });
+    let lease = |action: &str, tab: i64| json!({ "name": "lease", "arguments": { "action": action, "tab": tab } });
+
+    crate::log::set_path(h.paths.relay_log());
+    let response = raw_tools_call(port, &token, &[FIRST, SECOND], &acquire(tab)).await;
+    let data = lease_data(&response);
+    assert_eq!(data["owner"], json!(FIRST), "the first duplicate header wins: {response}");
+    assert_eq!(data["fencing"], json!(1), "{data}");
+    assert!(!response.to_string().contains(SECOND), "the second header value surfaced in the answer: {response}");
+
+    crate::log::set_path(h.paths.relay_log());
+    let released = lease_data(&raw_tools_call(port, &token, &[FIRST, SECOND], &lease("release", tab)).await);
+    assert_eq!(released["held"], json!(false), "the first-header owner released, so it held the lease: {released}");
+
+    crate::log::set_path(h.paths.relay_log());
+    let reversed = lease_data(&raw_tools_call(port, &token, &[SECOND, FIRST], &acquire(tab)).await);
+    assert_eq!(reversed["owner"], json!(SECOND), "reversed order, reversed owner: {reversed}");
+    assert_eq!(reversed["fencing"], json!(2), "{reversed}");
+    let cleaned = lease_data(&raw_tools_call(port, &token, &[SECOND, FIRST], &lease("release", tab)).await);
+    assert_eq!(cleaned["held"], json!(false), "{cleaned}");
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let log = std::fs::read_to_string(h.paths.relay_log()).unwrap_or_default();
+    assert!(!log.contains(FIRST) && !log.contains(SECOND), "a duplicate session value reached the relay log: {log}");
+}

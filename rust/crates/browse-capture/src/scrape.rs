@@ -1866,21 +1866,22 @@ mod tests {
     #[test]
     fn har_bytes_scrubs_seeded_vault_values() {
         use crate::network::{CapturedBody, CapturedEntry, CapturedRequest};
-        // T-LEAK-09/11: a short filled secret echoed in a query value and an innocent JSON field never reaches the
-        // written HAR bytes once har_bytes is seeded with the tab's registry.
+        // T-LEAK-09/11: filled secrets of every length class (PIN4, OTP7, MID10, LONG16+) echoed in query
+        // values and an innocent JSON field never reach the written HAR bytes once har_bytes is seeded with
+        // the tab's registry.
         let entry = CapturedEntry {
             id: "request-9".into(),
             started_date_time: "2026-12-10T00:00:00.000Z".into(),
             duration_ms: 7,
             request: CapturedRequest {
                 method: "POST".into(),
-                url: "https://api.test/login?next=4821".into(),
+                url: "https://api.test/login?next=4821&otp=7392046&mid=midcanary9".into(),
                 headers: vec![],
                 resource_type: "Fetch".into(),
                 body: Some(CapturedBody {
                     size: Some(24),
                     mime_type: "application/json".into(),
-                    text: Some(r#"{"note":"the pin is 4821 ok"}"#.into()),
+                    text: Some(r#"{"note":"the pin is 4821 ok","otp":"7392046","mid":"midcanary9","long":"LONGCANARY-16plus-value"}"#.into()),
                     truncated: false,
                     omitted: None,
                 }),
@@ -1889,14 +1890,22 @@ mod tests {
             response: None,
             failure: None,
         };
-        let (bytes, count, _, _) = har_bytes(&[entry], &["4821".into()]).unwrap();
+        let seed: Vec<String> = ["4821", "7392046", "midcanary9", "LONGCANARY-16plus-value"].iter().map(|value| value.to_string()).collect();
+        let (bytes, count, _, _) = har_bytes(&[entry], &seed).unwrap();
         let text = String::from_utf8(bytes).unwrap();
         assert_eq!(count, 1);
-        assert!(!text.contains("4821"), "the seeded PIN leaked into HAR bytes: {text}");
+        for secret in ["4821", "7392046", "midcanary9", "LONGCANARY-16plus-value"] {
+            assert!(!text.contains(secret), "the seeded {secret} leaked into HAR bytes: {text}");
+        }
         assert!(text.contains("[redacted]"), "{text}");
         let har: Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(har["log"]["entries"][0]["request"]["postData"]["text"], r#"{"note":"the pin is [redacted] ok"}"#);
+        assert_eq!(
+            har["log"]["entries"][0]["request"]["postData"]["text"],
+            r#"{"note":"the pin is [redacted] ok","otp":"[redacted]","mid":"[redacted]","long":"[redacted]"}"#
+        );
         assert_eq!(har["log"]["entries"][0]["request"]["queryString"][0]["value"], "[redacted]");
+        assert_eq!(har["log"]["entries"][0]["request"]["queryString"][1]["value"], "[redacted]");
+        assert_eq!(har["log"]["entries"][0]["request"]["queryString"][2]["value"], "[redacted]");
     }
 
     #[test]

@@ -4,7 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex as SyncMutex};
 
 use async_trait::async_trait;
-use browse_core::{ConsoleEvent, TabId, Tool, ToolContext, ToolOutput, ToolSpec};
+use browse_core::{ConsoleEvent, Content, TabId, Tool, ToolContext, ToolOutput, ToolSpec};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -217,9 +217,28 @@ impl Tool for ConsoleTool {
                 match arg_action(&args, &["start", "read", "stop"])? {
                     "start" => start(&ctx, &args).await,
                     "read" => {
-                        let capture = state::get(&ctx, target_tab(&args)?).await?;
-                        let console = capture.console.lock().await;
-                        read(&console, &args)
+                        let tab = target_tab(&args)?;
+                        let mut output = {
+                            let capture = state::get(&ctx, tab).await?;
+                            let console = capture.console.lock().await;
+                            read(&console, &args)?
+                        };
+                        // T-LEAK-13: values fill_secret filled into this tab are scrubbed from console
+                        // entries at the tool level (as extract rows are), not only by the relay's
+                        // post-call pass -- a page that console.logs the filled field must not ride
+                        // the canary out in a read. The relay scrubs a second time, idempotently.
+                        if let Ok(registry) = browse_core::secrets::tab_registry(&ctx, tab).await
+                            && !registry.is_empty() {
+                            for content in &mut output.content {
+                                if let Content::Text { text } = content {
+                                    *text = registry.redact_text(text);
+                                }
+                            }
+                            if let Some(structured) = output.structured_content.as_mut() {
+                                registry.redact_value(structured);
+                            }
+                        }
+                        Ok(output)
                     }
                     _ => {
                         let capture = state::get(&ctx, target_tab(&args)?).await?;

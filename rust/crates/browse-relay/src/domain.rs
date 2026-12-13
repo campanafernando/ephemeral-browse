@@ -341,6 +341,13 @@ mod tests {
         assert!(check_secret_target("https://user@app.example/", &list, &[]).is_err());
         assert!(check_secret_target("https://app.example@evil.example/", &list, &[]).is_err());
         assert!(check_secret_target("https://app.example./", &list, &[]).is_err(), "pinned: a trailing dot is a different spelling and refuses");
+        // T-RES-05 fragment trick: the fragment is not part of the origin -- `evil.example#@app.example` is an
+        // evil.example frame (its `@app.example` rides in the fragment), so it refuses on the tab allowlist and
+        // on the pair binding alike. An allowed host *with* a fragment is still that host's origin (the fragment
+        // never reaches a server and cannot change the origin the url crate reports).
+        assert!(check_secret_target("https://evil.example#@app.example/", &list, &[]).is_err(), "fragment trick: the host is evil.example, not app.example");
+        assert!(check_secret_target("https://evil.example/login#@app.example", &list, &["https://app.example".to_string()]).is_err(), "fragment trick: pair binding uses the real origin, not the fragment");
+        assert!(check_secret_target("https://app.example/login#@evil.example/", &list, &[]).is_ok(), "pinned: a fragment on the allowed host does not change its origin");
         assert!(check_secret_target("https://evil.example/", &list, &[]).is_err());
         assert!(check_secret_target("not a url", &list, &[]).is_err());
     }

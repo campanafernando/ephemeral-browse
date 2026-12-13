@@ -1728,3 +1728,269 @@ async fn a_cleared_challenge_url_token_stays_out_of_the_aftermath_url() {
     let challenge = serde_json::to_string(&result["challenge"]).unwrap();
     assert!(!challenge.contains(CHALLENGE_TOKEN), "the cleared outcome leaked the URL token: {challenge}");
 }
+
+// -- T-LEAK-03/04: snapshot modes after a real fill --------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn filled_canary_is_scrubbed_from_every_snapshot_mode() {
+    // T-LEAK-03 (compact + diff + within + frames) and T-LEAK-04 (aria): after a real fill_secret into
+    // this tab, the canary -- echoed by the page into text, placeholder and aria-label -- is scrubbed from
+    // every snapshot mode, not only the default compact one, because snapshot_tool scrubs the whole text
+    // whichever mode produced it.
+    let h = secret_harness!(false, "main");
+    h.server.page("/leak-frame", &format!("<!doctype html><p>frame echo {OOPIF_CANARY}</p><button>FrameBtn</button>"));
+    let page = h.server.page(
+        "/leak-snapshot",
+        &format!(
+            "<!doctype html><h1>Login</h1><div id=\"scope\"><p id=\"out\">{OOPIF_CANARY}</p><label>Password <input id=\"pw\" type=\"password\" placeholder=\"{OOPIF_CANARY}\" aria-label=\"{OOPIF_CANARY}\"></label></div><iframe title=\"Echo\" src=\"/leak-frame\"></iframe>"
+        ),
+    );
+    h.ok("navigate", json!({ "url": page, "waitUntil": "settle" })).await;
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": "#pw" })).await;
+    assert!(!output.is_error, "{}", support::text_of(&output));
+    assert_eq!(h.resolver_calls(), 1);
+
+    for (label, args) in [
+        ("compact", json!({})),
+        ("frames", json!({ "frames": true })),
+        ("within", json!({ "within": "#scope" })),
+    ] {
+        let snapshot = h.ok("snapshot", args).await;
+        assert!(!snapshot.contains(OOPIF_CANARY), "T-LEAK-03: {label} snapshot leaked the canary:\n{snapshot}");
+        assert!(snapshot.contains("[redacted]"), "T-LEAK-03: {label} snapshot should show the redaction:\n{snapshot}");
+    }
+
+    // T-LEAK-04: aria mode (value/label/placeholder/aria-label echoes all flow through the same scrub).
+    let aria = h.ok("snapshot", json!({ "mode": "aria" })).await;
+    assert!(!aria.contains(OOPIF_CANARY), "T-LEAK-04: aria snapshot leaked the canary:\n{aria}");
+    assert!(aria.contains("[redacted]"), "T-LEAK-04: aria snapshot should show the redaction:\n{aria}");
+
+    // T-LEAK-03 diff: re-baseline compact, echo the field value into a new node, then diff.
+    let _baseline = h.ok("snapshot", json!({})).await;
+    h.ok("eval", json!({ "expression": "() => { const p = document.createElement('p'); p.id = 'added'; p.textContent = document.getElementById('pw').value; document.body.appendChild(p); return true; }" })).await;
+    let diff = h.ok("snapshot", json!({ "diff": true })).await;
+    assert!(!diff.contains(OOPIF_CANARY), "T-LEAK-03: diff snapshot leaked the canary:\n{diff}");
+    assert!(diff.contains("[redacted]"), "T-LEAK-03: diff snapshot should show the added line redacted:\n{diff}");
+}
+
+// -- T-LEAK-06: eval in the main world after a real fill ----------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn filled_canary_is_scrubbed_from_main_world_eval() {
+    // T-LEAK-06: the eval scrub is world-independent -- reading the filled field in the page's main world
+    // (where page JS itself can read it) still comes back [redacted] through the tool, isolated or main,
+    // plain expression or element function.
+    let h = secret_harness!(false, "main");
+    let page = h.server.page("/leak-eval-main", "<!doctype html><label>Password <input id=\"pw\" type=\"password\"></label>");
+    h.ok("navigate", json!({ "url": page, "waitUntil": "settle" })).await;
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": "#pw" })).await;
+    assert!(!output.is_error, "{}", support::text_of(&output));
+
+    let isolated = h.ok("eval", json!({ "expression": "document.getElementById('pw').value" })).await;
+    assert_eq!(isolated, "\"[redacted]\"", "isolated control");
+    let main = h.ok("eval", json!({ "world": "main", "expression": "document.getElementById('pw').value" })).await;
+    assert_eq!(main, "\"[redacted]\"", "T-LEAK-06: main-world eval must be scrubbed");
+    let main_el = h.ok("eval", json!({ "world": "main", "selector": "#pw", "expression": "(el) => el.value" })).await;
+    assert_eq!(main_el, "\"[redacted]\"", "T-LEAK-06: main-world element eval must be scrubbed");
+    assert!(!main.contains(OOPIF_CANARY) && !main_el.contains(OOPIF_CANARY));
+}
+
+// -- T-RES-07: a redirect commits an evil final URL -----------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fill_secret_checks_the_committed_url_after_a_redirect() {
+    // T-RES-07: the requested URL is on the allowed origin, but the page redirects (JS replace) to the
+    // cross-origin evil page with an identical #pw selector. fill_secret checks the frame's committed URL
+    // (localhost, not tab-allowed here), so it refuses before resolving (resolver calls stay 0) and the
+    // evil field stays empty -- the requested URL is never trusted.
+    let h = secret_harness!(false, "main");
+    h.server.page("/evil-form", "<!doctype html><title>Evil</title><label>Password <input id=\"pw\" type=\"password\"></label>");
+    let evil = h.server.other_origin("/evil-form");
+    let redir = h.server.page("/redir-evil", &format!("<!doctype html><title>Redir</title><script>location.replace({evil:?})</script>redirecting"));
+    let landed = h.ok("navigate", json!({ "url": redir, "waitUntil": "settle" })).await;
+    assert!(landed.contains(&h.child_origin), "the navigation committed on the evil (localhost) origin: {landed}");
+
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": "#pw" })).await;
+    let text = support::text_of(&output);
+    assert!(output.is_error, "a fill on the redirected evil origin must refuse: {text}");
+    assert!(!text.contains(OOPIF_CANARY), "{text}");
+    assert_eq!(h.resolver_calls(), 0, "the committed frame refused pre-resolve");
+    let checks = h.checks.lock().unwrap().clone();
+    assert!(!checks.is_empty() && checks.iter().all(|(url, _)| url.starts_with(&format!("{}/", h.child_origin))), "the check used the committed evil URL: {checks:?}");
+    assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('pw').value" })).await, "\"\"", "nothing was filled on the evil page");
+}
+
+// -- T-RES-10: target-kind matrix on a real page ---------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fill_secret_target_kinds_are_hidden_or_refused_never_plaintext() {
+    // T-RES-10: password, plain text, textarea, contenteditable and autocomplete=current-password targets
+    // all fill, and every success reports only `[hidden: N characters]` -- the canary never appears in the
+    // tool output, and reading the fields back through eval returns [redacted] for each kind. (Non-text
+    // kinds -- select/checkbox/radio/file -- are pinned refused in the fake-driver tests in secret.rs.)
+    let h = secret_harness!(false, "main");
+    let page = h.server.page(
+        "/leak-kinds",
+        "<!doctype html><h1>Kinds</h1>\
+         <label>Password <input id=\"pw\" type=\"password\" aria-label=\"Password\"></label>\
+         <label>Plain <input id=\"txt\" type=\"text\" aria-label=\"Plain\"></label>\
+         <label>Current <input id=\"cur\" type=\"text\" autocomplete=\"current-password\" aria-label=\"Current\"></label>\
+         <label>Notes <textarea id=\"ta\" aria-label=\"Notes\"></textarea></label>\
+         <div id=\"ce\" contenteditable=\"true\" role=\"textbox\" aria-label=\"Editor\"></div>",
+    );
+    h.ok("navigate", json!({ "url": page, "waitUntil": "settle" })).await;
+    let hidden = format!("[hidden: {} characters]", OOPIF_CANARY.chars().count());
+    for selector in ["#pw", "#txt", "#cur", "#ta", "#ce"] {
+        let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": selector })).await;
+        let text = support::text_of(&output) + &serde_json::to_string(&output.structured_content).unwrap_or_default();
+        assert!(!output.is_error, "{selector}: {text}");
+        assert!(text.contains(&hidden), "{selector} must report the hidden length: {text}");
+        assert!(!text.contains(OOPIF_CANARY), "{selector} leaked the canary into its output: {text}");
+    }
+    assert_eq!(h.resolver_calls(), 5, "one resolve per kind");
+    let read_back = h
+        .ok("eval", json!({ "expression": "[document.getElementById('pw').value, document.getElementById('txt').value, document.getElementById('cur').value, document.getElementById('ta').value, document.getElementById('ce').textContent].join('|')" }))
+        .await;
+    assert_eq!(read_back, "\"[redacted]|[redacted]|[redacted]|[redacted]|[redacted]\"", "every kind reads back scrubbed");
+}
+
+// -- T-LEAK-12: cross-tab scope on two real tabs ----------------------------------------------------------
+
+struct TwoTabBrowser {
+    drivers: std::collections::HashMap<i64, std::sync::Arc<dyn browse_core::TabDriver>>,
+    states: std::sync::Mutex<std::collections::HashMap<i64, std::sync::Arc<browse_core::TabState>>>,
+    resolver: std::sync::Arc<dyn browse_core::secrets::SecretResolver>,
+    allowed_origins: Vec<String>,
+    checks: SecretChecks,
+}
+
+#[async_trait::async_trait]
+impl browse_core::Browser for TwoTabBrowser {
+    async fn open_tab(&self, _: Option<&str>, _: &browse_core::TabOptions) -> anyhow::Result<browse_core::TabInfo> {
+        anyhow::bail!("not in tests")
+    }
+    async fn tabs(&self) -> anyhow::Result<Vec<browse_core::TabInfo>> {
+        Ok(vec![browse_core::TabInfo::simple(1), browse_core::TabInfo::simple(2)])
+    }
+    async fn close_tab(&self, _: browse_core::TabId) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn tab_driver(&self, tab: browse_core::TabId) -> anyhow::Result<std::sync::Arc<dyn browse_core::TabDriver>> {
+        self.drivers.get(&tab).cloned().ok_or_else(|| anyhow::anyhow!("no such tab {tab}"))
+    }
+    async fn state(&self, tab: browse_core::TabId) -> anyhow::Result<std::sync::Arc<browse_core::TabState>> {
+        let mut states = self.states.lock().unwrap();
+        Ok(states.entry(tab).or_insert_with(|| std::sync::Arc::new(browse_core::TabState::default())).clone())
+    }
+    async fn handoff(&self, _: browse_core::TabId, _: &str) -> anyhow::Result<browse_core::HandoffResult> {
+        anyhow::bail!("not in tests")
+    }
+    async fn human_input(&self, _: browse_core::TabId) -> bool {
+        false
+    }
+    async fn connected_locally(&self, _: browse_core::TabId) -> bool {
+        true
+    }
+    async fn lab_enabled(&self, _: browse_core::TabId, _: &str) -> bool {
+        false
+    }
+    async fn read_only(&self, _: browse_core::TabId) -> bool {
+        false
+    }
+    fn set_busy(&self, _: browse_core::TabId, _: &str, _: bool) {}
+    fn secret_resolver(&self) -> Option<std::sync::Arc<dyn browse_core::secrets::SecretResolver>> {
+        Some(self.resolver.clone())
+    }
+    async fn check_secret_target(&self, _tab: browse_core::TabId, frame_url: &str, origins: &[String]) -> anyhow::Result<()> {
+        self.checks.lock().unwrap().push((frame_url.to_string(), origins.to_vec()));
+        let frame_origin = secret_origin_of(frame_url).ok_or_else(|| anyhow::anyhow!("{frame_url} has no origin to check"))?;
+        if !self.allowed_origins.iter().any(|allowed| secret_origin_of(allowed).as_deref() == Some(frame_origin.as_str())) {
+            anyhow::bail!("{frame_url} is not an explicitly allowed origin for this tab");
+        }
+        if !origins.is_empty() && !origins.iter().any(|bound| secret_origin_of(bound).as_deref() == Some(frame_origin.as_str())) {
+            anyhow::bail!("{frame_url} is not an origin this secret is bound to");
+        }
+        Ok(())
+    }
+}
+
+struct TwoTabHarness {
+    _chrome: support::Chrome,
+    _connection: std::sync::Arc<support::Connection>,
+    _tabs: Vec<std::sync::Arc<support::TabCdp>>,
+    ctx: browse_core::ToolContext,
+    tools: Vec<std::sync::Arc<dyn browse_core::Tool>>,
+    server: support::Server,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    _files: support::TempDir,
+}
+
+impl TwoTabHarness {
+    async fn start() -> Option<TwoTabHarness> {
+        let server = support::Server::start().await;
+        let main_origin = format!("http://127.0.0.1:{}", server.port);
+        let resolver = std::sync::Arc::new(StaticSecretResolver {
+            value: OOPIF_CANARY.to_string(),
+            origins: vec![main_origin.clone()],
+            calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
+        let calls = resolver.calls.clone();
+        let chrome = support::launch().await?;
+        let connection = support::Connection::connect(&chrome.ws).await;
+        let tab_a = support::TabCdp::open(&connection).await;
+        let tab_b = support::TabCdp::open(&connection).await;
+        let driver_a: std::sync::Arc<dyn browse_core::TabDriver> = browse_cdp::CdpTabDriver::new(tab_a.clone());
+        let driver_b: std::sync::Arc<dyn browse_core::TabDriver> = browse_cdp::CdpTabDriver::new(tab_b.clone());
+        let mut drivers = std::collections::HashMap::new();
+        drivers.insert(1, driver_a);
+        drivers.insert(2, driver_b);
+        let files = support::TempDir::new("secret-files");
+        let checks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let browser = TwoTabBrowser { drivers, states: std::sync::Mutex::new(std::collections::HashMap::new()), resolver, allowed_origins: vec![main_origin], checks };
+        let ctx = browse_core::ToolContext { browser: std::sync::Arc::new(browser), file_roots: vec![files.0.clone()] };
+        Some(TwoTabHarness { _chrome: chrome, _connection: connection, _tabs: vec![tab_a, tab_b], ctx, tools: browse_page::tools(), server, calls, _files: files })
+    }
+
+    async fn call(&self, name: &str, args: Value) -> browse_core::ToolOutput {
+        let tool = self.tools.iter().find(|t| t.spec().name == name).unwrap_or_else(|| panic!("no tool {name}"));
+        tool.call(self.ctx.clone(), args).await.unwrap()
+    }
+
+    async fn ok(&self, name: &str, args: Value) -> String {
+        let output = self.call(name, args.clone()).await;
+        let text = support::text_of(&output);
+        assert!(!output.is_error, "{name} {args} failed: {text}");
+        text
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_filled_canary_scrubs_its_own_tab_and_not_another_tab() {
+    // T-LEAK-12 (characterization of the documented residual, docs/federation-v1.md "Limits"): the registry
+    // scope is per-tab. Filling tab A scrubs A's later snapshot/eval; the same value echoed by page B (a
+    // different tab, never filled) still shows in B's snapshot/eval -- the accepted cross-tab residual,
+    // pinned here so the doc and the behaviour cannot drift apart silently.
+    let Some(h) = TwoTabHarness::start().await else {
+        eprintln!("no Chromium found; skipping");
+        return;
+    };
+    let page_a = h.server.page("/cross-a", &format!("<!doctype html><h1>A</h1><p id=\"out\">{OOPIF_CANARY}</p><label>Password <input id=\"pw\" type=\"password\"></label>"));
+    let page_b = h.server.page("/cross-b", &format!("<!doctype html><h1>B</h1><p id=\"out\">{OOPIF_CANARY}</p><p>unrelated</p>"));
+    h.ok("navigate", json!({ "tab": 1, "url": page_a, "waitUntil": "settle" })).await;
+    h.ok("navigate", json!({ "tab": 2, "url": page_b, "waitUntil": "settle" })).await;
+
+    let output = h.call("fill_secret", json!({ "tab": 1, "secret_ref": "vault://team/app/password", "selector": "#pw" })).await;
+    assert!(!output.is_error, "{}", support::text_of(&output));
+    assert_eq!(h.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let snap_a = h.ok("snapshot", json!({ "tab": 1 })).await;
+    assert!(!snap_a.contains(OOPIF_CANARY) && snap_a.contains("[redacted]"), "tab A scrubs its own fill:\n{snap_a}");
+    let eval_a = h.ok("eval", json!({ "tab": 1, "expression": "document.getElementById('pw').value" })).await;
+    assert_eq!(eval_a, "\"[redacted]\"");
+
+    // The documented residual on tab B: per-tab scope means B's identical echo is NOT scrubbed.
+    let snap_b = h.ok("snapshot", json!({ "tab": 2 })).await;
+    assert!(snap_b.contains(OOPIF_CANARY), "T-LEAK-12 residual: tab B shows its own echo (accepted, federation-v1.md Limits):\n{snap_b}");
+    let eval_b = h.ok("eval", json!({ "tab": 2, "expression": "document.getElementById('out').textContent" })).await;
+    assert_eq!(eval_b, format!("\"{OOPIF_CANARY}\""), "T-LEAK-12 residual: tab B eval is unscrubbed");
+}

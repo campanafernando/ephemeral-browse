@@ -753,6 +753,49 @@ fn lease_binds_to_the_mcp_session_id_per_request() {
     ));
     assert_eq!(legacy_lease["owner"], json!("ses_LEGACY"), "{legacy_lease}");
 
+    // T-SESS-08: concurrent pooled calls on ONE connection. The server spawns a thread per tools/call with
+    // the session captured per request before the spawn, so four acquires sent back-to-back (before any
+    // answer is read) on four tabs with two alternating sessions must each land on their own tab owner --
+    // no bleed across the race, unlike the sequential pooled rows above.
+    {
+        let pool_tabs: Vec<i64> = (0..4).map(|_| opened(&mut alpha, modern_meta())).collect();
+        let owners = ["ses_POOL_A", "ses_POOL_B", "ses_POOL_A", "ses_POOL_B"];
+        let first_id = alpha.next_id;
+        for (index, (tab, owner)) in pool_tabs.iter().zip(owners.iter()).enumerate() {
+            alpha.send(json!({
+                "jsonrpc": "2.0",
+                "id": first_id + index as u64,
+                "method": "tools/call",
+                "params": { "name": "lease", "arguments": { "action": "acquire", "tab": tab, "ttlSeconds": 30 }, "_meta": session_meta(owner) },
+            }));
+        }
+        alpha.next_id += 4;
+        let mut answers: Vec<(u64, Value)> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while answers.len() < 4 {
+            assert!(Instant::now() < deadline, "pipelined pooled calls never answered: {answers:?}");
+            let mut line = String::new();
+            alpha.stdout.read_line(&mut line).unwrap();
+            let message: Value = serde_json::from_str(line.trim()).unwrap_or_else(|_| panic!("not JSON: {line:?}"));
+            if let Some(id) = message.get("id").and_then(Value::as_u64)
+                && (first_id..first_id + 4).contains(&id) {
+                    answers.push((id, message["result"].clone()));
+                }
+        }
+        for (index, (tab, owner)) in pool_tabs.iter().zip(owners.iter()).enumerate() {
+            let id = first_id + index as u64;
+            let result = &answers.iter().find(|(answer_id, _)| *answer_id == id).map(|(_, result)| result).unwrap();
+            let acquired = text(result);
+            assert_eq!(acquired["tab"], json!(tab), "call {id}: {acquired}");
+            assert_eq!(acquired["owner"], json!(owner), "pipelined call {id} bled onto another session's tab: {acquired}");
+            assert_eq!(acquired["fencing"], json!(1), "call {id}: {acquired}");
+        }
+        for (tab, owner) in pool_tabs.iter().zip(owners.iter()) {
+            let released = text(&call(&mut alpha, session_meta(owner), "lease", json!({ "action": "release", "tab": tab })));
+            assert_eq!(released["held"], json!(false), "owner {owner} release: {released}");
+        }
+    }
+
     // Rows 9 (T-SESS-01): invalid `_meta` sessions -- CRLF-bearing, control, oversize, non-string -- are dropped
     // by the proxy, so the call runs session-less (explicit owner) and no smuggled header ever takes effect.
     let tab6 = opened(&mut alpha, modern_meta());
