@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use browse_core::{TabOptions, Tool, ToolContext, ToolOutput, ToolSpec};
 use serde_json::{Value, json};
 
-use crate::relay::{LeaseView, Owner, Relay};
+use crate::relay::{LeaseView, Leases, Owner, Relay};
 use crate::serve::{RELAY, SESSION, SessionClaim};
 
 fn relay() -> anyhow::Result<Arc<Relay>> {
@@ -331,6 +331,123 @@ pub(crate) fn lease_effective_owner(session: &SessionClaim, explicit: Option<Str
     }
 }
 
+/// Whether a tool call must hold the tab's lease, from `OPENCODE_BROWSER_LEASE_ENFORCE` on the relay. Default
+/// (`0`, unset, or any unrecognized value) is off and preserves the advisory lease exactly as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeaseEnforce {
+    Off,
+    Write,
+    All,
+}
+
+pub(crate) fn lease_enforce_from(value: Option<&str>) -> LeaseEnforce {
+    match value.map(|value| value.trim().to_ascii_lowercase()).as_deref() {
+        Some("all") => LeaseEnforce::All,
+        Some("write" | "1" | "true" | "on") => LeaseEnforce::Write,
+        _ => LeaseEnforce::Off,
+    }
+}
+
+pub(crate) fn lease_enforce_mode() -> LeaseEnforce {
+    // Tests scope an override around the dispatch instead of mutating the process environment (which other
+    // test threads share). Production never sets it and reads the relay's environment per call.
+    #[cfg(test)]
+    if let Ok(mode) = LEASE_ENFORCE_OVERRIDE.try_with(|mode| *mode) {
+        return mode;
+    }
+    lease_enforce_from(std::env::var("OPENCODE_BROWSER_LEASE_ENFORCE").ok().as_deref())
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    /// Test-only lease-enforcement mode for the dispatch running in this task (see `lease_enforce_mode`).
+    pub(crate) static LEASE_ENFORCE_OVERRIDE: LeaseEnforce;
+}
+
+/// The input tools `write` mode gates: the page-mutating calls a worker makes in a tab it holds.
+pub(crate) const LEASE_WRITE_TOOLS: &[&str] = &["fill", "fill_secret", "click", "type", "press", "select", "upload"];
+
+/// The further tools only `all` mode gates. `execute` is here so a code-mode script cannot reach a gated tool
+/// without the lease either (it runs the other tools inside the relay, past the dispatch check).
+pub(crate) const LEASE_ALL_EXTRA_TOOLS: &[&str] = &["navigate", "hover", "drag", "scroll", "eval", "dialog", "emulate", "webmcp", "execute"];
+
+/// Whether `tool` is gated under `mode`. Never gated, in either mode: the read-only tools (`snapshot`,
+/// `wait_for`), the bookkeeping/operator tools (`status`, `tabs`, `lease`, `settings`, `handoff`,
+/// `demonstrate`), and any call without a `tab` (the caller in `serve.rs` only checks calls that name one, so
+/// e.g. a `navigate` that opens a new tab stays free).
+pub(crate) fn lease_enforced(mode: LeaseEnforce, tool: &str) -> bool {
+    match mode {
+        LeaseEnforce::Off => false,
+        LeaseEnforce::Write => LEASE_WRITE_TOOLS.contains(&tool),
+        LeaseEnforce::All => LEASE_WRITE_TOOLS.contains(&tool) || LEASE_ALL_EXTRA_TOOLS.contains(&tool),
+    }
+}
+
+/// The refusal for a gated call whose caller does not hold `tab`'s live lease at `now`, or `None` when the call
+/// may proceed (mode off, tool ungated, a lent operator tab, or the caller is the holder). The caller is the
+/// session claim when one is present, else the explicit `owner` argument (the session-less legacy path, under
+/// the same allowlist as `lease_effective_owner`); an invalid session or a spoofed owner refuses without
+/// naming either session. `leases.status` purges an expired lease first, so an expired holder reads as no
+/// live lease. The message is for the caller (like a lease acquire refusal, it may name the holder); the
+/// dispatch logs it only as the generic `lease refused`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lease_write_refusal(
+    mode: LeaseEnforce,
+    tool: &str,
+    tab: i64,
+    session: &SessionClaim,
+    explicit_owner: Option<String>,
+    leases: &mut Leases,
+    lent: bool,
+    now: Instant,
+) -> Option<String> {
+    if lent || !lease_enforced(mode, tool) {
+        return None;
+    }
+    let owner = match lease_effective_owner(session, explicit_owner, tool) {
+        Ok(owner) => owner,
+        Err(error) => {
+            return Some(match session {
+                SessionClaim::Invalid => "invalid session header".to_string(),
+                SessionClaim::Valid(_) => format!(
+                    "owner must match the calling session: {tool} on tab {tab} runs as the calling session, so the tab lease must be held by that session. Acquire it with lease acquire on tab {tab}, then retry."
+                ),
+                SessionClaim::Absent => format!(
+                    "{tool} on tab {tab} refused: lease enforcement (OPENCODE_BROWSER_LEASE_ENFORCE) requires the caller to hold the tab lease, and this call has no session or valid owner ({error}). Acquire it first with lease acquire on tab {tab} (an OpenCode session is the owner when present; session-less callers pass owner), then retry."
+                ),
+            });
+        }
+    };
+    let view = leases.status(tab, now);
+    match view.owner.as_deref() {
+        Some(holder) if holder == owner => None,
+        Some(holder) => {
+            let fencing = view.fencing.map_or_else(String::new, |fencing| format!(" (fencing {fencing})"));
+            Some(format!(
+                "{tool} on tab {tab} refused: tab is leased by {holder}{fencing}, not by the caller. Wait for the holder to release it or for it to expire (check with lease status), acquire it with lease acquire on tab {tab}, then retry."
+            ))
+        }
+        None => {
+            let fencing = view.fencing.map_or_else(String::new, |fencing| format!(" (last fencing {fencing}; the lease may have expired or been released)"));
+            Some(format!(
+                "{tool} on tab {tab} refused: the caller holds no live lease on this tab{fencing}. Acquire it first with lease acquire on tab {tab}, then retry."
+            ))
+        }
+    }
+}
+
+/// [lease_write_refusal] for a dispatching call: the mode from the relay's environment, the tab's lent state
+/// and its leases under one lock.
+pub(crate) fn lease_call_refusal(relay: &Relay, tool: &str, tab: i64, session: &SessionClaim, explicit_owner: Option<String>) -> Option<String> {
+    let mode = lease_enforce_mode();
+    if !lease_enforced(mode, tool) {
+        return None;
+    }
+    let mut st = relay.st();
+    let lent = st.tabs.get(&tab).is_some_and(|tab| tab.owner == Owner::User);
+    lease_write_refusal(mode, tool, tab, session, explicit_owner, &mut st.leases, lent, Instant::now())
+}
+
 /// The `ttlSeconds` of a lease action, when given: a whole number of seconds, 1 to 3600.
 fn lease_ttl(args: &Value) -> anyhow::Result<Option<Duration>> {
     match args.get("ttlSeconds") {
@@ -375,7 +492,7 @@ impl Tool for LeaseTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "lease".into(),
-            description: "Coordinate one writer per tab among workers: acquire/renew/release/status/list a short-lived lease on a tab, with a fencing number that increases on every new grant. Held by another owner, acquire fails naming the holder, fencing and when it expires. A lease is advisory in v0: other tools don't check it, and it's lost when the relay restarts.".into(),
+            description: "Coordinate one writer per tab among workers: acquire/renew/release/status/list a short-lived lease on a tab, with a fencing number that increases on every new grant. Held by another owner, acquire fails naming the holder, fencing and when it expires. A lease is advisory by default, and it's lost when the relay restarts. When the relay runs with OPENCODE_BROWSER_LEASE_ENFORCE=write, the input tools (fill, fill_secret, click, type, press, select, upload) refuse before any page work unless the caller's session (or, when session-less, its explicit owner) holds the tab's live lease; =all also gates navigate, hover, drag, scroll, eval, dialog, emulate, webmcp and execute. Lent tabs the user handed over, and the read-only/bookkeeping tools, are never gated.".into(),
             input_schema: object(
                 json!({
                     "action": { "type": "string", "enum": ["acquire", "renew", "release", "status", "list"] },

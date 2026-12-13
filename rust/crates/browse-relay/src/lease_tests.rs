@@ -1,6 +1,7 @@
 //! The `lease` tool against the pure `Leases` state (with an injected clock) and against a real relay with a
 //! fake extension: one writer per tab, fencing that only grows, expiry, and the tool's validation.
 
+use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -8,7 +9,7 @@ use serde_json::{Value, json};
 use super::{connected, text, tool, tool_text};
 use crate::relay::Leases;
 use crate::serve::SessionClaim;
-use crate::tools::lease_effective_owner;
+use crate::tools::{LeaseEnforce, LEASE_WRITE_TOOLS, lease_effective_owner, lease_enforce_from, lease_enforced, lease_write_refusal};
 
 fn secs(seconds: u64) -> Duration {
     Duration::from_secs(seconds)
@@ -908,4 +909,234 @@ async fn lease_relay_session_is_the_owner_and_spoofing_is_refused() {
         owners.contains(&json!(beta)) && owners.contains(&json!("worker-2")),
         "{listed}"
     );
+}
+
+#[test]
+fn lease_enforce_env_values_and_tool_sets() {
+    use LeaseEnforce::*;
+
+    // Default off: unset and every off spelling, plus an unrecognized value, preserve the advisory lease.
+    assert_eq!(lease_enforce_from(None), Off);
+    for value in ["0", "false", "off", "", "  ", "garbage", "writ"] {
+        assert_eq!(lease_enforce_from(Some(value)), Off, "{value:?}");
+    }
+    for value in ["write", "WRITE", " write ", "1", "true", "on"] {
+        assert_eq!(lease_enforce_from(Some(value)), Write, "{value:?}");
+    }
+    assert_eq!(lease_enforce_from(Some("all")), All);
+    assert_eq!(lease_enforce_from(Some("ALL")), All);
+
+    for tool in LEASE_WRITE_TOOLS {
+        assert!(lease_enforced(Write, tool), "{tool} must be gated in write mode");
+        assert!(lease_enforced(All, tool), "{tool} must be gated in all mode");
+        assert!(!lease_enforced(Off, tool), "{tool} must not be gated when off");
+    }
+    // Only `all` reaches past the input tools, and the read-only/bookkeeping tools are never gated.
+    for tool in ["navigate", "hover", "drag", "scroll", "eval", "dialog", "emulate", "webmcp", "execute"] {
+        assert!(!lease_enforced(Write, tool), "{tool} must not be gated in write mode");
+        assert!(lease_enforced(All, tool), "{tool} must be gated in all mode");
+    }
+    for tool in ["snapshot", "wait_for", "status", "tabs", "lease", "settings", "handoff", "demonstrate"] {
+        assert!(!lease_enforced(Write, tool), "{tool} must never be gated (write)");
+        assert!(!lease_enforced(All, tool), "{tool} must never be gated (all)");
+    }
+}
+
+#[test]
+fn lease_write_refusal_holder_expired_lent_and_spoof() {
+    use LeaseEnforce::*;
+
+    let valid = |session: &str| SessionClaim::Valid(session.to_string());
+    let mut leases = Leases::default();
+    let now = Instant::now();
+    let check = |leases: &mut Leases, mode: LeaseEnforce, tool: &str, tab: i64, session: &SessionClaim, owner: Option<&str>, lent: bool, at: Instant| {
+        lease_write_refusal(mode, tool, tab, session, owner.map(str::to_string), leases, lent, at)
+    };
+
+    // No lease at all: a valid session, and a session-less explicit owner, are both refused actionably.
+    let refused = check(&mut leases, Write, "fill", 601, &valid("ses_alpha"), None, false, now).unwrap();
+    assert!(refused.contains("no live lease") && refused.contains("lease acquire"), "{refused}");
+    let refused = check(&mut leases, Write, "fill", 601, &SessionClaim::Absent, Some("worker-1"), false, now).unwrap();
+    assert!(refused.contains("no live lease"), "{refused}");
+    // Session-less with no owner cannot be checked against any lease.
+    let refused = check(&mut leases, Write, "fill", 601, &SessionClaim::Absent, None, false, now).unwrap();
+    assert!(refused.contains("no session or valid owner") && refused.contains("owner is required for fill"), "{refused}");
+    // An invalid claim and a spoofed owner refuse as the lease tool refuses them, naming neither session.
+    assert_eq!(check(&mut leases, Write, "fill", 601, &SessionClaim::Invalid, Some("worker-1"), false, now).as_deref(), Some("invalid session header"));
+    let spoof = check(&mut leases, Write, "fill", 601, &valid("ses_beta"), Some("ses_alpha"), false, now).unwrap();
+    assert!(spoof.contains("owner must match the calling session"), "{spoof}");
+    assert!(!spoof.contains("ses_alpha") && !spoof.contains("ses_beta"), "{spoof}");
+
+    leases.acquire(601, "ses_alpha", secs(10), now).unwrap();
+    // The holder passes, by session and (session-less) by its explicit owner; another session and
+    // another explicit owner are refused naming the holder and its fencing.
+    assert_eq!(check(&mut leases, Write, "fill", 601, &valid("ses_alpha"), None, false, now), None);
+    assert_eq!(check(&mut leases, Write, "fill_secret", 601, &valid("ses_alpha"), Some("ses_alpha"), false, now), None);
+    assert_eq!(check(&mut leases, Write, "fill", 601, &SessionClaim::Absent, Some("ses_alpha"), false, now), None);
+    let refused = check(&mut leases, Write, "fill", 601, &valid("ses_beta"), None, false, now).unwrap();
+    assert!(refused.contains("leased by ses_alpha") && refused.contains("fencing 1") && refused.contains("lease status"), "{refused}");
+    let refused = check(&mut leases, Write, "click", 601, &SessionClaim::Absent, Some("worker-2"), false, now).unwrap();
+    assert!(refused.contains("leased by ses_alpha"), "{refused}");
+
+    // At the expiry instant the holder's own call is refused as no live lease, with the last fencing.
+    let refused = check(&mut leases, Write, "fill", 601, &valid("ses_alpha"), None, false, now + secs(10)).unwrap();
+    assert!(refused.contains("no live lease") && refused.contains("last fencing 1"), "{refused}");
+
+    // Ungated tools, a lent operator tab, write-mode `navigate`, and the off mode all pass.
+    assert_eq!(check(&mut leases, All, "snapshot", 601, &valid("ses_beta"), None, false, now), None);
+    assert_eq!(check(&mut leases, Write, "fill", 601, &valid("ses_beta"), None, true, now), None, "lent tabs are exempt");
+    assert_eq!(check(&mut leases, Write, "navigate", 601, &valid("ses_beta"), None, false, now), None);
+    assert!(check(&mut leases, All, "navigate", 601, &valid("ses_beta"), None, false, now).is_some());
+    assert_eq!(check(&mut leases, Off, "fill", 601, &valid("ses_beta"), None, false, now), None);
+}
+
+/// A tool call as a given session made it, under a scoped lease-enforcement mode (the test-only override
+/// `lease_enforce_mode` reads; the production path reads `OPENCODE_BROWSER_LEASE_ENFORCE`, exercised over MCP).
+async fn enforced_tool(
+    relay: &Arc<crate::relay::Relay>,
+    mode: LeaseEnforce,
+    name: &str,
+    arguments: Value,
+    session: Option<&str>,
+) -> browse_core::ToolOutput {
+    crate::tools::LEASE_ENFORCE_OVERRIDE
+        .scope(mode, tool_session(relay, name, arguments, session))
+        .await
+}
+
+/// A page-write tool stand-in for dispatch tests: records that page work started and answers ok.
+struct StubWriteTool {
+    name: &'static str,
+    calls: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl browse_core::Tool for StubWriteTool {
+    fn spec(&self) -> browse_core::ToolSpec {
+        browse_core::ToolSpec {
+            name: self.name.into(),
+            description: "lease-enforcement test stub".into(),
+            input_schema: json!({ "type": "object", "properties": { "tab": { "type": "integer" }, "owner": { "type": "string" } } }),
+            output_schema: None,
+        }
+    }
+
+    async fn call(&self, _ctx: browse_core::ToolContext, args: Value) -> anyhow::Result<browse_core::ToolOutput> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(browse_core::ToolOutput::text(json!({ "stub": self.name, "tab": args.get("tab") }).to_string()))
+    }
+}
+
+fn register_stub(relay: &Arc<crate::relay::Relay>, name: &'static str, calls: &Arc<AtomicUsize>) {
+    relay.tools.write().unwrap_or_else(|poisoned| poisoned.into_inner()).push(Arc::new(StubWriteTool { name, calls: calls.clone() }));
+}
+
+/// Dispatch-level enforcement (`serve.rs`), under a scoped `write` mode (the MCP test covers the real
+/// `OPENCODE_BROWSER_LEASE_ENFORCE=write` environment variable): a write tool reaches
+/// its page work only for the lease holder; no lease, another session/owner, a spoofed owner, an invalid
+/// session and an expired lease all refuse before the stub is called, `fill_secret` included. Ungated tools,
+/// lent-bound tab bookkeeping and the default-off mode are unchanged; `all` additionally gates `navigate`.
+#[tokio::test]
+async fn lease_enforcement_gates_write_tools_at_dispatch() {
+    let mut mode = LeaseEnforce::Write;
+    let (h, _seen, _events) = connected("profile-lease-enforce", 1200).await;
+    let relay = h.handle.relay.clone();
+    let (alpha, beta) = ("ses_enforce_alpha", "ses_enforce_beta");
+    let fill_calls = Arc::new(AtomicUsize::new(0));
+    let secret_calls = Arc::new(AtomicUsize::new(0));
+    let navigate_calls = Arc::new(AtomicUsize::new(0));
+    let snapshot_calls = Arc::new(AtomicUsize::new(0));
+    register_stub(&relay, "fill", &fill_calls);
+    register_stub(&relay, "fill_secret", &secret_calls);
+    register_stub(&relay, "navigate", &navigate_calls);
+    register_stub(&relay, "snapshot", &snapshot_calls);
+    let tab = opened_tab(&relay, json!({})).await;
+
+    // No lease: refused before page work for the holder-to-be, another session and a session-less call.
+    for (name, arguments, session) in [
+        ("fill", json!({ "tab": tab, "selector": "#field", "value": "x" }), Some(alpha)),
+        ("fill", json!({ "tab": tab, "selector": "#field", "value": "x" }), Some(beta)),
+        ("fill_secret", json!({ "tab": tab, "secret_ref": "vault://test/secret", "selector": "#pw" }), Some(alpha)),
+    ] {
+        let refused = enforced_tool(&relay, mode, name, arguments, session).await;
+        assert!(refused.is_error && tool_text(&refused).contains("no live lease") && tool_text(&refused).contains("lease acquire"), "{name}: {}", tool_text(&refused));
+    }
+    let refused = enforced_tool(&relay, mode, "fill", json!({ "tab": tab }), None).await;
+    assert!(refused.is_error && tool_text(&refused).contains("no session or valid owner"), "{}", tool_text(&refused));
+    assert_eq!(fill_calls.load(Ordering::SeqCst) + secret_calls.load(Ordering::SeqCst), 0, "no page work without a lease");
+
+    // Acquired: the holder's fill and fill_secret reach page work; another session and a spoof refuse.
+    let acquired = tool_session(&relay, "lease", json!({ "action": "acquire", "tab": tab }), Some(alpha)).await;
+    assert!(!acquired.is_error, "{}", tool_text(&acquired));
+    let filled = enforced_tool(&relay, mode, "fill", json!({ "tab": tab, "selector": "#field", "value": "x" }), Some(alpha)).await;
+    assert!(!filled.is_error && tool_text(&filled).contains("\"stub\":\"fill\""), "{}", tool_text(&filled));
+    let filled = enforced_tool(&relay, mode, "fill_secret", json!({ "tab": tab, "secret_ref": "vault://test/secret", "selector": "#pw" }), Some(alpha)).await;
+    assert!(!filled.is_error && tool_text(&filled).contains("\"stub\":\"fill_secret\""), "{}", tool_text(&filled));
+    assert_eq!((fill_calls.load(Ordering::SeqCst), secret_calls.load(Ordering::SeqCst)), (1, 1));
+
+    for (name, arguments) in [
+        ("fill", json!({ "tab": tab, "selector": "#field", "value": "x" })),
+        ("fill_secret", json!({ "tab": tab, "secret_ref": "vault://test/secret", "selector": "#pw" })),
+    ] {
+        let refused = enforced_tool(&relay, mode, name, arguments, Some(beta)).await;
+        let message = tool_text(&refused);
+        assert!(refused.is_error && message.contains(&format!("leased by {alpha}")) && message.contains("fencing 1"), "{name}: {message}");
+    }
+    let spoof = enforced_tool(&relay, mode, "fill", json!({ "tab": tab, "owner": alpha }), Some(beta)).await;
+    let message = tool_text(&spoof);
+    assert!(spoof.is_error && message.contains("owner must match the calling session"), "{message}");
+    assert!(!message.contains(alpha) && !message.contains(beta), "{message}");
+    let invalid = enforced_tool(&relay, mode, "fill", json!({ "tab": tab }), Some("bad session")).await;
+    assert!(invalid.is_error && tool_text(&invalid) == "invalid session header", "{}", tool_text(&invalid));
+    assert_eq!((fill_calls.load(Ordering::SeqCst), secret_calls.load(Ordering::SeqCst)), (1, 1), "refusals never reach page work");
+
+    // Read-only and bookkeeping tools are not gated, and write mode leaves `navigate` alone.
+    let read = enforced_tool(&relay, mode, "snapshot", json!({ "tab": tab }), Some(beta)).await;
+    assert!(!read.is_error && snapshot_calls.load(Ordering::SeqCst) == 1, "{}", tool_text(&read));
+    let status = tool_session(&relay, "lease", json!({ "action": "status", "tab": tab }), Some(beta)).await;
+    assert!(!status.is_error, "{}", tool_text(&status));
+    let navigated = enforced_tool(&relay, mode, "navigate", json!({ "tab": tab, "url": "https://example.test/" }), Some(beta)).await;
+    assert!(!navigated.is_error && navigate_calls.load(Ordering::SeqCst) == 1, "write mode must not gate navigate: {}", tool_text(&navigated));
+
+    // The legacy session-less path: acquire as worker-1, fill as worker-1 through its explicit owner.
+    let tab2 = opened_tab(&relay, json!({})).await;
+    let acquired = tool(&relay, "lease", json!({ "action": "acquire", "tab": tab2, "owner": "worker-1" })).await;
+    assert!(!acquired.is_error, "{}", tool_text(&acquired));
+    let filled = enforced_tool(&relay, mode, "fill", json!({ "tab": tab2, "owner": "worker-1" }), None).await;
+    assert!(!filled.is_error, "session-less owner fill: {}", tool_text(&filled));
+    let refused = enforced_tool(&relay, mode, "fill", json!({ "tab": tab2, "owner": "worker-2" }), None).await;
+    assert!(refused.is_error && tool_text(&refused).contains("leased by worker-1"), "{}", tool_text(&refused));
+    let refused = enforced_tool(&relay, mode, "fill", json!({ "tab": tab2 }), Some(beta)).await;
+    assert!(refused.is_error && tool_text(&refused).contains("leased by worker-1"), "{}", tool_text(&refused));
+
+    // Expired: a 1 s lease, waited out, refuses its former holder (and fill_secret alike) before page work.
+    let tab3 = opened_tab(&relay, json!({})).await;
+    let acquired = tool_session(&relay, "lease", json!({ "action": "acquire", "tab": tab3, "ttlSeconds": 1 }), Some(alpha)).await;
+    assert!(!acquired.is_error, "{}", tool_text(&acquired));
+    tokio::time::sleep(Duration::from_millis(1150)).await;
+    let (fill_before, secret_before) = (fill_calls.load(Ordering::SeqCst), secret_calls.load(Ordering::SeqCst));
+    for name in ["fill", "fill_secret"] {
+        let refused = enforced_tool(&relay, mode, name, json!({ "tab": tab3 }), Some(alpha)).await;
+        let message = tool_text(&refused);
+        assert!(refused.is_error && message.contains("no live lease") && message.contains("last fencing 1"), "{name}: {message}");
+    }
+    assert_eq!((fill_calls.load(Ordering::SeqCst), secret_calls.load(Ordering::SeqCst)), (fill_before, secret_before));
+
+    // Default off: the same calls reach page work with no lease, another holder, or an expired one.
+    mode = LeaseEnforce::Off;
+    let filled = enforced_tool(&relay, mode, "fill", json!({ "tab": tab3 }), Some(beta)).await;
+    assert!(!filled.is_error, "default off must not gate fill: {}", tool_text(&filled));
+    let filled = enforced_tool(&relay, mode, "fill", json!({ "tab": tab }), Some(beta)).await;
+    assert!(!filled.is_error, "default off must not gate fill on a held tab: {}", tool_text(&filled));
+
+    // `all` additionally gates `navigate` (and still not the read-only tools).
+    mode = LeaseEnforce::All;
+    let (navigate_before, snapshot_before) = (navigate_calls.load(Ordering::SeqCst), snapshot_calls.load(Ordering::SeqCst));
+    let refused = enforced_tool(&relay, mode, "navigate", json!({ "tab": tab, "url": "https://example.test/" }), Some(beta)).await;
+    assert!(refused.is_error && tool_text(&refused).contains(&format!("leased by {alpha}")), "{}", tool_text(&refused));
+    assert_eq!(navigate_calls.load(Ordering::SeqCst), navigate_before);
+    let navigated = enforced_tool(&relay, mode, "navigate", json!({ "tab": tab, "url": "https://example.test/" }), Some(alpha)).await;
+    assert!(!navigated.is_error, "{}", tool_text(&navigated));
+    let read = enforced_tool(&relay, mode, "snapshot", json!({ "tab": tab }), Some(beta)).await;
+    assert!(!read.is_error && snapshot_calls.load(Ordering::SeqCst) == snapshot_before + 1, "{}", tool_text(&read));
 }
