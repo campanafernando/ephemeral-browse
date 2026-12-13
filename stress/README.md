@@ -100,6 +100,92 @@ has no `lease` tool. This scenario needs a real browser on a stress box; the
 local gate is the cargo unit tests plus the MCP protocol tests
 (`cargo test -p browse-relay`, `cargo test -p browse --test mcp_protocol`).
 
+### Distinct-session lease scenarios (code added; box run pending)
+
+Three scenarios appended to `scenarios.ts` (tag `lease`, not `soak`; Rust binary mandatory as above)
+drive the calling session through `call(name, args, timeoutMs, { sessionID })` / `{ meta }` and the
+exported `metaForSession()` helper in `lib/mcp.ts` (injects `params._meta["ai.opencode/sessionID"]`;
+with no opts the wire is unchanged — no `_meta` key):
+
+| Scenario | Proves (over the real relay + extension on the box) |
+| --- | --- |
+| `lease-session-race` | 4 sessions race one numeric tab: exactly 1 winner (`fencing=1`, `owner=winner`); losers get `leased by <winner>` + `fencing 1`; loser renew/release refused (`only <winner> can …`); a loser sending `owner=<winner>` under its own session gets exactly `owner must match the calling session` naming neither session; winner renew/release ok, next grant `fencing=2`. Sub-case: a session seen only on `server/discover`/`tools/list` does not stick to a bare `tools/call` (`owner is required`), while the full-modern `metaForSession()` `_meta` on the call does carry it. |
+| `lease-session-pooled` | One pooled `McpClient`, interleaved identities on 3 tabs: session A acquires tab1, a session-less explicit `owner=worker-1` acquires tab2 (must not inherit A), A renews tab1, session C acquires tab3 — `lease status` owners are exactly `A, worker-1, C`. |
+| `lease-contention-nway` | 8 sessions × 5 waves on one tab: exactly 1 winner per wave, fencing exactly `1..5`, losers never bump it and never see a `busy` refusal; wave 3 fires 20 concurrent winner renews against 7 loser acquires — renews all ok, fencing unchanged, winner keeps the lease; whole scenario < 60 s. |
+
+Session is **correlation, not authentication**: a forged-but-valid session succeeds by design, so
+these pin the per-call claim and refusal shapes — they are characterization, never a security pass.
+Box execution was not run when these were added (no `wssh` in that lane); the local gates above
+remain the executed evidence until the box phase below runs them.
+
+```sh
+BROWSE_STRESS_BINARY=<built rust browse> node stress/run-scenarios.ts --only lease-session-race,lease-session-pooled,lease-contention-nway
+```
+
+### Box-only phases: `fill_secret` + HITL (documented, not implemented here)
+
+> Status: design only (stress-design `stress/report.md` §§4–5, §8.3), from the federation-close
+> swarm. This lane deliberately does **not** add the HTTPS fixture / fake-resolver harness or the
+> `fill-secret-*` / `challenge-*` / `hitl-*` scenarios, and nothing below was run on a box. Those
+> `--only` names are **not** in `scenarios.ts` yet — `run-scenarios.ts --only <unknown>` selects
+> 0 rows and prints `0/0`, which is not a pass. Do not run them until the harness lane lands them.
+
+At this base the shapes are pinned (no guessing in the harness lane):
+`hitl {action: start|frame|click|status|resume, tab, sessionId, fx, fy (fractions of the crop,
+0–1), timeoutSeconds}` and `fill_secret {tab, secret_ref|ref (vault://…), selector|target…}`.
+The primary HITL geometry gate is the local headless-Chrome cargo suite (challenge rect composed
+through frames, frame crop = `rect_css × DSF`, click fraction landing, resume/idempotent,
+skips = fail); the box adds only the headed/real-extension proof (CDP `getBoundingClientRect`
+oracle ±2 CSS px, non-blank crop on the visible tab, fallback to `handoff`, two-tab isolation).
+
+`fill_secret` box prerequisites (why HTTPS is mandatory):
+
+- The real relay refuses **every** `http://` secret fill, loopback included, requires an explicit
+  non-wildcard tab `allowedOrigins`, and requires the resolved `origins` to bind the element's
+  frame origin. The stock fixture (`http://127.0.0.1:4510`) can therefore never fill positively:
+  the planned harness adds a second, HTTPS fixture origin (self-signed cert under the run's
+  `artifacts/`, mode 600, never committed) and launches the **box stress profile only** with
+  `--ignore-certificate-errors` (reverted by the wrapper trap afterwards; certificate errors will
+  not surface as challenges in this phase, by design — never in any other profile).
+- The planned fake resolver is a loopback HTTP server (`POST {ref, frame_origin} ->
+  {value, origins}`) whose sentinel comes from a mode-600 env file (generated per run, never
+  argv/log/printed); it logs only `{ref, frame_origin, status, valueLen}` plus a per-ref counter.
+  Expected modes, keyed by ref suffix: `good` fills (`[hidden: N characters]`, exactly one
+  dispense); `wrong-origin`/`http-origin` refused at pair binding; `err500`/`err403` fail closed
+  with no resolver-error text or decoy canary forwarded; `hang` times out inside the bound;
+  `malformed`/`empty-value`/`empty-origins` fail closed (and a sentinel in an empty-origins
+  response must still never leak); oversize `big` per the lane-pinned cap. Parse-invalid refs and
+  target-invalid calls must make **zero** resolver calls. Proof is without plaintext: the fixture
+  page compares length/SHA-256 (`MATCH len=N`), `eval` of the field returns `[redacted]`, and the
+  wrapper greps the sentinel over the relay log + results dir (expect 0 hits) before fetching —
+  the value itself never leaves the box. The local OpenBao **lab token stays local**
+  (`127.0.0.1:18200`) and is never copied to the box.
+- Relay-singleton false-pass guard: the relay is started by the first MCP/CLI child and reads
+  resolver/enforcement env at startup, so each phase kills the relay first and asserts the new pid
+  differs from the previous phase's (a silently reused relay = false green). Runner env already
+  spreads to the MCP child and the relay it spawns, so wrapper-exported env is the only wiring.
+  Negative control first, resolver URL unset: `fill_secret` fails closed
+  (`no secret resolver is configured`) and the field stays unchanged.
+
+Planned box phase order (serial — one shared relay/env/tabs, never parallel runners;
+full commands in the stress-design report §8.3):
+
+| Phase | Env / setup | Runs |
+| --- | --- | --- |
+| 1. Default | enforce off, resolver unset, fresh relay (pid asserted) | `lease-race`, `lease-session-*`, `lease-contention-nway`, planned `challenge-*`/`hitl-*` |
+| 2. Enforcement | `OPENCODE_BROWSER_LEASE_ENFORCE=write`, fresh relay | planned `lease-enforce-write` (refusals leave the field untouched; read-only surface unaffected) |
+| 3. Secrets | HTTPS fixture + fake resolver up, resolver URL/token env, fresh relay, then sentinel grep gate | planned `fill-secret-fake-resolver`, `fill-secret-refusals`, `fill-secret-leak-sweep`, `fill-secret-concurrent` (+ the `fill_secret` sub-case of phase 2) |
+| 4. Restart (last — kills the relay by design) | — | planned `relay-restart-state` (lease/HITL/resolver state gone, re-resolve proven by counter) |
+| 5. Fuzz | resolver URL **unset**, relay killed first | `node stress/fuzz.ts --minutes 5 --seed 20261213` — anomalies 0, relay pid stable across the run |
+
+The fuzzer now carries the federation surfaces locally (no box needed to commit it): `lease`,
+`fill_secret` and `hitl` in `TOOLS` with structured corpora, a session/`_meta` corpus injected
+through `call()` opts, and a raw-socket `OpenCode-Browser-Session` header corpus (duplicate /
+case-varied / oversize / unicode / CRLF-injection). `fill_secret` fuzzing is fail-closed by
+construction — parse-invalid refs whenever a resolver URL is set, valid-shaped refs only while it
+is unset, and never a tab id that names a live fixture tab — so there is no live-resolver positive
+fuzz. Run it only in phase 5 above.
+
 **Soak chaos events:** `relay-kill9` (kill -9; the next call restarts it), `sw-stop` (terminates the extension's
 service worker), `close-agent-tabs`, `close-windows`, `chrome-restart`, `network-drop` (iptables drops ports 80, 443
 and 53 for 10 to 25 s), `session-delete` (mid-task), `mcp-kill` (an agent's MCP server dies), `tabs-cleanup`,
@@ -242,8 +328,11 @@ BROWSE_STRESS_BINARY=<built rust browse> node stress/run-scenarios.ts --only lea
 A later branch build binds `lease` owner to the MCP session when present
 (correlation, not authentication; the lease stays advisory/in-memory) and
 adds Plain-surface `fill_secret` + challenge rects. Verified counts there
-(`pdf` off): linked 35 / Plain 33 / Execute 6 / all_mcp 34. **No stress
-scenario exists yet for distinct-session racing, `fill_secret`, or rects** —
-`lease-race` exercises only the legacy explicit-owner path; local cargo/MCP
-gates are the evidence for those (see `docs/federation-v1.md`). The frozen
-ephemeral-v1 binary includes none of `lease`/`fill_secret`/session/rect.
+(`pdf` off): linked 35 / Plain 33 / Execute 6 / all_mcp 34. Distinct-session
+racing (`lease-session-race`, `lease-session-pooled`, `lease-contention-nway`)
+and the `lease`/`fill_secret`/`hitl` fuzz corpora now exist as stress code
+(see the federation-close sections above; box execution pending) — no stress
+scenario exists yet for `fill_secret` or rects/HITL, whose box-only phases are
+documented above but not implemented; local cargo/MCP gates are the evidence
+for those (see `docs/federation-v1.md`). The frozen ephemeral-v1 binary
+includes none of `lease`/`fill_secret`/session/rect.
