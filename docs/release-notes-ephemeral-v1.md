@@ -282,3 +282,29 @@ Plain (+All) only. **The frozen ephemeral-v1 binary includes none of
 `lease`, session binding, `fill_secret` or the challenge rect.** Detail:
 `docs/federation-v1.md`, `docs/federation-v0.md`, `docs/openbao-lab.md`.
 No performance claim is made for this slice.
+
+## Post-v1 addendum — federation close-out (S4b–S4d, lease enforcement, HTTP resolver)
+
+Not in the frozen ephemeral-v1 binary. On the same single `browse mcp`:
+
+- `hitl` (8th fork addition): per-tab challenge session,
+  `start`/`frame`/`click`/`status`/`resume`; cropped stills from a clip-less
+  viewport capture, fraction click through the normal click path,
+  `fallback:"handoff"`. In-memory, default 600 s deadline, phone UI private.
+- Opt-in lease enforcement: `OPENCODE_BROWSER_LEASE_ENFORCE=write|all`
+  (default off) refuses gated write tools unless the caller holds the tab
+  lease. The lease is still advisory by default, and session identity is
+  correlation, not authentication.
+- Generic `HttpSecretResolver` client, configured by
+  `OPENCODE_BROWSER_SECRET_RESOLVER_URL`/`_TOKEN`; no provider-specific
+  client ships, and the private sidecar is a deployment concern.
+  Unset = fail closed as before.
+- Local production-like OpenBao drill with real 5/3 Shamir, snapshot/restore
+  and rotation: 110/110 checks. Local evidence only, not a production
+  deployment claim.
+
+Counts (`pdf` off, verified from `surface.rs`/`tools()`): linked 36 /
+Plain 34 / Execute 6 / all_mcp 35, superseding 35/33/6/34. `lease` is
+Plain+Execute; `fill_secret` and `hitl` are Plain/All only. Detail:
+`docs/federation-v1.md`, `docs/federation-close.md`, `docs/openbao-lab.md`.
+No performance claim is made for this slice.

@@ -326,13 +326,17 @@ BROWSE_STRESS_BINARY=<built rust browse> node stress/run-scenarios.ts --only lea
 ```
 
 A later branch build binds `lease` owner to the MCP session when present
-(correlation, not authentication; the lease stays advisory/in-memory) and
-adds Plain-surface `fill_secret` + challenge rects. Verified counts there
-(`pdf` off): linked 35 / Plain 33 / Execute 6 / all_mcp 34. Distinct-session
-racing (`lease-session-race`, `lease-session-pooled`, `lease-contention-nway`)
-and the `lease`/`fill_secret`/`hitl` fuzz corpora now exist as stress code
-(see the federation-close sections above; box execution pending) — no stress
-scenario exists yet for `fill_secret` or rects/HITL, whose box-only phases are
-documented above but not implemented; local cargo/MCP gates are the evidence
-for those (see `docs/federation-v1.md`). The frozen ephemeral-v1 binary
-includes none of `lease`/`fill_secret`/session/rect.
+(correlation, not authentication), adds opt-in lease enforcement
+(`OPENCODE_BROWSER_LEASE_ENFORCE=write|all`, including `eval`/`execute`/`hitl`),
+Plain-surface `fill_secret` (generic HTTP resolver client configured by
+`OPENCODE_BROWSER_SECRET_RESOLVER_URL`/`_TOKEN`), challenge rects and the
+`hitl` tool (S4b–S4d). Verified counts there (`pdf` off): linked 36 /
+Plain 34 / Execute 6 / all_mcp 35. Distinct-session racing
+(`lease-session-race`, `lease-session-pooled`, `lease-contention-nway`) and
+`lease`/`fill_secret`/`hitl` fuzz corpora now exist as stress code (box
+execution pending); `fill_secret`/HITL positive box phases are documented but
+not implemented, and local cargo/MCP gates are their evidence. A box wrapper
+must restart the relay per phase (singleton started by the first MCP/CLI child;
+env changes do nothing until then) and assert a new relay pid, or a phase
+silently reuses the old relay and is a false pass. The frozen ephemeral-v1
+binary includes none of `lease`/`fill_secret`/session/rect/`hitl`.

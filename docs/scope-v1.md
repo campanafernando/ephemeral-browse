@@ -285,3 +285,39 @@ ephemeral-v1 binary (`bdd22a5`) includes none of §12/§13.** Local gates and
 honest gaps (fake-driver `fill_secret`, Chromium-skipped HITL e2e, no
 session/`fill_secret` stress scenario yet): `docs/federation-v1.md`;
 OpenBao 2.7.3 lab evidence/corrections: `docs/openbao-lab.md`.
+
+## 14. Post-v1 addendum — federation close-out (S4b–S4d, enforcement, HTTP resolver)
+
+One MCP only (same `browse mcp` binary/config); this addendum sits on §13
+without rewriting it, and makes no performance claim.
+
+- **HITL S4b–S4d (`hitl`, 8th fork addition):** per-tab challenge session
+  with `start`/`frame`/`click`/`status`/`resume`. `frame` crops the challenge
+  element from a clip-less viewport capture (never a CDP clip on a visible
+  tab); `click` takes `fx`/`fy` fractions, re-resolves the rect and uses the
+  normal click path; a step that cannot complete returns
+  `fallback:"handoff"`. The session is in memory, expires (default 600 s),
+  has no cancel action, and the phone/PWA UI is **out of scope here** (private
+  by design). browse never solves a challenge; captcha/2FA/SMS/selfie/payment
+  remain operator gates via `handoff`.
+- **Opt-in lease enforcement:** `OPENCODE_BROWSER_LEASE_ENFORCE` (`write`/
+  `all`, default off) makes gated write tools refuse unless the caller holds
+  the tab's live lease; §13's "remains advisory" is the default, not the only
+  mode. It is a policy on a forgeable session header (correlation, not
+  authentication), has no mid-call re-check, and does not gate `hitl`.
+- **Generic HTTP resolver client:** the public fork now ships
+  `HttpSecretResolver` (`OPENCODE_BROWSER_SECRET_RESOLVER_URL`/`_TOKEN`),
+  still with **no provider-specific client**; the adapter/sidecar is a
+  private deployment. Unset = fail closed.
+- **Local OpenBao 5/3 drill:** config-mode Raft, real 5 shares/threshold 3,
+  seal/unseal, declarative audit, AppRole, snapshot/RPO, restart-sealed,
+  rotation, fresh restore, canary-clean audit (110/110). This closes local
+  Shamir evidence, not production deployment; the production host, TLS,
+  rekey and seal monitor stay out of scope.
+
+Superseded counts (`pdf` off, verified from `surface.rs`/`tools()`):
+linked 35 → 36, Plain 33 → 34, Execute 6 (unchanged; `hitl` and `fill_secret`
+are Plain/All only, `lease` is Plain+Execute), all_mcp 34 → 35. **The frozen
+ephemeral-v1 binary (`bdd22a5`) includes none of §12–§14.** Detail and
+residuals: `docs/federation-v1.md`, `docs/federation-close.md`,
+`docs/openbao-lab.md`.
