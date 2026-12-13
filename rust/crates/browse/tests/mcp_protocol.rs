@@ -110,6 +110,14 @@ fn modern_meta() -> Value {
     })
 }
 
+/// `modern_meta` plus the OpenCode session id OpenCode sends on `tools/call` (`ai.opencode/sessionID`).
+/// Kept out of `modern_meta`: discover/list calls and the explicit-owner lease test use that one session-less.
+fn session_meta(session: &str) -> Value {
+    let mut meta = modern_meta();
+    meta["ai.opencode/sessionID"] = json!(session);
+    meta
+}
+
 /// Answers the relay's extension commands like the browser extension does, so tabs can be opened and used. `lends`
 /// names tabs the user lends with the toolbar button; every command the relay sends is kept in `seen`.
 async fn fake_extension(port: u16, paths: Paths, profile: &str, seen: Arc<Mutex<Vec<Value>>>, mut lends: mpsc::UnboundedReceiver<i64>) {
@@ -316,6 +324,11 @@ fn text(result: &Value) -> Value {
     serde_json::from_str(result["content"][0]["text"].as_str().expect("a text tool result")).unwrap()
 }
 
+/// The text of a tool result that is an error, not JSON.
+fn error_text(result: &Value) -> String {
+    result["content"][0]["text"].as_str().unwrap_or_default().to_string()
+}
+
 fn list_tabs(mcp: &mut Mcp) -> Value {
     text(&mcp.request("tools/call", json!({ "name": "tabs", "arguments": {}, "_meta": modern_meta() })))
 }
@@ -468,6 +481,451 @@ fn lease_tool_coordinates_one_writer_per_tab_across_mcp_clients() {
     let closed = text(&call(&mut beta, "tabs", json!({ "action": "close", "tab": tab })));
     assert_eq!(closed["closed"], json!([tab]), "{closed}");
 
+    drop(beta);
+    drop(alpha);
+    drop(relay);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+/// Session identity end to end (mcp-session rows 4-15, T-SESS-01/02/05/06/08/09/11): the `_meta` session id on
+/// `tools/call` becomes the relay header and the lease owner; a spoofed explicit owner is refused generically;
+/// invalid `_meta` sessions are dropped by the MCP proxy (never forwarded, so CRLF cannot smuggle headers), while
+/// a directly-sent invalid session header is refused by lease mutations at the relay. Sessions are per request:
+/// nothing sticks between calls on one connection, and discover/list carry no session.
+#[test]
+fn lease_binds_to_the_mcp_session_id_per_request() {
+    let home: PathBuf =
+        std::env::temp_dir().join(format!("browse-mcp-session-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = Paths::rooted(home.clone());
+    let relay_log = paths.relay_log();
+    let port = free_port();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+
+    let relay = Guard(
+        Command::new(env!("CARGO_BIN_EXE_browse"))
+            .arg("serve")
+            .env("OPENCODE_BROWSER_HOME", &home)
+            .env("OPENCODE_BROWSER_PORT", port.to_string())
+            .env("OPENCODE_BROWSER_UPDATE_CHECK", "0")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("browse serve starts"),
+    );
+    let running = || {
+        runtime.block_on(async {
+            browse_relay::client::request(
+                port,
+                "GET",
+                "/version",
+                &[],
+                None,
+                Duration::from_secs(1),
+            )
+            .await
+            .is_ok()
+        })
+    };
+    wait_for("the relay", Duration::from_secs(15), running);
+    let relay_token = format!(
+        "Bearer {}",
+        std::fs::read_to_string(paths.relay_token()).unwrap().trim()
+    );
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let (_lend, lends) = mpsc::unbounded_channel();
+    runtime.spawn(fake_extension(port, paths, "session-test", seen, lends));
+    let connected = || {
+        let body = serde_json::to_vec(&json!({ "name": "status", "arguments": {} })).unwrap();
+        runtime.block_on(async {
+            let output = browse_relay::client::request(
+                port,
+                "POST",
+                "/tools/call",
+                &[("Authorization", relay_token.as_str())],
+                Some(&body),
+                Duration::from_secs(5),
+            )
+            .await
+            .unwrap();
+            output.json().is_some_and(|v| {
+                v["content"][0]["text"]
+                    .as_str()
+                    .is_some_and(|t| t.contains("\"connected\":true"))
+            })
+        })
+    };
+    wait_for(
+        "the extension to connect",
+        Duration::from_secs(15),
+        connected,
+    );
+
+    const ALPHA: &str = "ses_CANARY_ALPHA";
+    const BETA: &str = "ses_CANARY_BETA";
+    let mut alpha = Mcp::start(&home, port);
+    let mut beta = Mcp::start(&home, port);
+    for (client, session) in [(&mut alpha, ALPHA), (&mut beta, BETA)] {
+        let discover = client.request("server/discover", json!({ "_meta": session_meta(session) }));
+        assert_eq!(discover["resultType"], "complete", "{discover}");
+    }
+    let call = |client: &mut Mcp, meta: Value, name: &str, arguments: Value| {
+        client.request(
+            "tools/call",
+            json!({ "name": name, "arguments": arguments, "_meta": meta }),
+        )
+    };
+
+    // tools/list is the same with and without a session (rows 11/13, T-SESS-11): the catalog carries none.
+    let tool_names = |client: &mut Mcp, meta: Value| {
+        let listed = client.request("tools/list", json!({ "_meta": meta }));
+        listed["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].clone())
+            .collect::<Vec<_>>()
+    };
+    let with_session = tool_names(&mut alpha, session_meta(ALPHA));
+    assert!(with_session.contains(&json!("lease")), "{with_session:?}");
+    assert_eq!(with_session, tool_names(&mut alpha, modern_meta()));
+
+    let opened = |client: &mut Mcp, meta: Value| {
+        text(&call(client, meta, "tabs", json!({ "action": "new" })))["tab"]
+            .as_i64()
+            .unwrap()
+    };
+
+    // Row 11/T-SESS-09: a session on tools/list does not stick to the next bare call.
+    let tab1 = opened(&mut alpha, session_meta(ALPHA));
+    let _ = tool_names(&mut beta, session_meta(BETA));
+    let bare = call(
+        &mut beta,
+        modern_meta(),
+        "lease",
+        json!({ "action": "acquire", "tab": tab1 }),
+    );
+    assert_eq!(bare["isError"], json!(true), "{bare}");
+    assert!(
+        error_text(&bare).contains("owner is required for acquire"),
+        "{}",
+        error_text(&bare)
+    );
+
+    // Row 4: alpha acquires with no owner; the session is the owner.
+    let acquired = text(&call(
+        &mut alpha,
+        session_meta(ALPHA),
+        "lease",
+        json!({ "action": "acquire", "tab": tab1 }),
+    ));
+    assert_eq!(acquired["owner"], json!(ALPHA), "{acquired}");
+    assert_eq!(acquired["held"], json!(true), "{acquired}");
+    assert_eq!(acquired["fencing"], json!(1), "{acquired}");
+
+    // Rows 5/7 (T-SESS-06): beta spoofing alpha's owner is a generic mismatch naming neither canary;
+    // beta with no owner is simply held by alpha (the holder exception), explicitly matching alpha renews.
+    let spoof = call(
+        &mut beta,
+        session_meta(BETA),
+        "lease",
+        json!({ "action": "acquire", "tab": tab1, "owner": ALPHA }),
+    );
+    assert_eq!(spoof["isError"], json!(true), "{spoof}");
+    assert_eq!(error_text(&spoof), "owner must match the calling session");
+    let serialized = spoof.to_string();
+    assert!(
+        !serialized.contains(ALPHA) && !serialized.contains(BETA),
+        "{serialized}"
+    );
+    let contested = call(
+        &mut beta,
+        session_meta(BETA),
+        "lease",
+        json!({ "action": "acquire", "tab": tab1 }),
+    );
+    assert_eq!(contested["isError"], json!(true), "{contested}");
+    assert!(
+        error_text(&contested).contains(&format!("leased by {ALPHA}"))
+            && error_text(&contested).contains("fencing 1"),
+        "{}",
+        error_text(&contested)
+    );
+    let renewed = text(&call(
+        &mut alpha,
+        session_meta(ALPHA),
+        "lease",
+        json!({ "action": "acquire", "tab": tab1, "owner": ALPHA }),
+    ));
+    assert_eq!(renewed["fencing"], json!(1), "{renewed}");
+    let renewed = text(&call(
+        &mut alpha,
+        session_meta(ALPHA),
+        "lease",
+        json!({ "action": "renew", "tab": tab1, "ttlSeconds": 30 }),
+    ));
+    assert_eq!(renewed["ttlSeconds"], json!(30), "{renewed}");
+
+    // Row 6: beta renews and releases its own tab with no owner, then re-acquires it at the next fencing.
+    let tab2 = opened(&mut beta, session_meta(BETA));
+    let own = text(&call(
+        &mut beta,
+        session_meta(BETA),
+        "lease",
+        json!({ "action": "acquire", "tab": tab2 }),
+    ));
+    assert_eq!(own["owner"], json!(BETA), "{own}");
+    assert_eq!(own["fencing"], json!(1), "{own}");
+    let renewed = text(&call(
+        &mut beta,
+        session_meta(BETA),
+        "lease",
+        json!({ "action": "renew", "tab": tab2 }),
+    ));
+    assert_eq!(renewed["fencing"], json!(1), "{renewed}");
+    let released = text(&call(
+        &mut beta,
+        session_meta(BETA),
+        "lease",
+        json!({ "action": "release", "tab": tab2 }),
+    ));
+    assert_eq!(released["held"], json!(false), "{released}");
+    let second = text(&call(
+        &mut beta,
+        session_meta(BETA),
+        "lease",
+        json!({ "action": "acquire", "tab": tab2 }),
+    ));
+    assert_eq!(second["fencing"], json!(2), "{second}");
+    assert_eq!(second["owner"], json!(BETA), "{second}");
+
+    // Rows 10/16 (T-SESS-08): one pooled connection, three calls, three identities -- no stickiness, no bleed.
+    let tab3 = opened(&mut alpha, modern_meta());
+    let pooled = text(&call(
+        &mut alpha,
+        modern_meta(),
+        "lease",
+        json!({ "action": "acquire", "tab": tab3, "owner": "worker-pooled" }),
+    ));
+    assert_eq!(
+        pooled["owner"],
+        json!("worker-pooled"),
+        "a bare call must not inherit the previous session: {pooled}"
+    );
+    let tab4 = opened(&mut alpha, session_meta("ses_A2"));
+    let a2 = text(&call(
+        &mut alpha,
+        session_meta("ses_A2"),
+        "lease",
+        json!({ "action": "acquire", "tab": tab4 }),
+    ));
+    assert_eq!(a2["owner"], json!("ses_A2"), "{a2}");
+
+    // Row 12: a legacy initialize connection still forwards its tools/call session (no era gating).
+    let mut legacy = Mcp::start(&home, port);
+    let init = legacy.request(
+        "initialize",
+        json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "opencode", "version": "test" } }),
+    );
+    assert_eq!(init["protocolVersion"], "2025-11-25", "{init}");
+    legacy.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    let tab5 = opened(&mut legacy, session_meta("ses_LEGACY"));
+    let legacy_lease = text(&call(
+        &mut legacy,
+        session_meta("ses_LEGACY"),
+        "lease",
+        json!({ "action": "acquire", "tab": tab5 }),
+    ));
+    assert_eq!(legacy_lease["owner"], json!("ses_LEGACY"), "{legacy_lease}");
+
+    // Rows 9 (T-SESS-01): invalid `_meta` sessions -- CRLF-bearing, control, oversize, non-string -- are dropped
+    // by the proxy, so the call runs session-less (explicit owner) and no smuggled header ever takes effect.
+    let tab6 = opened(&mut alpha, modern_meta());
+    let crlf = call(
+        &mut alpha,
+        session_meta("a\r\nOpenCode-Browser-Session: ses_victim"),
+        "lease",
+        json!({ "action": "acquire", "tab": tab6 }),
+    );
+    assert_eq!(crlf["isError"], json!(true), "{crlf}");
+    assert!(
+        error_text(&crlf).contains("owner is required for acquire"),
+        "{}",
+        error_text(&crlf)
+    );
+    assert!(!crlf.to_string().contains("ses_victim"), "{crlf}");
+    let mut numeric = modern_meta();
+    numeric["ai.opencode/sessionID"] = json!(42);
+    let oversize = "a".repeat(257);
+    for meta in [
+        session_meta("a\r\nOpenCode-Browser-Session: ses_victim"),
+        session_meta("bad session"),
+        session_meta("bad\nsession"),
+        session_meta(&oversize),
+        numeric.clone(),
+    ] {
+        let acquired = text(&call(
+            &mut alpha,
+            meta,
+            "lease",
+            json!({ "action": "acquire", "tab": tab6, "owner": "worker-1" }),
+        ));
+        assert_eq!(
+            acquired["owner"],
+            json!("worker-1"),
+            "an invalid session must be dropped, not forwarded: {acquired}"
+        );
+        assert_eq!(acquired["fencing"], json!(1), "{acquired}");
+    }
+    let status = call(&mut alpha, session_meta(ALPHA), "status", json!({}));
+    assert_ne!(
+        status["isError"], true,
+        "the connection after invalid sessions still answers: {status}"
+    );
+
+    // T-SESS-02: a CRLF-bearing clientInfo.name is not forwarded verbatim either, so it cannot smuggle a session.
+    let mut evil = Mcp::start(&home, port);
+    let init = evil.request(
+        "initialize",
+        json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "opencode\r\nOpenCode-Browser-Session: ses_victim", "version": "test" } }),
+    );
+    assert_eq!(init["protocolVersion"], "2025-11-25", "{init}");
+    evil.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+    let listed = evil.request("tools/list", json!({}));
+    assert!(
+        listed["tools"]
+            .as_array()
+            .is_some_and(|tools| tools.iter().any(|tool| tool["name"] == "lease")),
+        "{listed}"
+    );
+    let tab7 = text(&evil.request(
+        "tools/call",
+        json!({ "name": "tabs", "arguments": { "action": "new" } }),
+    ))["tab"]
+        .as_i64()
+        .unwrap();
+    let smuggled = evil.request(
+        "tools/call",
+        json!({ "name": "lease", "arguments": { "action": "acquire", "tab": tab7 } }),
+    );
+    assert_eq!(smuggled["isError"], json!(true), "{smuggled}");
+    assert!(
+        error_text(&smuggled).contains("owner is required for acquire"),
+        "{}",
+        error_text(&smuggled)
+    );
+    assert!(!smuggled.to_string().contains("ses_victim"), "{smuggled}");
+
+    // Row 14 at the relay, direct HTTP: a valid header binds (mismatch refused generically), a present-but-invalid
+    // header is refused on mutations (no downgrade), and an absent header keeps the legacy explicit owner.
+    let direct = |session: Option<&str>, arguments: Value| -> Value {
+        let mut headers = vec![("Authorization", relay_token.as_str())];
+        if let Some(session) = session {
+            headers.push(("OpenCode-Browser-Session", session));
+        }
+        let body = serde_json::to_vec(&json!({ "name": "lease", "arguments": arguments })).unwrap();
+        runtime
+            .block_on(async {
+                browse_relay::client::request(
+                    port,
+                    "POST",
+                    "/tools/call",
+                    &headers,
+                    Some(&body),
+                    Duration::from_secs(5),
+                )
+                .await
+                .unwrap()
+            })
+            .json()
+            .expect("a tool output")
+    };
+    let tab8 = opened(&mut alpha, modern_meta());
+    let mismatch = direct(
+        Some(BETA),
+        json!({ "action": "acquire", "tab": tab1, "owner": ALPHA }),
+    );
+    assert_eq!(mismatch["isError"], json!(true), "{mismatch}");
+    assert_eq!(
+        error_text(&mismatch),
+        "owner must match the calling session"
+    );
+    assert!(
+        !mismatch.to_string().contains(ALPHA) && !mismatch.to_string().contains(BETA),
+        "{mismatch}"
+    );
+    for arguments in [
+        json!({ "action": "acquire", "tab": tab8, "owner": "worker-direct" }),
+        json!({ "action": "acquire", "tab": tab8 }),
+    ] {
+        let invalid = direct(Some("bad session"), arguments);
+        assert_eq!(invalid["isError"], json!(true), "{invalid}");
+        assert_eq!(error_text(&invalid), "invalid session header");
+    }
+    let legacy = text(&direct(
+        None,
+        json!({ "action": "acquire", "tab": tab8, "owner": "worker-direct" }),
+    ));
+    assert_eq!(legacy["owner"], json!("worker-direct"), "{legacy}");
+    let released = text(&direct(
+        None,
+        json!({ "action": "release", "tab": tab8, "owner": "worker-direct" }),
+    ));
+    assert_eq!(released["held"], json!(false), "{released}");
+    let bound = text(&direct(
+        Some(BETA),
+        json!({ "action": "acquire", "tab": tab8 }),
+    ));
+    assert_eq!(bound["owner"], json!(BETA), "{bound}");
+    assert_eq!(bound["fencing"], json!(2), "{bound}");
+
+    // Rows 15 (T-SESS-05/06): canaries appear nowhere outside lease owner/holder fields -- not in `status` or
+    // `tabs` output, and not in the relay log, which records lease refusals generically.
+    let status = call(&mut alpha, session_meta(ALPHA), "status", json!({}));
+    assert!(
+        !status.to_string().contains(ALPHA) && !status.to_string().contains(BETA),
+        "{status}"
+    );
+    let tabs = call(
+        &mut beta,
+        session_meta(BETA),
+        "tabs",
+        json!({ "action": "list" }),
+    );
+    assert!(
+        !tabs.to_string().contains(ALPHA) && !tabs.to_string().contains(BETA),
+        "{tabs}"
+    );
+    let holder = text(&call(
+        &mut beta,
+        session_meta(BETA),
+        "lease",
+        json!({ "action": "status", "tab": tab1 }),
+    ));
+    assert_eq!(
+        holder["owner"],
+        json!(ALPHA),
+        "lease status shows the holder by design: {holder}"
+    );
+    let log = std::fs::read_to_string(&relay_log).unwrap_or_default();
+    assert!(
+        log.contains("lease refused"),
+        "lease refusals log generically: {log}"
+    );
+    for canary in [ALPHA, BETA, "ses_victim"] {
+        assert!(
+            !log.contains(canary),
+            "relay log must not contain {canary}: {log}"
+        );
+    }
+
+    drop(evil);
+    drop(legacy);
     drop(beta);
     drop(alpha);
     drop(relay);

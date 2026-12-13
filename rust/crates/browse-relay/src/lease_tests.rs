@@ -7,6 +7,8 @@ use serde_json::{Value, json};
 
 use super::{connected, text, tool, tool_text};
 use crate::relay::Leases;
+use crate::serve::SessionClaim;
+use crate::tools::lease_effective_owner;
 
 fn secs(seconds: u64) -> Duration {
     Duration::from_secs(seconds)
@@ -523,4 +525,387 @@ async fn lease_relay_concurrent_acquire_has_exactly_one_winner() {
         );
         assert!(message.contains("fencing 1"), "{message}");
     }
+}
+
+#[test]
+fn lease_effective_owner_session_match_mismatch_and_legacy() {
+    let valid = |session: &str| SessionClaim::Valid(session.to_string());
+    // A valid session is the owner, with or without an explicit owner that matches it.
+    assert_eq!(
+        lease_effective_owner(&valid("ses_alpha"), None, "acquire").unwrap(),
+        "ses_alpha"
+    );
+    assert_eq!(
+        lease_effective_owner(&valid("ses_alpha"), Some("ses_alpha".into()), "renew").unwrap(),
+        "ses_alpha"
+    );
+    let long = "s".repeat(200);
+    assert_eq!(
+        lease_effective_owner(
+            &SessionClaim::Valid(long.clone()),
+            Some(long.clone()),
+            "acquire"
+        )
+        .unwrap(),
+        long,
+        "a matching explicit owner is not cut by the legacy 128 limit"
+    );
+
+    // A differing explicit owner is refused, naming neither value.
+    let error =
+        lease_effective_owner(&valid("ses_beta"), Some("ses_alpha".into()), "acquire").unwrap_err();
+    let message = error.to_string();
+    assert_eq!(message, "owner must match the calling session");
+    assert!(
+        !message.contains("ses_alpha") && !message.contains("ses_beta"),
+        "{message}"
+    );
+
+    // A present-but-invalid session is refused outright, explicit owner or not: no legacy downgrade, no echo.
+    for explicit in [None, Some("worker-1".to_string())] {
+        let error = lease_effective_owner(&SessionClaim::Invalid, explicit, "acquire").unwrap_err();
+        assert_eq!(error.to_string(), "invalid session header");
+    }
+
+    // No session: the legacy explicit owner (required, the session allowlist at most 128 characters).
+    assert_eq!(
+        lease_effective_owner(&SessionClaim::Absent, Some("worker-1".into()), "acquire").unwrap(),
+        "worker-1"
+    );
+    assert_eq!(
+        lease_effective_owner(&SessionClaim::Absent, Some("w".repeat(128)), "acquire")
+            .unwrap()
+            .len(),
+        128
+    );
+    for owner in [
+        None,
+        Some("".to_string()),
+        Some("w".repeat(129)),
+        Some("bad owner".to_string()),
+        Some("a\nb".to_string()),
+        Some("a\rb".to_string()),
+        Some("a/b".to_string()),
+        Some("a+b".to_string()),
+        Some("☃".to_string()),
+    ] {
+        let refused = owner.clone();
+        let error = lease_effective_owner(&SessionClaim::Absent, owner, "renew").unwrap_err();
+        let message = error.to_string();
+        assert!(message.contains("owner is required for renew"), "{message}");
+        if let Some(owner) = refused.filter(|owner| !owner.is_empty()) {
+            assert!(
+                !message.contains(owner.trim()),
+                "{owner:?} must not be echoed: {message}"
+            );
+        }
+    }
+}
+
+/// A lease call as a given OpenCode session made it (the relay's `SESSION` task-local, via `call_tool_with_session`).
+async fn tool_session(
+    relay: &std::sync::Arc<crate::relay::Relay>,
+    name: &str,
+    arguments: Value,
+    session: Option<&str>,
+) -> browse_core::ToolOutput {
+    crate::serve::call_tool_with_session(
+        relay,
+        browse_core::ToolCallRequest {
+            name: name.into(),
+            arguments,
+        },
+        None,
+        None,
+        session.map(str::to_string),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn lease_relay_session_is_the_owner_and_spoofing_is_refused() {
+    let (h, _seen, _events) = connected("profile-lease-session", 1100).await;
+    let relay = h.handle.relay.clone();
+    let (alpha, beta) = ("ses_alpha", "ses_beta");
+    let tab_a = opened_tab(&relay, json!({})).await;
+    let tab_b = opened_tab(&relay, json!({})).await;
+    let tab_c = opened_tab(&relay, json!({})).await;
+
+    // Alpha acquires with no owner: the session is the owner.
+    let acquired = tool_session(
+        &relay,
+        "lease",
+        json!({ "action": "acquire", "tab": tab_a }),
+        Some(alpha),
+    )
+    .await;
+    assert!(!acquired.is_error, "{}", tool_text(&acquired));
+    let acquired = lease_json(&acquired);
+    assert_eq!(acquired["owner"], alpha);
+    assert_eq!(acquired["fencing"], 1);
+    assert_eq!(acquired["held"], true);
+
+    // Beta spoofing alpha's owner is refused as a mismatch (before any held-by-other refusal),
+    // and the refusal carries neither session.
+    let spoof = tool_session(
+        &relay,
+        "lease",
+        json!({ "action": "acquire", "tab": tab_a, "owner": alpha }),
+        Some(beta),
+    )
+    .await;
+    assert!(spoof.is_error, "{spoof:?}");
+    let message = tool_text(&spoof);
+    assert_eq!(message, "owner must match the calling session");
+    assert!(
+        !message.contains(alpha) && !message.contains(beta),
+        "{message}"
+    );
+
+    // Beta without an owner is simply held by alpha; alpha's explicit matching owner renews.
+    let contested = tool_session(
+        &relay,
+        "lease",
+        json!({ "action": "acquire", "tab": tab_a }),
+        Some(beta),
+    )
+    .await;
+    assert!(
+        contested.is_error
+            && tool_text(&contested).contains(&format!("leased by {alpha}"))
+            && tool_text(&contested).contains("fencing 1"),
+        "{}",
+        tool_text(&contested)
+    );
+    let renewed = tool_session(
+        &relay,
+        "lease",
+        json!({ "action": "renew", "tab": tab_a, "owner": alpha }),
+        Some(alpha),
+    )
+    .await;
+    assert!(
+        !renewed.is_error && lease_json(&renewed)["fencing"] == 1,
+        "{}",
+        tool_text(&renewed)
+    );
+
+    // Only the owning session renews or releases; beta acquires its own second tab as its session.
+    let foreign = tool_session(
+        &relay,
+        "lease",
+        json!({ "action": "renew", "tab": tab_a }),
+        Some(beta),
+    )
+    .await;
+    assert!(
+        foreign.is_error && tool_text(&foreign).contains(&format!("only {alpha} can renew it")),
+        "{}",
+        tool_text(&foreign)
+    );
+    let own = tool_session(
+        &relay,
+        "lease",
+        json!({ "action": "acquire", "tab": tab_b }),
+        Some(beta),
+    )
+    .await;
+    assert!(
+        !own.is_error && lease_json(&own)["owner"] == beta,
+        "{}",
+        tool_text(&own)
+    );
+    let spoofed_release = tool_session(
+        &relay,
+        "lease",
+        json!({ "action": "release", "tab": tab_b, "owner": alpha }),
+        Some(beta),
+    )
+    .await;
+    assert!(
+        spoofed_release.is_error
+            && tool_text(&spoofed_release) == "owner must match the calling session",
+        "{}",
+        tool_text(&spoofed_release)
+    );
+    let status = lease_json(
+        &tool_session(
+            &relay,
+            "lease",
+            json!({ "action": "status", "tab": tab_b }),
+            Some(alpha),
+        )
+        .await,
+    );
+    assert_eq!(
+        status["owner"], beta,
+        "status ignores the caller's session and shows the holder: {status}"
+    );
+
+    // Alpha releases with no owner; beta then acquires the tab as its own session, at the next fencing.
+    let released = tool_session(
+        &relay,
+        "lease",
+        json!({ "action": "release", "tab": tab_a }),
+        Some(alpha),
+    )
+    .await;
+    assert!(
+        !released.is_error && lease_json(&released)["held"] == false,
+        "{}",
+        tool_text(&released)
+    );
+    let second = tool_session(
+        &relay,
+        "lease",
+        json!({ "action": "acquire", "tab": tab_a }),
+        Some(beta),
+    )
+    .await;
+    assert!(
+        !second.is_error
+            && lease_json(&second)["fencing"] == 2
+            && lease_json(&second)["owner"] == beta,
+        "{}",
+        tool_text(&second)
+    );
+
+    // A present-but-invalid session is refused on mutations, explicit owner or not (no legacy downgrade);
+    // status ignores the claim entirely. The MCP proxy drops invalid `_meta` sessions before this point, so
+    // this is the direct-caller path (a raw session header, or a direct call like this helper).
+    let oversize = "a".repeat(257);
+    for invalid in ["bad session", "bad\nsession", oversize.as_str()] {
+        for arguments in [
+            json!({ "action": "acquire", "tab": tab_c }),
+            json!({ "action": "acquire", "tab": tab_c, "owner": "worker-1" }),
+            json!({ "action": "renew", "tab": tab_c }),
+            json!({ "action": "release", "tab": tab_c, "owner": "worker-1" }),
+        ] {
+            let refused = tool_session(&relay, "lease", arguments, Some(invalid)).await;
+            assert!(
+                refused.is_error && tool_text(&refused) == "invalid session header",
+                "{invalid:?}: {}",
+                tool_text(&refused)
+            );
+        }
+        let status = tool_session(
+            &relay,
+            "lease",
+            json!({ "action": "status", "tab": tab_c }),
+            Some(invalid),
+        )
+        .await;
+        assert!(
+            !status.is_error,
+            "status ignores an invalid claim: {}",
+            tool_text(&status)
+        );
+    }
+
+    // The legacy explicit owner is allowlisted too: whitespace/control/slash owners never acquire (or echo).
+    for owner in ["bad owner", "a\ntool.ok forged=1", "a/b", "a+b"] {
+        let refused = tool(
+            &relay,
+            "lease",
+            json!({ "action": "acquire", "tab": tab_c, "owner": owner }),
+        )
+        .await;
+        assert!(
+            refused.is_error
+                && tool_text(&refused).contains("owner is required for acquire")
+                && !tool_text(&refused).contains(owner),
+            "{owner:?}: {}",
+            tool_text(&refused)
+        );
+    }
+    let legacy = tool(
+        &relay,
+        "lease",
+        json!({ "action": "acquire", "tab": tab_c, "owner": "worker-1" }),
+    )
+    .await;
+    assert!(
+        !legacy.is_error && lease_json(&legacy)["owner"] == "worker-1",
+        "{}",
+        tool_text(&legacy)
+    );
+
+    // And a genuinely session-less call (the `tool` helper) is unchanged.
+    let released = tool(
+        &relay,
+        "lease",
+        json!({ "action": "release", "tab": tab_c, "owner": "worker-1" }),
+    )
+    .await;
+    assert!(!released.is_error, "{}", tool_text(&released));
+    let no_owner = tool(
+        &relay,
+        "lease",
+        json!({ "action": "acquire", "tab": tab_c }),
+    )
+    .await;
+    assert!(
+        no_owner.is_error && tool_text(&no_owner).contains("owner is required for acquire"),
+        "{}",
+        tool_text(&no_owner)
+    );
+    let explicit = tool(
+        &relay,
+        "lease",
+        json!({ "action": "acquire", "tab": tab_c, "owner": "worker-2" }),
+    )
+    .await;
+    assert!(
+        !explicit.is_error
+            && lease_json(&explicit)["owner"] == "worker-2"
+            && lease_json(&explicit)["fencing"] == 2,
+        "{}",
+        tool_text(&explicit)
+    );
+
+    // Concurrent acquires by distinct sessions on distinct tabs never cross over.
+    let mut attempts = Vec::new();
+    for i in 0..4 {
+        let tab = opened_tab(&relay, json!({})).await;
+        let relay = relay.clone();
+        let session = format!("ses_concurrent_{i}");
+        attempts.push((
+            session.clone(),
+            tab,
+            tokio::spawn(async move {
+                tool_session(
+                    &relay,
+                    "lease",
+                    json!({ "action": "acquire", "tab": tab }),
+                    Some(&session),
+                )
+                .await
+            }),
+        ));
+    }
+    for (session, tab, attempt) in attempts {
+        let output = attempt.await.unwrap();
+        assert!(!output.is_error, "{session}: {}", tool_text(&output));
+        let view = lease_json(&output);
+        assert_eq!(view["tab"], tab);
+        assert_eq!(
+            view["owner"], session,
+            "each tab's owner is its own caller's session"
+        );
+    }
+
+    // list shows every holder by its effective owner, whoever asks.
+    let listed =
+        lease_json(&tool_session(&relay, "lease", json!({ "action": "list" }), Some(alpha)).await);
+    let owners: Vec<Value> = listed["leases"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|lease| lease["owner"].clone())
+        .collect();
+    assert!(
+        owners.contains(&json!(beta)) && owners.contains(&json!("worker-2")),
+        "{listed}"
+    );
 }

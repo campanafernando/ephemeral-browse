@@ -9,10 +9,15 @@ use browse_core::{TabOptions, Tool, ToolContext, ToolOutput, ToolSpec};
 use serde_json::{Value, json};
 
 use crate::relay::{LeaseView, Owner, Relay};
-use crate::serve::RELAY;
+use crate::serve::{RELAY, SESSION, SessionClaim};
 
 fn relay() -> anyhow::Result<Arc<Relay>> {
     RELAY.try_with(Arc::clone).map_err(|_| anyhow!("This tool runs only inside the browse relay"))
+}
+
+/// The OpenCode session claim of the running call (serve.rs `SESSION`); absent outside a relay call.
+fn calling_session() -> SessionClaim {
+    SESSION.try_with(|session| session.clone()).unwrap_or_default()
 }
 
 fn json_output(value: Value) -> ToolOutput {
@@ -305,11 +310,24 @@ async fn handoff_tab(relay: &Arc<Relay>, args: &Value) -> anyhow::Result<i64> {
     Ok(tab)
 }
 
-/// The `owner` a lease action runs as: required (non-empty, at most 128 characters) for acquire/renew/release.
-fn lease_owner(args: &Value, action: &str) -> anyhow::Result<String> {
-    match string(args, "owner") {
-        Some(owner) if owner.chars().count() <= 128 => Ok(owner),
-        _ => bail!("owner is required for {action}: a non-empty string like \"worker-1\""),
+/// The effective `owner` a lease action runs as. With a valid calling session the owner is the session: an
+/// explicit `owner` that differs is refused here, before any held-by-other check, and the refusal names neither
+/// value. A present-but-invalid session header is refused outright (`invalid session header`), never downgraded
+/// to the explicit-owner path. Without a session (the CLI, a stress caller, a session-less MCP call) the
+/// explicit owner is required as before, now under the same allowlist as a session id but at most 128
+/// characters -- so a legacy owner can carry no whitespace or control characters into errors or logs.
+pub(crate) fn lease_effective_owner(session: &SessionClaim, explicit: Option<String>, action: &str) -> anyhow::Result<String> {
+    match session {
+        SessionClaim::Invalid => bail!("invalid session header"),
+        SessionClaim::Valid(session) => match explicit {
+            None => Ok(session.clone()),
+            Some(owner) if owner == *session => Ok(session.clone()),
+            Some(_) => bail!("owner must match the calling session"),
+        },
+        SessionClaim::Absent => match explicit {
+            Some(owner) if browse_core::valid_session_id(&owner) && owner.len() <= 128 => Ok(owner),
+            _ => bail!("owner is required for {action}: a non-empty string like \"worker-1\" (letters, digits and . _ : -, at most 128 characters)"),
+        },
     }
 }
 
@@ -362,7 +380,7 @@ impl Tool for LeaseTool {
                 json!({
                     "action": { "type": "string", "enum": ["acquire", "renew", "release", "status", "list"] },
                     "tab": browse_core::tab_schema(),
-                    "owner": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Required for acquire/renew/release: your worker label, e.g. \"worker-1\". Ignored by status/list." },
+                    "owner": { "type": "string", "minLength": 1, "maxLength": 128, "description": "For acquire/renew/release: your worker label, e.g. \"worker-1\". Required unless the call carries an OpenCode session, which is then the owner; an explicit owner that differs from the calling session is refused. Ignored by status/list." },
                     "ttlSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "acquire/renew: lease length in seconds. Defaults to 60 (renew: the stored ttl). Ignored by release/status/list." },
                 }),
                 &[],
@@ -401,8 +419,13 @@ impl Tool for LeaseTool {
             bail!("Unknown action {action:?}: use acquire, renew, release, status or list");
         }
         // Lease bookkeeping deliberately does not note the call on the tab (no idle-reset, no busy marking):
-        // polling `status` must not keep a tab alive.
-        let owner = if matches!(action.as_str(), "acquire" | "renew" | "release") { Some(lease_owner(&args, &action)?) } else { None };
+        // polling `status` must not keep a tab alive. `status`/`list` ignore both the session and `owner`.
+        let owner = if matches!(action.as_str(), "acquire" | "renew" | "release") {
+            let session = calling_session();
+            Some(lease_effective_owner(&session, string(&args, "owner"), &action)?)
+        } else {
+            None
+        };
         let ttl = if matches!(action.as_str(), "acquire" | "renew") { lease_ttl(&args)? } else { None };
         let Some(tab_value) = args.get("tab").filter(|value| !value.is_null()) else {
             bail!(browse_core::MISSING_TAB);

@@ -457,6 +457,9 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
     let client = header(request, &browse_core::CLIENT_HEADER.to_ascii_lowercase()).map(str::to_string);
     let requested = header(request, &browse_core::TOOLS_HEADER.to_ascii_lowercase()).map(str::to_string);
     let call_key = header(request, &browse_core::CALL_HEADER.to_ascii_lowercase()).filter(|k| !k.is_empty() && k.len() <= 128).map(str::to_string);
+    // The caller's OpenCode session claim, raw: `call_tool_with_session` classifies it (valid / present-but-invalid /
+    // absent). Never logged and never echoed back: the lease tool is its only reader, as the effective owner.
+    let session = header(request, &browse_core::SESSION_HEADER.to_ascii_lowercase()).map(str::to_string);
     // The TypeScript client's HTTP client (Effect's) sends trace headers on every request; this build's never does.
     let typescript_client = header(request, "b3").is_some();
     // A route that reads the body takes it here, under the size limit; anything else is discarded before the answer
@@ -499,7 +502,7 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
                 Ok(Err(error)) => return finish(json_response(StatusCode::BAD_REQUEST, &json!({ "error": format!("Invalid tool call: {error}"), "code": "invalid-request" }))),
                 Err(response) => return finish(*response),
             };
-            match call_tool_keyed(&relay, request, client_pid, call_key).await {
+            match call_tool_with_session(&relay, request, client_pid, call_key, session).await {
                 Ok(output) => json_response(StatusCode::OK, &serde_json::to_value(output).unwrap_or_default()),
                 Err((status, message)) => json_response(status, &json!({ "error": message })),
             }
@@ -627,6 +630,37 @@ fn upgrade_extension(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<
     response
 }
 
+/// What a call claims about its OpenCode session (OpenCode-Browser-Session). Absent and present-but-invalid are
+/// different states: the MCP proxy drops an invalid `_meta` session before it reaches the relay (absent, the legacy
+/// path), but a caller that sends the header directly and gets it wrong is refused by lease mutations rather than
+/// silently downgraded to the explicit-`owner` path.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SessionClaim {
+    #[default]
+    Absent,
+    Valid(String),
+    Invalid,
+}
+
+impl SessionClaim {
+    /// Classifies a raw header value (or a direct caller's session argument): valid, present-but-invalid, or absent.
+    fn from_raw(raw: Option<String>) -> Self {
+        match raw {
+            None => Self::Absent,
+            Some(value) if browse_core::valid_session_id(&value) => Self::Valid(value),
+            Some(_) => Self::Invalid,
+        }
+    }
+}
+
+/// `text` with the calling session's id scrubbed, for log lines: a session is lease-owner data, never log data.
+fn scrub_session(text: &str, claim: &SessionClaim) -> String {
+    match claim {
+        SessionClaim::Valid(session) => text.replace(session, "[session]"),
+        _ => text.to_string(),
+    }
+}
+
 tokio::task_local! {
     /// The relay running the call, for the relay's own tools.
     pub static RELAY: Arc<Relay>;
@@ -636,6 +670,10 @@ tokio::task_local! {
     pub static TOOL: String;
     /// The process that made the running call (OpenCode-Browser-Client-Pid).
     pub static CLIENT: Option<u32>;
+    /// The OpenCode session claim of the running call (OpenCode-Browser-Session). The lease tool reads it as the
+    /// effective owner, like `RELAY`; it is not part of `ToolContext`, so a call made outside the relay (a test's
+    /// own context, the CLI) simply has no session.
+    pub static SESSION: SessionClaim;
 }
 
 /// Runs one tool call. The tabs it uses (named in its arguments, or opened by it) count as busy until it ends, and
@@ -676,6 +714,15 @@ fn resolve_tab_arguments(relay: &Arc<Relay>, arguments: &mut Value) -> Result<Op
 
 /// [call_tool], with the caller's key for the call (CALL_HEADER) so POST /tools/cancel can stop it.
 pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, client_pid: Option<u32>, key: Option<String>) -> Result<ToolOutput, (StatusCode, String)> {
+    call_tool_with_session(relay, request, client_pid, key, None).await
+}
+
+/// [call_tool_keyed], with the caller's OpenCode session claim (SESSION_HEADER; see the `SESSION` task-local and
+/// `SessionClaim`). `None` is an absent session (the CLI, `call_tool_keyed`); `Some` text that is not a valid
+/// session id is present-but-invalid, which lease mutations refuse instead of falling back to an explicit `owner`.
+pub async fn call_tool_with_session(relay: &Arc<Relay>, request: ToolCallRequest, client_pid: Option<u32>, key: Option<String>, session: Option<String>) -> Result<ToolOutput, (StatusCode, String)> {
+    let session = SessionClaim::from_raw(session);
+    let logged_session = session.clone();
     let tool = relay.tools.read().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().find(|t| t.spec().name == request.name).cloned();
     let Some(tool) = tool else { return Err((StatusCode::NOT_FOUND, format!("Unknown tool: {}", request.name))) };
     relay.note_activity();
@@ -709,10 +756,10 @@ pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, clien
     relay.inflight.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, InFlight { tool: name.clone(), tab, since: started });
     let declares_output = tool.spec().output_schema.is_some();
     let (start_tx, start_rx) = tokio::sync::oneshot::channel::<()>();
-    let task = tokio::spawn(RELAY.scope(relay.clone(), CALL.scope(id, TOOL.scope(name.clone(), CLIENT.scope(client_pid, async move {
+    let task = tokio::spawn(RELAY.scope(relay.clone(), CALL.scope(id, TOOL.scope(name.clone(), CLIENT.scope(client_pid, SESSION.scope(session, async move {
         let Ok(()) = start_rx.await else { anyhow::bail!("call cancelled before start") };
         tool.call(context, arguments).await
-    })))));
+    }))))));
     let abort = task.abort_handle();
     relay.call_started(id, abort.clone(), client_pid, key);
     let _ = start_tx.send(());
@@ -750,7 +797,7 @@ pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, clien
             ToolOutput::error(stopped.unwrap_or_else(|| "The call was stopped.".into()))
         }
         Err(join) => {
-            rlog!("tool.panicked", tool = name.clone(), tabId = tab, ms = ms, error = join.to_string());
+            rlog!("tool.panicked", tool = name.clone(), tabId = tab, ms = ms, error = scrub_session(&join.to_string(), &logged_session));
             ToolOutput::error(format!("The tool failed: {join}"))
         }
     };
@@ -763,7 +810,11 @@ pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, clien
             .and_then(|v| v["outcome"].as_str().map(str::to_string));
         match outcome {
             Some(outcome) => rlog!("tool.outcome", tool = name.clone(), tabId = tab, ms = ms, outcome = outcome),
-            None => rlog!("tool.error", tool = name.clone(), tabId = tab, ms = ms, error = text.chars().take(500).collect::<String>()),
+            // A lease refusal names its holder in the caller's answer (owner by design) but never in the log: the
+            // holder may be a session id, and either session's id stays out of loggable text. Other tools' errors
+            // are logged with the calling session scrubbed.
+            None if name == "lease" => rlog!("tool.error", tool = name.clone(), tabId = tab, ms = ms, error = "lease refused"),
+            None => rlog!("tool.error", tool = name.clone(), tabId = tab, ms = ms, error = scrub_session(&text, &logged_session).chars().take(500).collect::<String>()),
         }
     } else if ms >= 20_000 {
         rlog!("tool.slow", tool = name.clone(), tabId = tab, ms = ms);
@@ -790,7 +841,7 @@ pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, clien
         warnings
     };
     for warning in &warnings {
-        rlog!("tool.warning", tool = name.clone(), tabId = tab, warning = warning.chars().take(500).collect::<String>());
+        rlog!("tool.warning", tool = name.clone(), tabId = tab, warning = scrub_session(warning, &logged_session).chars().take(500).collect::<String>());
     }
     if declares_output {
         structure(&mut output);
