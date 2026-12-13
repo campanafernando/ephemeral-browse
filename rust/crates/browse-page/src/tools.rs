@@ -93,6 +93,7 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
         PageTool { name: "upload", description: UPLOAD, schema: upload_schema, handler: |c, a| Box::pin(upload(c, a)) },
         PageTool { name: "emulate", description: EMULATE, schema: emulate_schema, handler: |c, a| Box::pin(emulate(c, a)) },
         PageTool { name: "webmcp", description: WEBMCP, schema: webmcp_schema, handler: |c, a| Box::pin(webmcp(c, a)) },
+        PageTool { name: "hitl", description: HITL, schema: hitl_schema, handler: |c, a| Box::pin(crate::hitl::hitl(c, a)) },
     ];
     list.into_iter().map(|tool| Arc::new(tool) as Arc<dyn Tool>).collect()
 }

@@ -259,7 +259,7 @@ async fn probe(page: &Arc<TabPage>) -> Option<Option<Probe>> {
 
 /// Resolves the first element matching `selector`: the main frame first, then each attached child frame (the
 /// frame-owner chain maps its box back to the page).
-async fn locate(page: &Arc<TabPage>, selector: &str) -> Option<Element> {
+pub(crate) async fn locate(page: &Arc<TabPage>, selector: &str) -> Option<Element> {
     let main = page.main_frame();
     if let Ok(ElementOr::Element(element)) = page.call_element_result(&main, "first", vec![v(selector)], false).await {
         return Some(element);
@@ -276,7 +276,7 @@ async fn locate(page: &Arc<TabPage>, selector: &str) -> Option<Element> {
 }
 
 /// The element's frame and main-frame viewport CSS box, when it still has one.
-async fn target(page: &Arc<TabPage>, selector: &str) -> Option<(String, RectCss)> {
+pub(crate) async fn target(page: &Arc<TabPage>, selector: &str) -> Option<(String, RectCss)> {
     let element = locate(page, selector).await?;
     let (x, y, width, height) = page.element_rect_in_page(&element).await.ok()?;
     Some((element.frame.clone(), RectCss { x, y, width, height }))
