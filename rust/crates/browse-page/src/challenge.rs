@@ -13,7 +13,7 @@ use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::page::{TabPage, v};
+use crate::page::{Element, ElementOr, TabPage, v};
 
 pub const PROBE_SELECTORS: &[&str] = &[
     "#challenge-form", "#challenge-running", "#challenge-stage", "#cf-challenge-running", ".cf-turnstile", "#cf-error-details",
@@ -46,11 +46,29 @@ pub struct Probe {
     pub visible_selectors: Vec<String>,
 }
 
+/// A challenge element's box in main-frame viewport CSS pixels, as `getBoundingClientRect` composes through its
+/// enclosing iframes.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+pub struct RectCss {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Detection {
     pub vendor: &'static str,
     pub kind: &'static str,
     pub signal: String,
+    /// The first visible probe selector (the one a handoff would point at), when the page shows one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+    /// The frame the selector matched in: the main frame id, or a child frame id reached through its owner.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rect_css: Option<RectCss>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -63,6 +81,12 @@ pub struct Outcome {
     #[serde(rename = "waitedMs")]
     pub waited_ms: u64,
     pub recommendation: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selector: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rect_css: Option<RectCss>,
 }
 
 fn re(pattern: &str) -> Regex {
@@ -84,8 +108,17 @@ fn signal(value: String) -> String {
     value.chars().take(160).collect()
 }
 
+/// The first probe selector the page shows, in probe order.
+pub fn first_visible(probe: &Probe) -> Option<&'static str> {
+    PROBE_SELECTORS
+        .iter()
+        .copied()
+        .find(|selector| probe.visible_selectors.iter().any(|visible| visible == selector))
+}
+
 /// Classify a probed page, or None when it doesn't look like a challenge or block page.
 pub fn classify(probe: &Probe) -> Option<Detection> {
+    let selector = first_visible(probe).map(str::to_string);
     let title = probe.title.trim().to_lowercase();
     let text = probe.text.to_lowercase();
     let host = host_of(&probe.url);
@@ -99,7 +132,9 @@ pub fn classify(probe: &Probe) -> Option<Detection> {
         let regex = re(pattern);
         probe.script_srcs.iter().find(|src| regex.is_match(src)).cloned()
     };
-    let d = |vendor, kind, signal: String| Some(Detection { vendor, kind, signal });
+    let d = |vendor, kind, signal: String| {
+        Some(Detection { vendor, kind, signal, selector: selector.clone(), frame: None, rect_css: None })
+    };
 
     // Cloudflare
     if re("sorry, you have been blocked").is_match(&text) && (has("#cf-error-details") || text.contains("cloudflare")) {
@@ -222,15 +257,53 @@ async fn probe(page: &Arc<TabPage>) -> Option<Option<Probe>> {
     Some(Some(probe))
 }
 
+/// Resolves the first element matching `selector`: the main frame first, then each attached child frame (the
+/// frame-owner chain maps its box back to the page).
+async fn locate(page: &Arc<TabPage>, selector: &str) -> Option<Element> {
+    let main = page.main_frame();
+    if let Ok(ElementOr::Element(element)) = page.call_element_result(&main, "first", vec![v(selector)], false).await {
+        return Some(element);
+    }
+    for frame in page.frames() {
+        if frame.id == main {
+            continue;
+        }
+        if let Ok(ElementOr::Element(element)) = page.call_element_result(&frame.id, "first", vec![v(selector)], false).await {
+            return Some(element);
+        }
+    }
+    None
+}
+
+/// The element's frame and main-frame viewport CSS box, when it still has one.
+async fn target(page: &Arc<TabPage>, selector: &str) -> Option<(String, RectCss)> {
+    let element = locate(page, selector).await?;
+    let (x, y, width, height) = page.element_rect_in_page(&element).await.ok()?;
+    Some((element.frame.clone(), RectCss { x, y, width, height }))
+}
+
+/// Attach the challenge target (selector already set by `classify`) to a detection, best effort: a page that
+/// re-rendered it away still keeps the detection, it just has no frame/rect. Bounded like the probe so a slow
+/// frame never delays the verdict.
+async fn with_target(page: &Arc<TabPage>, mut detection: Detection) -> Detection {
+    if let Some(selector) = detection.selector.clone()
+        && let Ok(Some((frame, rect))) = tokio::time::timeout(Duration::from_secs(2), target(page, &selector)).await
+    {
+        detection.frame = Some(frame);
+        detection.rect_css = Some(rect);
+    }
+    detection
+}
+
 /// Classify the page; wait out a non-interactive challenge for up to `wait`. None when there's no challenge.
 pub async fn detect(page: &Arc<TabPage>, wait: Duration) -> Option<Outcome> {
     if page.dialog().is_some() {
         return None;
     }
     let first = probe(page).await??;
-    let detected = classify(&first)?;
+    let mut current = with_target(page, classify(&first)?).await;
+    let detected = current.clone();
     let started = Instant::now();
-    let mut current = detected.clone();
     let mut url = first.url.clone();
     while current.kind == "non-interactive" && started.elapsed() < wait {
         tokio::time::sleep(Duration::from_millis(1_000).min(wait.saturating_sub(started.elapsed()))).await;
@@ -242,7 +315,7 @@ pub async fn detect(page: &Arc<TabPage>, wait: Duration) -> Option<Outcome> {
                 url = next.url.clone();
                 match classify(&next) {
                     None => return Some(outcome(current, "cleared", url, started.elapsed(), "continue")),
-                    Some(next) => current = next,
+                    Some(next) => current = with_target(page, next).await,
                 }
             }
         }
@@ -253,13 +326,30 @@ pub async fn detect(page: &Arc<TabPage>, wait: Duration) -> Option<Outcome> {
 }
 
 fn outcome(detection: Detection, status: &'static str, url: String, waited: Duration, recommendation: &'static str) -> Outcome {
-    Outcome { vendor: detection.vendor, kind: detection.kind, signal: detection.signal, status, url, waited_ms: waited.as_millis() as u64, recommendation }
+    Outcome {
+        vendor: detection.vendor,
+        kind: detection.kind,
+        signal: detection.signal,
+        status,
+        // Only the origin reaches tool output: a path/query/fragment (or userinfo) may carry a token (T-LEAK-14).
+        url: origin_of(&url),
+        waited_ms: waited.as_millis() as u64,
+        recommendation,
+        selector: detection.selector,
+        frame: detection.frame,
+        rect_css: detection.rect_css,
+    }
 }
 
+/// `scheme://host[:port]` — no userinfo, path, query or fragment, so nothing a URL might carry as a token leaks.
 fn origin_of(url: &str) -> String {
     match url.split_once("://") {
-        Some((scheme, rest)) => format!("{scheme}://{}", rest.split(['/', '?', '#']).next().unwrap_or("")),
-        None => url.to_string(),
+        Some((scheme, rest)) => {
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+            let host = authority.rsplit('@').next().unwrap_or("");
+            format!("{scheme}://{host}")
+        }
+        None => url.split(['?', '#']).next().unwrap_or("").to_string(),
     }
 }
 
@@ -284,6 +374,9 @@ pub fn warning(outcome: &Outcome) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use browse_core::{Arg as DriverArg, CallOptions, DocumentId, DriverError, Evaluated, FrameId, RemoteRef, TabDriver, World};
+    use serde_json::json;
 
     fn probe(title: &str, text: &str) -> Probe {
         Probe { url: "https://shop.example/".into(), title: title.into(), text: text.into(), text_length: text.len(), ..Default::default() }
@@ -317,7 +410,267 @@ mod tests {
 
     #[test]
     fn warning_text() {
-        let outcome = Outcome { vendor: "cloudflare", kind: "interactive", signal: "title: Just a moment...".into(), status: "blocked", url: "https://a.example/x?y".into(), waited_ms: 0, recommendation: "handoff" };
+        let outcome = Outcome {
+            vendor: "cloudflare",
+            kind: "interactive",
+            signal: "title: Just a moment...".into(),
+            status: "blocked",
+            url: "https://a.example/x?y".into(),
+            waited_ms: 0,
+            recommendation: "handoff",
+            selector: None,
+            frame: None,
+            rect_css: None,
+        };
         assert!(warning(&outcome).unwrap().contains("on https://a.example ("));
+    }
+
+    #[test]
+    fn outcome_url_exposes_only_the_origin() {
+        let detection = Detection { vendor: "cloudflare", kind: "interactive", signal: "title: Just a moment...".into(), selector: None, frame: None, rect_css: None };
+        let blocked = outcome(detection.clone(), "blocked", "https://shop.example/login?token=CANARY#frag".into(), Duration::ZERO, "handoff");
+        assert_eq!(blocked.url, "https://shop.example");
+        let serialized = serde_json::to_string(&blocked).unwrap();
+        assert!(!serialized.contains("CANARY"), "{serialized}");
+        assert!(!serialized.contains("token"), "{serialized}");
+        let text = warning(&blocked).unwrap();
+        assert!(!text.contains("CANARY"), "{text}");
+        assert!(text.contains("https://shop.example ("));
+
+        // Userinfo and a port: the origin keeps the port, drops the credentials.
+        let blocked = outcome(detection, "blocked", "https://user:CANARY@shop.example:8443/x?token=CANARY".into(), Duration::ZERO, "handoff");
+        assert_eq!(blocked.url, "https://shop.example:8443");
+        assert!(!serde_json::to_string(&blocked).unwrap().contains("CANARY"));
+        assert!(!warning(&blocked).unwrap().contains("CANARY"));
+    }
+
+    #[test]
+    fn first_visible_selector_follows_probe_order() {
+        let mut page = probe("Just a moment...", "Checking your browser");
+        page.visible_selectors = vec![".cf-turnstile".into(), "#challenge-form".into()];
+        let found = classify(&page).unwrap();
+        assert_eq!(found.selector.as_deref(), Some("#challenge-form"));
+        assert_eq!(found.frame, None);
+        assert_eq!(found.rect_css, None);
+
+        // No visible selector: the detection stands, it just has no target.
+        let plain = classify(&probe("Just a moment...", "Checking your browser")).unwrap();
+        assert_eq!(plain.selector, None);
+        assert_eq!((plain.vendor, plain.kind), ("cloudflare", "non-interactive"));
+    }
+
+    #[test]
+    fn rect_and_target_serialize_under_the_documented_names() {
+        let detection = Detection {
+            vendor: "cloudflare",
+            kind: "interactive",
+            signal: "element .cf-turnstile".into(),
+            selector: Some(".cf-turnstile".into()),
+            frame: Some("main".into()),
+            rect_css: Some(RectCss { x: 1.5, y: 2.0, width: 30.0, height: 40.0 }),
+        };
+        let value = serde_json::to_value(outcome(detection, "blocked", "https://a.example/".into(), Duration::ZERO, "handoff")).unwrap();
+        assert_eq!(value["selector"], ".cf-turnstile");
+        assert_eq!(value["frame"], "main");
+        assert_eq!(value["rect_css"], json!({ "x": 1.5, "y": 2.0, "width": 30.0, "height": 40.0 }));
+        assert_eq!(value["waitedMs"], 0);
+    }
+
+    /// A tab whose helpers answer `first`/`rect`/`scrollIntoView`/`frameOffset` from canned data.
+    struct FakeTab {
+        events: tokio::sync::broadcast::Sender<browse_core::PageEvent>,
+        frames: Vec<browse_core::Frame>,
+        elements: std::collections::HashMap<String, std::collections::HashMap<String, Element>>,
+        rects: std::collections::HashMap<String, Value>,
+        offsets: std::collections::HashMap<String, (f64, f64)>,
+    }
+
+    fn frame(id: &str, parent: Option<&str>, document: u64) -> browse_core::Frame {
+        browse_core::Frame {
+            id: FrameId::from(id),
+            parent: parent.map(FrameId::from),
+            url: format!("https://{id}.example/"),
+            name: String::new(),
+            document: DocumentId(document),
+        }
+    }
+
+    fn element(frame: &str, document: u64, token: &str) -> Element {
+        Element { frame: frame.into(), handle: RemoteRef::new(FrameId::from(frame), World::Isolated, DocumentId(document), token) }
+    }
+
+    fn called_method(declaration: &str) -> &str {
+        declaration.split("this.").nth(1).and_then(|rest| rest.split('(').next()).unwrap_or_default()
+    }
+
+    fn called_token(args: &[DriverArg]) -> String {
+        args.iter()
+            .find_map(|arg| match arg {
+                DriverArg::Ref(reference) => Some(reference.token().to_string()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    #[async_trait::async_trait]
+    impl browse_core::CaptureDriver for FakeTab {
+        async fn console(&self) -> browse_core::DriverResult<browse_core::Subscription<browse_core::ConsoleEvent>> {
+            Err(DriverError::Unsupported("console"))
+        }
+        async fn network(&self, _: browse_core::NetworkOptions) -> browse_core::DriverResult<browse_core::Subscription<browse_core::NetworkEvent>> {
+            Err(DriverError::Unsupported("network"))
+        }
+        async fn body(&self, _: &browse_core::RequestId, _: browse_core::BodyKind) -> browse_core::DriverResult<Option<Vec<u8>>> {
+            Ok(None)
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl TabDriver for FakeTab {
+        fn events(&self) -> tokio::sync::broadcast::Receiver<browse_core::PageEvent> {
+            self.events.subscribe()
+        }
+        async fn frames(&self) -> browse_core::DriverResult<Vec<browse_core::Frame>> {
+            Ok(self.frames.clone())
+        }
+        async fn navigate(&self, _: &str, _: Option<&str>) -> browse_core::DriverResult<Option<browse_core::NavigationId>> {
+            Err(DriverError::Unsupported("navigate"))
+        }
+        async fn reload(&self, _: bool) -> browse_core::DriverResult<()> {
+            Err(DriverError::Unsupported("reload"))
+        }
+        async fn traverse_history(&self, _: i32) -> browse_core::DriverResult<bool> {
+            Ok(false)
+        }
+        async fn evaluate(&self, realm: &browse_core::Realm, _: &str, _: CallOptions) -> browse_core::Eval {
+            let document = self.frames.iter().find(|f| f.id == realm.frame).map(|f| f.document).unwrap_or(DocumentId(1));
+            Ok(Ok(Evaluated::Object(RemoteRef::new(realm.frame.clone(), World::Isolated, document, format!("helpers:{}", realm.frame.as_str())))))
+        }
+        async fn call(&self, on: &browse_core::Receiver, declaration: &str, args: &[DriverArg], _: CallOptions) -> browse_core::Eval {
+            let frame = match on {
+                browse_core::Receiver::Ref(reference) => reference.frame.as_str().to_string(),
+                browse_core::Receiver::Global(realm) => realm.frame.as_str().to_string(),
+            };
+            match called_method(declaration) {
+                "first" => {
+                    let selector = args
+                        .first()
+                        .and_then(|arg| match arg {
+                            DriverArg::Json(Value::String(raw)) => serde_json::from_str::<Value>(raw).ok(),
+                            _ => None,
+                        })
+                        .and_then(|spec| spec[0]["v"].as_str().map(str::to_string))
+                        .unwrap_or_default();
+                    match self.elements.get(&frame).and_then(|elements| elements.get(&selector)) {
+                        Some(found) => Ok(Ok(Evaluated::Node(found.handle.clone()))),
+                        None => Ok(Ok(Evaluated::Json(Value::String("none".into())))),
+                    }
+                }
+                "rect" => {
+                    let token = called_token(args);
+                    Ok(Ok(Evaluated::Json(self.rects.get(&token).cloned().unwrap_or(Value::Null))))
+                }
+                "scrollIntoView" => Ok(Ok(Evaluated::Json(Value::Bool(true)))),
+                "frameOffset" => {
+                    let token = called_token(args);
+                    let owner = token.strip_prefix("owner:").unwrap_or(&token);
+                    let (x, y) = self.offsets.get(owner).copied().unwrap_or((0.0, 0.0));
+                    Ok(Ok(Evaluated::Json(json!({ "x": x, "y": y }))))
+                }
+                _ => Ok(Ok(Evaluated::Json(Value::Null))),
+            }
+        }
+        async fn release(&self, _: Vec<RemoteRef>) {}
+        async fn adopt(&self, _: &RemoteRef, _: World) -> browse_core::DriverResult<RemoteRef> {
+            Err(DriverError::Unsupported("adopt"))
+        }
+        async fn frame_element(&self, child: &FrameId) -> browse_core::DriverResult<RemoteRef> {
+            let id = child.as_str();
+            let owner = self
+                .frames
+                .iter()
+                .find(|f| f.id.as_str() == id)
+                .and_then(|f| f.parent.clone())
+                .unwrap_or_else(|| FrameId::from("main"));
+            let document = self.frames.iter().find(|f| f.id == owner).map(|f| f.document).unwrap_or(DocumentId(1));
+            Ok(RemoteRef::new(owner, World::Isolated, document, format!("owner:{id}")))
+        }
+        async fn content_frame(&self, _: &RemoteRef) -> browse_core::DriverResult<Option<FrameId>> {
+            Ok(None)
+        }
+        async fn set_files(&self, _: &RemoteRef, _: &[std::path::PathBuf]) -> browse_core::DriverResult<()> {
+            Err(DriverError::Unsupported("set_files"))
+        }
+        async fn pointer(&self, _: browse_core::PointerEvent) -> browse_core::DriverResult<()> {
+            Ok(())
+        }
+        async fn key(&self, _: browse_core::KeyEvent) -> browse_core::DriverResult<()> {
+            Ok(())
+        }
+        async fn insert_text(&self, _: &str) -> browse_core::DriverResult<()> {
+            Ok(())
+        }
+        async fn drag(&self, _: (f64, f64), _: (f64, f64), _: &[browse_core::PointerStep], _: browse_core::Modifiers) -> browse_core::DriverResult<browse_core::DragOutcome> {
+            Ok(browse_core::DragOutcome::NotDraggable)
+        }
+        async fn answer_dialog(&self, _: bool, _: Option<&str>) -> browse_core::DriverResult<()> {
+            Err(DriverError::NoDialog)
+        }
+        async fn viewport(&self) -> browse_core::DriverResult<browse_core::Viewport> {
+            Err(DriverError::Unsupported("viewport"))
+        }
+        async fn screenshot(&self, _: browse_core::Screenshot) -> browse_core::DriverResult<browse_core::Image> {
+            Err(DriverError::Unsupported("screenshot"))
+        }
+        fn capture(&self) -> &dyn browse_core::CaptureDriver {
+            self
+        }
+    }
+
+    fn fake(frames: Vec<browse_core::Frame>) -> FakeTab {
+        FakeTab {
+            events: tokio::sync::broadcast::channel(8).0,
+            frames,
+            elements: std::collections::HashMap::new(),
+            rects: std::collections::HashMap::new(),
+            offsets: std::collections::HashMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_challenge_rect_is_the_bounding_client_rect_in_page_pixels() {
+        let mut tab = fake(vec![frame("main", None, 1)]);
+        tab.elements.entry("main".into()).or_default().insert("#challenge-form".into(), element("main", 1, "el-main"));
+        tab.rects.insert("el-main".into(), json!({ "x": 12.5, "y": 8.0, "width": 200.0, "height": 60.0 }));
+        let page = TabPage::attach(1, Arc::new(tab)).await.unwrap();
+
+        let (found, rect) = target(&page, "#challenge-form").await.unwrap();
+        assert_eq!(found, "main");
+        assert_eq!(rect, RectCss { x: 12.5, y: 8.0, width: 200.0, height: 60.0 });
+    }
+
+    #[tokio::test]
+    async fn a_selector_only_the_iframe_has_falls_back_to_the_frame_owner_chain() {
+        let mut tab = fake(vec![frame("main", None, 1), frame("child", Some("main"), 2)]);
+        tab.elements.entry("child".into()).or_default().insert(".cf-turnstile".into(), element("child", 2, "el-child"));
+        tab.rects.insert("el-child".into(), json!({ "x": 10.0, "y": 20.0, "width": 100.0, "height": 50.0 }));
+        tab.offsets.insert("child".into(), (30.0, 40.0));
+        let page = TabPage::attach(1, Arc::new(tab)).await.unwrap();
+
+        let (found, rect) = target(&page, ".cf-turnstile").await.unwrap();
+        assert_eq!(found, "child");
+        assert_eq!(rect, RectCss { x: 40.0, y: 60.0, width: 100.0, height: 50.0 });
+    }
+
+    #[tokio::test]
+    async fn a_vanished_selector_keeps_the_detection_and_drops_the_target() {
+        let page = TabPage::attach(1, Arc::new(fake(vec![frame("main", None, 1)]))).await.unwrap();
+        let mut probed = probe("Just a moment...", "Checking your browser");
+        probed.visible_selectors = vec![".cf-turnstile".into()];
+        let filled = with_target(&page, classify(&probed).unwrap()).await;
+        assert_eq!((filled.vendor, filled.kind), ("cloudflare", "interactive"));
+        assert_eq!(filled.selector.as_deref(), Some(".cf-turnstile"));
+        assert_eq!(filled.frame, None);
+        assert_eq!(filled.rect_css, None);
     }
 }
