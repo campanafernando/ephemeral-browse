@@ -31,6 +31,8 @@ mod drivers_tests;
 mod lifecycle_tests;
 #[path = "surface_tests.rs"]
 mod surface_tests;
+#[path = "lease_tests.rs"]
+mod lease_tests;
 
 struct Harness {
     handle: RelayHandle,

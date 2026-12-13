@@ -81,6 +81,25 @@ stripping, no build step).
 The scenarios serve a fixture site on `127.0.0.1:4510` (and `localhost:4510` as a second origin). Add a scenario by
 appending to `scenarios` in `scenarios.ts`; tag it `soak` if it's safe to run beside other agents.
 
+### Federation `lease-race` (fork addition)
+
+`lease-race` (tag `lease`, not `soak`) exercises the fork's generic `lease`
+tool: four owners race `acquire` on one numeric tab — exactly one wins, the
+losers get errors naming the holder and its fencing number, the winner
+renews and releases, and the next `acquire` gets fencing+1. `lease` is
+advisory in v0 (no other tool checks it), with `ttlSeconds` 1–3600 (default
+60), fencing monotonic per tab, state lost on relay restart, and `owner` as
+an explicit label with no session identity. See `../docs/federation-v0.md`.
+
+```sh
+BROWSE_STRESS_BINARY=<built rust browse> node stress/run-scenarios.ts --only lease-race
+```
+
+The built Rust binary is mandatory: the default TS CLI (`cli/dist/cli.mjs`)
+has no `lease` tool. This scenario needs a real browser on a stress box; the
+local gate is the cargo unit tests plus the MCP protocol tests
+(`cargo test -p browse-relay`, `cargo test -p browse --test mcp_protocol`).
+
 **Soak chaos events:** `relay-kill9` (kill -9; the next call restarts it), `sw-stop` (terminates the extension's
 service worker), `close-agent-tabs`, `close-windows`, `chrome-restart`, `network-drop` (iptables drops ports 80, 443
 and 53 for 10 to 25 s), `session-delete` (mid-task), `mcp-kill` (an agent's MCP server dies), `tabs-cleanup`,

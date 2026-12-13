@@ -400,4 +400,43 @@ export const scenarios: Scenario[] = [
     assert((out.data?.warnings ?? []).some((w: string) => w.includes("files.write")), `no truncation note: ${j(out.data?.warnings)}`)
     return { ms, chars: out.text.length }
   } },
+  { name: "lease-race", tags: ["lease"], timeoutMs: 60_000, run: async ({ client, session }) => {
+    // Four owners race to lease one tab by its numeric id (a chosen id would hit the busy guard concurrently):
+    // exactly one wins, the losers are refused naming the winner, and fencing only ever moves on a new grant.
+    // Needs the Rust binary (BROWSE_STRESS_BINARY): the TS CLI has no `lease` tool.
+    let tab: number | undefined
+    try {
+      const opened = await client.call("tabs", { action: "new", id: session })
+      assert(!opened.isError, `tabs new: ${opened.text.slice(0, 200)}`)
+      tab = opened.data?.tab
+      assert(typeof tab === "number", `no numeric tab id: ${j(opened.data)}`)
+      const owners = ["w0", "w1", "w2", "w3"]
+      const results = await Promise.all(owners.map((owner) => client.call("lease", { action: "acquire", tab, owner, ttlSeconds: 30 })))
+      const won = results.map((result, i) => ({ owner: owners[i], result })).filter((entry) => !entry.result.isError)
+      assert(won.length === 1, `expected exactly one winner: ${j(results.map((r) => ({ isError: r.isError, text: r.text.slice(0, 120) })))}`)
+      const { owner: winner, result: win } = won[0]
+      const fencing = win.data?.fencing
+      assert(typeof fencing === "number", `winner has no fencing: ${j(win.data)}`)
+      for (const [i, result] of results.entries()) {
+        if (owners[i] === winner) continue
+        assert(result.isError && /leased by w\d/.test(result.text) && result.text.includes(`leased by ${winner}`) && result.text.includes(`fencing ${fencing}`), `${owners[i]}: ${result.text.slice(0, 200)}`)
+      }
+      const loser = owners.find((owner) => owner !== winner)!
+      const status = await client.call("lease", { action: "status", tab })
+      assert(!status.isError && status.data?.held === true && status.data?.owner === winner && status.data?.fencing === fencing, `status: ${status.text.slice(0, 200)}`)
+      assert((await client.call("lease", { action: "renew", tab, owner: loser })).isError, "a loser renewed the lease")
+      assert((await client.call("lease", { action: "release", tab, owner: loser })).isError, "a loser released the lease")
+      const renewed = await client.call("lease", { action: "renew", tab, owner: winner })
+      assert(!renewed.isError && renewed.data?.fencing === fencing, `winner renew: ${renewed.text.slice(0, 200)}`)
+      const released = await client.call("lease", { action: "release", tab, owner: winner })
+      assert(!released.isError && released.data?.held === false, `winner release: ${released.text.slice(0, 200)}`)
+      const second = await client.call("lease", { action: "acquire", tab, owner: loser, ttlSeconds: 30 })
+      assert(!second.isError && second.data?.fencing === fencing + 1, `second grant: ${second.text.slice(0, 200)}`)
+      assert(!(await client.call("lease", { action: "release", tab, owner: loser })).isError, "second owner release")
+      return { tab, winner, fencing }
+    } finally {
+      // The runner's session_delete won't close this plain tab, so close it here on every path.
+      if (tab !== undefined) await client.call("tabs", { action: "close", tab }).catch(() => undefined)
+    }
+  } },
 ]

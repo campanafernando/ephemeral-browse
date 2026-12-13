@@ -1,14 +1,14 @@
 //! The relay's own tools: tabs, handoff, demonstrate, status and settings.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, bail};
 use async_trait::async_trait;
 use browse_core::{TabOptions, Tool, ToolContext, ToolOutput, ToolSpec};
 use serde_json::{Value, json};
 
-use crate::relay::{Owner, Relay};
+use crate::relay::{LeaseView, Owner, Relay};
 use crate::serve::RELAY;
 
 fn relay() -> anyhow::Result<Arc<Relay>> {
@@ -305,6 +305,130 @@ async fn handoff_tab(relay: &Arc<Relay>, args: &Value) -> anyhow::Result<i64> {
     Ok(tab)
 }
 
+/// The `owner` a lease action runs as: required (non-empty, at most 128 characters) for acquire/renew/release.
+fn lease_owner(args: &Value, action: &str) -> anyhow::Result<String> {
+    match string(args, "owner") {
+        Some(owner) if owner.chars().count() <= 128 => Ok(owner),
+        _ => bail!("owner is required for {action}: a non-empty string like \"worker-1\""),
+    }
+}
+
+/// The `ttlSeconds` of a lease action, when given: a whole number of seconds, 1 to 3600.
+fn lease_ttl(args: &Value) -> anyhow::Result<Option<Duration>> {
+    match args.get("ttlSeconds") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => match value.as_u64().filter(|seconds| (1..=3600).contains(seconds)) {
+            Some(seconds) => Ok(Some(Duration::from_secs(seconds))),
+            None => bail!("ttlSeconds must be a whole number of seconds, 1 to 3600 (it defaults to 60); got {value}"),
+        },
+    }
+}
+
+fn lease_expires_in_ms(view: &LeaseView, now: Instant) -> u64 {
+    view.expires_at.map_or(0, |expires_at| expires_at.saturating_duration_since(now).as_millis() as u64)
+}
+
+fn lease_value(action: &str, view: &LeaseView, now: Instant) -> Value {
+    json!({
+        "action": action,
+        "tab": view.tab,
+        "held": view.owner.is_some(),
+        "owner": view.owner,
+        "fencing": view.fencing,
+        "ttlSeconds": view.ttl.map(|ttl| ttl.as_secs()),
+        "expiresInMs": lease_expires_in_ms(view, now),
+    })
+}
+
+fn lease_entry(view: &LeaseView, now: Instant) -> Value {
+    json!({
+        "tab": view.tab,
+        "owner": view.owner,
+        "fencing": view.fencing,
+        "ttlSeconds": view.ttl.map(|ttl| ttl.as_secs()),
+        "expiresInMs": lease_expires_in_ms(view, now),
+    })
+}
+
+struct LeaseTool;
+
+#[async_trait]
+impl Tool for LeaseTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "lease".into(),
+            description: "Coordinate one writer per tab among workers: acquire/renew/release/status/list a short-lived lease on a tab, with a fencing number that increases on every new grant. Held by another owner, acquire fails naming the holder, fencing and when it expires. A lease is advisory in v0: other tools don't check it, and it's lost when the relay restarts.".into(),
+            input_schema: object(
+                json!({
+                    "action": { "type": "string", "enum": ["acquire", "renew", "release", "status", "list"] },
+                    "tab": browse_core::tab_schema(),
+                    "owner": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Required for acquire/renew/release: your worker label, e.g. \"worker-1\". Ignored by status/list." },
+                    "ttlSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "acquire/renew: lease length in seconds. Defaults to 60 (renew: the stored ttl). Ignored by release/status/list." },
+                }),
+                &[],
+            ),
+            output_schema: Some(browse_core::output_schema(
+                json!({
+                    "action": { "type": "string" },
+                    "tab": { "type": "integer" },
+                    "held": { "type": "boolean" },
+                    "owner": { "type": ["string", "null"] },
+                    "fencing": { "type": ["integer", "null"] },
+                    "expiresInMs": { "type": "integer" },
+                    "ttlSeconds": { "type": ["integer", "null"] },
+                    "leases": { "type": "array" },
+                }),
+                &["action"],
+            )),
+        }
+    }
+
+    async fn call(&self, _ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
+        let relay = relay()?;
+        let Some(action) = string(&args, "action") else {
+            bail!("action is required: use acquire, renew, release, status or list");
+        };
+        if action == "list" {
+            let now = Instant::now();
+            let leases = {
+                let mut st = relay.st();
+                st.leases.list(now)
+            };
+            let leases: Vec<Value> = leases.iter().map(|view| lease_entry(view, now)).collect();
+            return Ok(json_output(json!({ "action": "list", "leases": leases })));
+        }
+        if !matches!(action.as_str(), "acquire" | "renew" | "release" | "status") {
+            bail!("Unknown action {action:?}: use acquire, renew, release, status or list");
+        }
+        // Lease bookkeeping deliberately does not note the call on the tab (no idle-reset, no busy marking):
+        // polling `status` must not keep a tab alive.
+        let owner = if matches!(action.as_str(), "acquire" | "renew" | "release") { Some(lease_owner(&args, &action)?) } else { None };
+        let ttl = if matches!(action.as_str(), "acquire" | "renew") { lease_ttl(&args)? } else { None };
+        let Some(tab_value) = args.get("tab").filter(|value| !value.is_null()) else {
+            bail!(browse_core::MISSING_TAB);
+        };
+        let tab = picked_tab(&relay, tab_value)?;
+        relay.await_tab(tab).await;
+        relay.usable_tab(tab)?;
+        let now = Instant::now();
+        let result = {
+            let mut st = relay.st();
+            if !st.tabs.get(&tab).is_some_and(|t| !t.closing) {
+                Err(format!("Tab {tab} isn't a browse tab: browse didn't open it and the user didn't lend it. Open one with navigate (without tab), or list the tabs you can use with tabs."))
+            } else {
+                match action.as_str() {
+                    "acquire" => st.leases.acquire(tab, owner.as_deref().unwrap_or_default(), ttl.unwrap_or(Duration::from_secs(60)), now),
+                    "renew" => st.leases.renew(tab, owner.as_deref().unwrap_or_default(), ttl, now),
+                    "release" => st.leases.release(tab, owner.as_deref().unwrap_or_default(), now),
+                    _ => Ok(st.leases.status(tab, now)),
+                }
+            }
+        };
+        let view = result.map_err(anyhow::Error::msg)?;
+        Ok(json_output(lease_value(&action, &view, now)))
+    }
+}
+
 struct HandoffTool;
 
 #[async_trait]
@@ -463,5 +587,6 @@ pub fn tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(HandoffTool),
         Arc::new(DemonstrateTool),
         Arc::new(SettingsTool),
+        Arc::new(LeaseTool),
     ]
 }

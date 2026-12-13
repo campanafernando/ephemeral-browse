@@ -187,6 +187,24 @@ actionable `json_ld` error (fix); drain-before-export for the HAR
 finalize race (fix2, `f899fa8`); actionable invalid field-selector error
 (fix3b, `bdd22a5`; recheck E2E 7/7). Details/evidence: `docs/limits-stress.md` §6.
 
+### Post-v1 addendum — federation `lease` (branch `federation-mcp`)
+
+One MCP only: the same `browse mcp` binary/config (no wrapper/service/Docker
+change). The generic `lease` tool joins the relay toolset
+(`acquire`/`renew`/`release`/`status`/`list`; Plain + Execute surfaces), so
+relay tools go 5 → 6 and the counts quoted above are **superseded**:
+fork linked 33 → 34, Plain 31 → 32, Execute 5 → 6, all_mcp 32 → 33 (`pdf`
+off). The 26 upstream tools (§4) remain intact; `lease` is the 6th fork
+addition. Lease state is in relay memory beside the tab registry (§5):
+`ttlSeconds` 1–3600 (default 60), `fencing` monotonic per tab on each new
+grant, advisory only (no other tool checks it in v0), lost on relay restart,
+`owner` an explicit label with no session identity. This does not change the
+§5 concurrency model (chosen-id busy guard, numeric-tab interleave) — races
+use numeric tab ids. Stress: `lease-race` via the built Rust binary only
+(`BROWSE_STRESS_BINARY=<built rust browse> node stress/run-scenarios.ts
+--only lease-race`); the default TS CLI has no `lease`. See
+`docs/federation-v0.md`.
+
 ## 8. License / trademark
 
 MIT permits fork/rename/sublicense keeping copyright + permission notice

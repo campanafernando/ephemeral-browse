@@ -238,9 +238,12 @@ impl Relay {
             let previous = st.tabs.remove(&tab);
             if let Some(previous) = &previous
                 && previous.target_id != target_id
-                && let Some(mut handoff) = st.handoffs.remove(&tab)
             {
-                handoff.done.take().map(|done| done.send("closed"));
+                // A different page now holds this relay id: its lease goes with the old page (fencing is kept).
+                st.leases.purge_tab(tab);
+                if let Some(mut handoff) = st.handoffs.remove(&tab) {
+                    handoff.done.take().map(|done| done.send("closed"));
+                }
             }
             let kept_chosen = previous.as_ref().and_then(|t| t.chosen.clone());
             // The same page attached again (a renewed debugger) keeps its event stream, driver/CDP handle and state.
@@ -330,6 +333,7 @@ impl Relay {
             let mut st = self.st();
             let removed = st.tabs.remove(&tab);
             st.presented.remove(&tab);
+            st.leases.purge_tab(tab);
             if let Some(direct) = removed.as_ref().and_then(Tab::direct) {
                 if let Some(observer) = &direct.observer {
                     observer.abort();

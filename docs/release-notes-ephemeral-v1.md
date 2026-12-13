@@ -6,6 +6,15 @@
 > release. One clearly-marked T8 sentence slot remains for the diagnostic
 > lane that runs before tagging.
 
+> **Post-v1 addendum — federation `lease`:** this note is the frozen
+> `ephemeral-v1` record (Rust identical to `bdd22a5`, binary sha256 above).
+> Branch `federation-mcp` adds the generic `lease` tool as a 6th fork
+> addition on the same `browse mcp` binary — it is **not** in that frozen
+> binary. With it, the counts below are superseded: fork linked 33 → 34,
+> Plain 31 → 32, Execute 5 → 6, all_mcp 32 → 33 (`pdf` off; the 26 upstream
+> tools remain intact). See `docs/federation-v0.md` and "Post-v1 addendum"
+> below. No performance claim is made for either slice.
+
 > Fork addendum (ephemeral-browse): describes modifications to upstream `anomalyco/browse` @ `8901003`. Upstream code and documentation remain under the MIT License in `LICENSE` (© 2025 opencode). This addendum © 2026 ephemeral-browse contributors, MIT License.
 
 Unofficial fork release of the upstream `browse` MCP server/relay, based on
@@ -194,6 +203,21 @@ Go back to the upstream 0.3.1 binary — nothing needs migration:
 
 (Fork-side rollback of a bad GitHub tag/release: `checklist.md` §Rollback.)
 
+## Post-v1 addendum — federation `lease` (branch `federation-mcp`, not in the frozen v1 binary)
+
+One MCP only: the same `browse mcp` binary/config exposes `lease`; no wrapper,
+service or Docker change (rebuild/replace the binary to ship).
+
+| Tool | What it does | Key limits (v0) |
+|---|---|---|
+| `lease` | `acquire`/`renew`/`release`/`status`/`list` one writer per tab for N workers; `fencing` increments on every new grant and is monotonic per tab | `ttlSeconds` 1–3600, default 60; advisory only — no other tool checks it in v0; in-memory, lost on relay restart (fencing resets); `owner` is an explicit label, no session identity |
+
+Counts with `lease` (`pdf` off): linked 34, Plain 32, Execute 6, all_mcp 33
+(superseding the 33/31/5/32 quoted in the v1 sections above). Stress:
+`lease-race` needs the built Rust binary —
+`BROWSE_STRESS_BINARY=<built rust browse> node stress/run-scenarios.ts --only lease-race`
+(the default TS CLI has no `lease`); local gate = cargo unit + MCP tests.
+
 ## Known limitations (v1, declared)
 
 - **Jobs are in-memory and lost on relay restart** (`scrape.rs:1-4`: "Jobs live
@@ -204,7 +228,9 @@ Go back to the upstream 0.3.1 binary — nothing needs migration:
 - **Lease scope = the 5 new tools only.** One scrape job per tab is enforced
   among `extract`/`network_har`/`download`; legacy page tools on the same tab
   may still interleave (unchanged upstream behaviour, `scrape.rs:2-4`).
-  Operating rule in v1: 1 tab per scrape job, by agent discipline too.
+  Operating rule in v1: 1 tab per scrape job, by agent discipline too. (The
+  post-v1 generic `lease` above is separate and advisory: it enforces nothing
+  in v0.)
 - **`download` is same-origin only, ≤ 5 MiB**, in-page fetch with no custom
   headers/cookies (`scrape.rs:1299-1304,1591`). Cross-origin targets need
   `navigate` to that origin first, and only within upstream allowlist rules.

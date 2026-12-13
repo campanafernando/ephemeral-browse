@@ -23,8 +23,9 @@ Developer Edition and Firefox Nightly (beta, directly over WebDriver BiDi, no ex
 This repository is an unofficial fork of `anomalyco/browse` 0.3.1 @ `8901003`
 (MIT, see `LICENSE`). The upstream extension, protocol v3 and `OPENCODE_BROWSER_*`
 env vars are unchanged in v1; only the Rust engine/MCP/relay binary differs.
-The 26 visible upstream tools are preserved byte-identical. Five scrape/job
-tools are added on top:
+The 26 visible upstream tools are preserved byte-identical. Six tools are added
+on top — five scrape/job tools, plus the generic `lease` tool (see
+[federation-v0](docs/federation-v0.md)):
 
 | Tool | What it does | Surface / limits |
 |---|---|---|
@@ -33,6 +34,24 @@ tools are added on top:
 | `download` | Same-origin file download into file roots via in-page fetch, atomic `.part` + rename, sha256 returned | Plain; same-origin only, ≤5 MiB |
 | `job_status` | Scrape-job status by `job_id` (`running\|completed\|failed\|cancelled\|input_required`) | Plain + Execute; in-memory, last 128 |
 | `job_cancel` | Cooperative cancel of a running scrape job (idempotent on finished jobs) | Plain + Execute |
+| `lease` | Coordinate one writer per tab among workers: `acquire`/`renew`/`release`/`status`/`list` a short-lived lease on a tab, with a `fencing` number that increases on every new grant | Plain + Execute; `ttlSeconds` 1–3600, default 60; advisory only, in-memory (lost on relay restart) |
+
+`lease` semantics (v0): `acquire` grants if the tab is free, expired, or already
+held by the same `owner` (same-owner acquire renews, fencing unchanged); every
+new grant increments `fencing`, which is monotonic per tab for the life of the
+relay and is never reused. `renew` and `release` work only for the current
+owner (`release` on a free/expired tab is an idempotent success); `status`
+reports held/free with owner, fencing and `expiresInMs`; `list` shows all
+active leases. A lease is **advisory only in v0**: no other tool checks it, so a
+worker that ignores `lease` can still write to the tab. Leases live in relay
+memory and are lost on relay restart (fencing then resets — do not compare
+fencing numbers across restarts). `owner` is an explicit caller-supplied label;
+there is no session identity in v0. The same `browse mcp` binary/config exposes
+it — no wrapper, service or Docker change; rebuild/replace the binary to ship.
+
+Tool counts (`pdf` Labs off): before `lease`, linked 33, Plain 31, Execute 5,
+all_mcp 32; with `lease`, linked 34, Plain 32, Execute 6, all_mcp 33. The 26
+upstream tools remain intact; `lease` is the 6th fork addition.
 
 ### Build from source (fork)
 
@@ -52,6 +71,8 @@ auto-update for this fork in v1.
 Known v1 limitations: scrape jobs live in memory and are lost on relay
 restart; the per-tab lease covers only the five new tools (legacy tools on
 the same tab may still interleave); `download` is same-origin only (≤5 MiB).
+The generic `lease` tool is likewise advisory in v0 and in-memory (lost on
+relay restart, fencing resets then); it does not stop a worker that ignores it.
 
 ### Attribution / license
 
@@ -61,7 +82,7 @@ opencode — see `LICENSE`, kept intact. This fork is not official and is not
 affiliated with or endorsed by Anomaly/opencode. Upstream documentation
 follows below, unchanged.
 
-Fork docs: [scope-v1](docs/scope-v1.md) · [release notes (ephemeral-v1)](docs/release-notes-ephemeral-v1.md) · [research-code](docs/research-code.md) · [research-web](docs/research-web.md) · [limits-stress](docs/limits-stress.md).
+Fork docs: [scope-v1](docs/scope-v1.md) · [release notes (ephemeral-v1)](docs/release-notes-ephemeral-v1.md) · [research-code](docs/research-code.md) · [research-web](docs/research-web.md) · [limits-stress](docs/limits-stress.md) · [federation-v0](docs/federation-v0.md).
 
 Attribution and license: see [NOTICE](NOTICE) and [LICENSE](LICENSE).
 

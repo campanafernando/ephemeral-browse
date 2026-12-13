@@ -372,3 +372,104 @@ fn mcp_serves_its_instructions_as_a_skill_or_as_instructions() {
     assert_eq!(legacy.request("skills/list", json!({}))["skills"][0]["uri"], "skill://browse/SKILL.md");
     let _ = std::fs::remove_dir_all(&home);
 }
+
+/// The generic `lease` tool over MCP: two clients (two owners) coordinate one writer per tab on a numeric tab
+/// id. The loser is refused naming the holder and fencing; the winner alone renews and releases.
+#[test]
+fn lease_tool_coordinates_one_writer_per_tab_across_mcp_clients() {
+    let home: PathBuf = std::env::temp_dir().join(format!("browse-mcp-lease-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    let paths = Paths::rooted(home.clone());
+    let port = free_port();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+
+    let relay = Guard(
+        Command::new(env!("CARGO_BIN_EXE_browse"))
+            .arg("serve")
+            .env("OPENCODE_BROWSER_HOME", &home)
+            .env("OPENCODE_BROWSER_PORT", port.to_string())
+            .env("OPENCODE_BROWSER_UPDATE_CHECK", "0")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("browse serve starts"),
+    );
+    let running = || runtime.block_on(async { browse_relay::client::request(port, "GET", "/version", &[], None, Duration::from_secs(1)).await.is_ok() });
+    wait_for("the relay", Duration::from_secs(15), running);
+    let relay_token = format!("Bearer {}", std::fs::read_to_string(paths.relay_token()).unwrap().trim());
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let (_lend, lends) = mpsc::unbounded_channel();
+    runtime.spawn(fake_extension(port, paths, "lease-test", seen, lends));
+    let connected = || {
+        let body = serde_json::to_vec(&json!({ "name": "status", "arguments": {} })).unwrap();
+        runtime.block_on(async {
+            let output = browse_relay::client::request(port, "POST", "/tools/call", &[("Authorization", relay_token.as_str())], Some(&body), Duration::from_secs(5)).await.unwrap();
+            output.json().is_some_and(|v| v["content"][0]["text"].as_str().is_some_and(|t| t.contains("\"connected\":true")))
+        })
+    };
+    wait_for("the extension to connect", Duration::from_secs(15), connected);
+
+    let mut alpha = Mcp::start(&home, port);
+    let mut beta = Mcp::start(&home, port);
+    for client in [&mut alpha, &mut beta] {
+        let discover = client.request("server/discover", json!({ "_meta": modern_meta() }));
+        assert_eq!(discover["resultType"], "complete", "{discover}");
+    }
+    let call = |client: &mut Mcp, name: &str, arguments: Value| client.request("tools/call", json!({ "name": name, "arguments": arguments, "_meta": modern_meta() }));
+
+    let opened = text(&call(&mut alpha, "tabs", json!({ "action": "new", "group": "alpha" })));
+    let tab = opened["tab"].as_i64().unwrap_or_else(|| panic!("no tab id in {opened}"));
+
+    // Both clients see the lease tool, with its five actions.
+    for client in [&mut alpha, &mut beta] {
+        let listed = client.request("tools/list", json!({ "_meta": modern_meta() }));
+        let lease = listed["tools"].as_array().and_then(|tools| tools.iter().find(|tool| tool["name"] == "lease")).unwrap_or_else(|| panic!("no lease tool in {listed}"));
+        assert_eq!(lease["inputSchema"]["properties"]["action"]["enum"], json!(["acquire", "renew", "release", "status", "list"]), "{lease}");
+    }
+
+    let acquired = text(&call(&mut alpha, "lease", json!({ "action": "acquire", "tab": tab, "owner": "worker-1", "ttlSeconds": 60 })));
+    assert_eq!(acquired["tab"], tab, "{acquired}");
+    assert_eq!(acquired["held"], json!(true), "{acquired}");
+    assert_eq!(acquired["owner"], json!("worker-1"), "{acquired}");
+    assert_eq!(acquired["fencing"], json!(1), "{acquired}");
+    let expires = acquired["expiresInMs"].as_u64().unwrap();
+    assert!(expires > 0 && expires <= 60_000, "{acquired}");
+
+    // The other owner is refused, naming the holder and its fencing.
+    let contested = call(&mut beta, "lease", json!({ "action": "acquire", "tab": tab, "owner": "worker-2", "ttlSeconds": 60 }));
+    assert_eq!(contested["isError"], json!(true), "{contested}");
+    let message = contested["content"][0]["text"].as_str().unwrap_or_default();
+    assert!(message.contains("worker-1") && message.contains("fencing 1"), "{message}");
+
+    let status = text(&call(&mut beta, "lease", json!({ "action": "status", "tab": tab })));
+    assert_eq!(status["held"], json!(true), "{status}");
+    assert_eq!(status["owner"], json!("worker-1"), "{status}");
+    assert_eq!(status["fencing"], json!(1), "{status}");
+    let expires = status["expiresInMs"].as_u64().unwrap();
+    assert!(expires > 0 && expires <= 60_000, "{status}");
+
+    let renewed = text(&call(&mut alpha, "lease", json!({ "action": "renew", "tab": tab, "owner": "worker-1", "ttlSeconds": 30 })));
+    assert_eq!(renewed["fencing"], json!(1), "{renewed}");
+    assert_eq!(renewed["ttlSeconds"], json!(30), "{renewed}");
+    assert!(renewed["expiresInMs"].as_u64().unwrap() <= 30_000, "{renewed}");
+
+    let refused = call(&mut beta, "lease", json!({ "action": "release", "tab": tab, "owner": "worker-2" }));
+    assert_eq!(refused["isError"], json!(true), "{refused}");
+
+    let released = text(&call(&mut alpha, "lease", json!({ "action": "release", "tab": tab, "owner": "worker-1" })));
+    assert_eq!(released["held"], json!(false), "{released}");
+    assert_eq!(released["fencing"], json!(1), "{released}");
+
+    let second = text(&call(&mut beta, "lease", json!({ "action": "acquire", "tab": tab, "owner": "worker-2", "ttlSeconds": 60 })));
+    assert_eq!(second["fencing"], json!(2), "{second}");
+    assert_eq!(second["owner"], json!("worker-2"), "{second}");
+
+    let closed = text(&call(&mut beta, "tabs", json!({ "action": "close", "tab": tab })));
+    assert_eq!(closed["closed"], json!([tab]), "{closed}");
+
+    drop(beta);
+    drop(alpha);
+    drop(relay);
+    let _ = std::fs::remove_dir_all(&home);
+}

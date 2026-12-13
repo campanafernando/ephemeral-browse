@@ -948,6 +948,11 @@ async fn housekeeping(relay: Arc<Relay>) {
             last_orphans = now;
             sweep_clients(&relay).await;
         }
+        // Lease expiry is lazy (every lease op checks first); this sweep is hygiene only.
+        let expired = { relay.st().leases.sweep(Instant::now()) };
+        if expired > 0 {
+            rlog!("lease.expired", count = expired);
+        }
         if now - last_memory >= Duration::from_secs(60) {
             last_memory = now;
             release_memory_soon();

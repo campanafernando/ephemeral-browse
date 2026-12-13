@@ -162,3 +162,29 @@ absence by grep (export now exists in fork); tool-count surfaces confirmed
 by execution since (26/31/32 hashes). Toolchain install costs were
 estimates in the design lane; CP0 later measured the real build
 (see `docs/scope-v1.md`).
+
+## 9. Post-v1 addendum — federation `lease` + `lease-race` (branch `federation-mcp`)
+
+Superseded numbers: the counts in §1 (50 scenarios), §4 row 5.8 (26-tool
+regression) and §8 (26/31/32 hashes) are the v1 record. With the generic
+`lease` tool the fork counts are linked 34, Plain 32, Execute 6, all_mcp 33
+(`pdf` off; was 33/31/5/32), frequently quoted as "26 tools" only for the
+upstream baseline — the 26 upstream tools remain intact and `lease` is the
+6th fork addition. One MCP only (same `browse mcp` binary/config).
+
+New scenario `lease-race` (`stress/scenarios.ts`, tag `lease`, not `soak`):
+four owners race `acquire` on one numeric tab; exactly one wins, losers get
+holder/fencing errors, the winner renews/releases and the next acquire gets
+fencing+1. It proves lease contention only — `lease` is advisory in v0 (no
+other tool checks it), TTL 1–3600 s default 60, fencing monotonic per tab,
+in-memory (lost on relay restart), `owner` with no session identity. Row
+5.2's numeric-tab interleave hypothesis is unchanged by an advisory lease.
+
+```sh
+BROWSE_STRESS_BINARY=<built rust browse> node stress/run-scenarios.ts --only lease-race
+```
+
+The built Rust binary is mandatory — the default TS CLI
+(`cli/dist/cli.mjs`) has no `lease`. `lease-race` needs a real browser on a
+stress box; the local gate is cargo unit + MCP tests. Detail:
+`docs/federation-v0.md`.
