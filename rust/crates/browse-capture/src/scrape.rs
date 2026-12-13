@@ -1565,6 +1565,8 @@ impl Tool for NetworkHarTool {
             async {
                 let req = parse_har(&args)?;
                 let tab = req.tab;
+                // B10: refuse the HAR export before any capture material is read or written.
+                browse_page::refuse_if_password_revealed(&ctx, tab).await?;
                 let dest_label = req.path.clone().unwrap_or_else(|| format!("network-{tab}.har"));
                 let idem = req.idempotency_key.clone().map(|key| (key, dest_label));
                 let is_async = req.is_async;

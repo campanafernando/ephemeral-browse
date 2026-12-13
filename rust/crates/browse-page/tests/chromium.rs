@@ -1776,10 +1776,10 @@ async fn filled_canary_is_scrubbed_from_every_snapshot_mode() {
 // -- T-LEAK-06: eval in the main world after a real fill ----------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn filled_canary_is_scrubbed_from_main_world_eval() {
-    // T-LEAK-06: the eval scrub is world-independent -- reading the filled field in the page's main world
-    // (where page JS itself can read it) still comes back [redacted] through the tool, isolated or main,
-    // plain expression or element function.
+async fn filled_canary_refuses_main_world_eval_and_scrubs_isolated_eval() {
+    // T-LEAK-06 + B9: reading the filled field in the page's main world is refused outright while the tab
+    // holds a filled secret (main-world script could transform the value past the exact-form redactor);
+    // isolated eval still runs and its read-back comes back [redacted], plain or element function.
     let h = secret_harness!(false, "main");
     let page = h.server.page("/leak-eval-main", "<!doctype html><label>Password <input id=\"pw\" type=\"password\"></label>");
     h.ok("navigate", json!({ "url": page, "waitUntil": "settle" })).await;
@@ -1788,11 +1788,16 @@ async fn filled_canary_is_scrubbed_from_main_world_eval() {
 
     let isolated = h.ok("eval", json!({ "expression": "document.getElementById('pw').value" })).await;
     assert_eq!(isolated, "\"[redacted]\"", "isolated control");
-    let main = h.ok("eval", json!({ "world": "main", "expression": "document.getElementById('pw').value" })).await;
-    assert_eq!(main, "\"[redacted]\"", "T-LEAK-06: main-world eval must be scrubbed");
-    let main_el = h.ok("eval", json!({ "world": "main", "selector": "#pw", "expression": "(el) => el.value" })).await;
-    assert_eq!(main_el, "\"[redacted]\"", "T-LEAK-06: main-world element eval must be scrubbed");
-    assert!(!main.contains(OOPIF_CANARY) && !main_el.contains(OOPIF_CANARY));
+    for args in [
+        json!({ "world": "main", "expression": "document.getElementById('pw').value" }),
+        json!({ "world": "main", "selector": "#pw", "expression": "(el) => el.value" }),
+    ] {
+        let refused = h.call("eval", args.clone()).await;
+        let text = support::text_of(&refused);
+        assert!(refused.is_error, "B9: main-world eval after a fill must refuse: {args} -> {text}");
+        assert!(text.contains("world \"main\" is refused"), "{text}");
+        assert!(!text.contains(OOPIF_CANARY), "{text}");
+    }
 }
 
 // -- T-RES-07: a redirect commits an evil final URL -----------------------------------------------------

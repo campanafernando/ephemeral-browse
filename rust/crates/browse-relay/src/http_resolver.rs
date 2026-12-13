@@ -7,7 +7,8 @@
 //! (a vault, a file, anything); this client knows no provider, and fails closed on every non-answer: non-200,
 //! timeout, oversized or malformed body, missing/empty value, or an origin that is not a bare http(s) origin.
 //! Error text never carries the response body. When the env var is unset nothing is installed and secret fills
-//! refuse, exactly as before.
+//! refuse, exactly as before. A plain `http://` URL is accepted only for loopback hosts (the co-resident
+//! adapter); any other resolver must be `https://`, because the bearer and the value ride this hop.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,6 +22,17 @@ use url::Url;
 
 pub const URL_ENV: &str = "OPENCODE_BROWSER_SECRET_RESOLVER_URL";
 pub const TOKEN_ENV: &str = "OPENCODE_BROWSER_SECRET_RESOLVER_TOKEN";
+
+/// Whether a parsed URL's host is loopback: `localhost`, any 127.0.0.0/8 address, or `::1`.
+fn is_loopback_host(parsed: &Url) -> bool {
+    use url::Host;
+    match parsed.host() {
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(Host::Domain(domain)) => domain.eq_ignore_ascii_case("localhost"),
+        None => false,
+    }
+}
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_BODY: u64 = 64 * 1024;
@@ -41,6 +53,10 @@ impl HttpSecretResolver {
         let parsed = Url::parse(url.trim()).map_err(|_| anyhow!("the secret resolver URL is not a valid URL"))?;
         if !matches!(parsed.scheme(), "http" | "https") {
             bail!("the secret resolver URL scheme must be http or https");
+        }
+        // Plain http carries the bearer and the secret value unencrypted: loopback hosts only, https elsewhere.
+        if parsed.scheme() == "http" && !is_loopback_host(&parsed) {
+            bail!("a plain http secret resolver URL is only accepted for loopback hosts; use https for any other resolver");
         }
         if !parsed.host_str().is_some_and(|host| !host.is_empty()) {
             bail!("the secret resolver URL names no host");
@@ -349,6 +365,28 @@ mod tests {
         }
         assert!(HttpSecretResolver::new("http://127.0.0.1:9000/resolve", None).is_ok());
         assert!(HttpSecretResolver::new("https://resolver.internal/resolve", Some("t".into())).is_ok());
+    }
+
+    #[test]
+    fn plain_http_resolver_urls_are_loopback_only() {
+        // The bearer and the resolved value ride this hop unencrypted over http: non-loopback http refuses at
+        // construction, https anywhere is fine, and loopback http (the co-resident adapter) stays accepted.
+        for url in [
+            "http://railway.internal/resolve",
+            "http://resolver.internal:9000/resolve",
+            "http://10.0.0.5/resolve",
+            "http://192.168.1.10/resolve",
+            "http://169.254.169.254/resolve",
+            "http://adapter.example/resolve",
+            "http://[fe80::1]/resolve",
+        ] {
+            assert!(HttpSecretResolver::new(url, None).is_err(), "{url} must refuse");
+        }
+        for url in ["http://127.0.0.1:18741/resolve", "http://127.0.0.2/resolve", "http://localhost:18741/resolve", "http://LOCALHOST/resolve", "http://[::1]:18741/resolve"] {
+            assert!(HttpSecretResolver::new(url, None).is_ok(), "{url} must accept");
+        }
+        assert!(HttpSecretResolver::new("https://railway.internal/resolve", Some("t".into())).is_ok());
+        assert!(HttpSecretResolver::new("https://adapter.example/resolve", None).is_ok());
     }
 
     #[test]

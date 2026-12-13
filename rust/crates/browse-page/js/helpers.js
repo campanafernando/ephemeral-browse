@@ -446,6 +446,13 @@
     isFrameOwner(element) {
       return element instanceof HTMLIFrameElement || element instanceof HTMLFrameElement
     },
+    // Live type + visibility of a filled field, for the B10 revealed-password capture guard: a password input
+    // toggled to type "text" by a show-password control reports type "text" here. "notconnected" when gone.
+    inputState(element) {
+      if (!element.isConnected) return "notconnected"
+      const visible = element.checkVisibility ? element.checkVisibility({ visibilityProperty: true }) : true
+      return { type: element instanceof HTMLInputElement ? element.type.toLowerCase() : "", visible: !!visible }
+    },
 
     // Actionability. "ok", "notconnected", or the first missing state: "visible", "enabled", "editable", "stable".
     async checkStates(element, states) {

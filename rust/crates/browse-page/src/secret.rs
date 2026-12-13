@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
-use browse_core::secrets::{SecretRef, SecretRegistry, tab_registry};
+use browse_core::secrets::{PasswordTarget, SecretRef, SecretRegistry, tab_registry};
 use browse_core::{TabId, ToolContext, ToolOutput};
 use serde_json::{Value, json};
 
@@ -39,7 +39,9 @@ pub(crate) async fn fill_secret(ctx: ToolContext, args: Value) -> Result<ToolOut
             // Target first, then the tab check on that element's frame: an invalid target or a refused frame means
             // the resolver is never called.
             let first = target::resolve(&c.page, &c.tab_state, &spec, ResolveOptions { timeout, act: true }).await?;
-            let (frame_url, _) = frame_url_generation(&c.page, &first.element)?;
+            // The frame generation captured before the resolve (TOCTOU): the fill-time re-check refuses on a flip.
+            let (frame_url, generation) = frame_url_generation(&c.page, &first.element)?;
+            let expected_frame = (first.element.frame.clone(), generation);
             check_target(c, &frame_url, &[]).await?;
 
             // Resolve exactly once, even if the fill below retries on a stale element. The resolver's own error
@@ -59,7 +61,7 @@ pub(crate) async fn fill_secret(ctx: ToolContext, args: Value) -> Result<ToolOut
             let registry = tab_registry(&c.ctx, c.page.tab()).await?;
             registry.register(value.expose());
 
-            let label = fill_with_one_stale_retry(c, input, &spec, value.expose(), timeout, force, resolved.origins(), &registry).await?;
+            let label = fill_with_one_stale_retry(c, input, &spec, value.expose(), timeout, force, resolved.origins(), &registry, &expected_frame).await?;
             out.insert("ref".into(), json!(reference.to_string()));
             out.insert("target".into(), label);
             out.insert("filled".into(), json!(format!("[hidden: {chars} characters]")));
@@ -115,7 +117,18 @@ async fn check_target(c: &Ctx, frame_url: &str, origins: &[String]) -> Result<()
 
 /// One fill attempt: re-resolve the target, refuse non-text kinds, wait until editable/reachable, re-check the
 /// frame at fill time, then fill. A stale first attempt is retried once by the caller without re-resolving.
-async fn fill_attempt(c: &Ctx, input: &mut Input<'_>, spec: &Spec, text: &str, timeout: Duration, force: bool, origins: &[String]) -> Result<Value> {
+/// Returns the label and, for a password-typed field, how to find it again (remembered for the B10 guard).
+#[allow(clippy::too_many_arguments)]
+async fn fill_attempt(
+    c: &Ctx,
+    input: &mut Input<'_>,
+    spec: &Spec,
+    text: &str,
+    timeout: Duration,
+    force: bool,
+    origins: &[String],
+    expected_frame: &(String, u64),
+) -> Result<(Value, Option<PasswordTarget>)> {
     let resolved = target::resolve(&c.page, &c.tab_state, spec, ResolveOptions { timeout, act: true }).await?;
     let kind = c.page.call_element(&resolved.element, "kind", vec![], false).await?;
     match kind.as_str().unwrap_or("other") {
@@ -124,12 +137,20 @@ async fn fill_attempt(c: &Ctx, input: &mut Input<'_>, spec: &Spec, text: &str, t
         }
         _ => {}
     }
+    // Live input type: a password field is remembered so captures can refuse while the site shows it in plain text.
+    let live = c.page.call_element(&resolved.element, "inputState", vec![], false).await.unwrap_or(Value::Null);
+    let password_target = live.get("type").and_then(Value::as_str) == Some("password");
     let deadline = Instant::now() + timeout;
     actions::wait_editable(&c.page, &resolved, deadline, force).await?;
     let resolved = actions::ensure_reachable(&c.page, &c.tab_state, input, spec, deadline, force).await?;
     // Re-check at fill time on the element actually about to be filled: a navigation since the first check (or a
-    // re-resolution onto another frame) refuses here, still before any fill call.
-    let (frame_url, _) = frame_url_generation(&c.page, &resolved.element)?;
+    // re-resolution onto another frame) refuses here, still before any fill call. The generation captured before
+    // the resolve must still match: a new document in the same frame (even at the same URL) is a different page
+    // than the one that was checked, so it refuses too (TOCTOU).
+    let (frame_url, generation) = frame_url_generation(&c.page, &resolved.element)?;
+    if generation != expected_frame.1 || resolved.element.frame != expected_frame.0 {
+        bail!("the field's frame changed while the secret was being resolved, so nothing was filled");
+    }
     check_target(c, &frame_url, origins).await?;
     let label = target_label(spec, &resolved.label);
     let state = c.page.call_element(&resolved.element, "fill", vec![v(text)], true).await?;
@@ -143,7 +164,14 @@ async fn fill_attempt(c: &Ctx, input: &mut Input<'_>, spec: &Spec, text: &str, t
         Some("error:notconnected") => bail!("{} was removed from the page while filling it", label),
         _ => {}
     }
-    Ok(label)
+    let target = password_target.then(|| {
+        let (selector, snapshot_ref) = match spec {
+            Spec::Selector(selector) => (Some(selector.clone()), None),
+            Spec::Ref(reference) => (None, Some(reference.clone())),
+        };
+        PasswordTarget { frame: resolved.element.frame.clone(), generation, selector, snapshot_ref }
+    });
+    Ok((label, target))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -156,12 +184,18 @@ async fn fill_with_one_stale_retry(
     force: bool,
     origins: &[String],
     registry: &Arc<SecretRegistry>,
+    expected_frame: &(String, u64),
 ) -> Result<Value> {
     let mut attempt = 0;
     loop {
         attempt += 1;
-        match fill_attempt(c, input, spec, text, timeout, force, origins).await {
-            Ok(label) => return Ok(label),
+        match fill_attempt(c, input, spec, text, timeout, force, origins, expected_frame).await {
+            Ok((label, password_target)) => {
+                if let Some(target) = password_target {
+                    registry.remember_password_target(target);
+                }
+                return Ok(label);
+            }
             Err(error) if attempt == 1 && (crate::page::is_stale(&error) || error.to_string().contains("navigated or re-rendered")) => continue,
             Err(error) => return Err(scrub_error(registry, error)),
         }
@@ -189,6 +223,71 @@ pub(crate) async fn scrub_value(ctx: &ToolContext, tab: TabId, value: &mut Value
         && !registry.is_empty() {
         registry.redact_value(value);
     }
+}
+
+/// The generic refusal while a filled password field is revealed (B10). No element, ref or value detail: the
+/// message must be safe to log and to show any caller.
+pub(crate) const REVEALED_PASSWORD_REFUSAL: &str = "re-mask the password field before capturing: a password field filled on this tab is currently shown in plain text (a show-password toggle is on), and a capture would leak it. Restore the field to a password type (toggle show password off), then capture again.";
+
+/// Whether this tab has any filled secret registered (B9).
+pub(crate) async fn registry_non_empty(ctx: &ToolContext, tab: TabId) -> bool {
+    matches!(tab_registry(ctx, tab).await, Ok(registry) if !registry.is_empty())
+}
+
+/// B10: refuse a capture while a remembered password field is visible with a live `type` other than `password`.
+/// Element handles do not survive a tool call, so each remembered field is re-resolved by its spec and checked
+/// in its remembered frame generation; a field that no longer resolves there is gone and forgotten. Runs before
+/// any capture call; a re-masked or hidden field does not refuse. A live read that fails for a transient reason
+/// fails closed with the same generic refusal.
+pub(crate) async fn refuse_if_password_revealed(ctx: &ToolContext, page: &Arc<TabPage>, tab_state: &crate::state::PageTab) -> Result<()> {
+    let Ok(registry) = tab_registry(ctx, page.tab()).await else { return Ok(()) };
+    for target in registry.password_targets() {
+        let spec = match (&target.selector, &target.snapshot_ref) {
+            (Some(selector), _) => Spec::Selector(selector.clone()),
+            (_, Some(reference)) => Spec::Ref(reference.clone()),
+            (None, None) => {
+                registry.forget_password_target(&target);
+                continue;
+            }
+        };
+        let resolved = match target::resolve(page, tab_state, &spec, ResolveOptions { timeout: Duration::from_secs(2), act: false }).await {
+            Ok(resolved) => resolved,
+            Err(_) => {
+                registry.forget_password_target(&target);
+                continue;
+            }
+        };
+        // Identity, not just resolvability: the same frame at the same generation as when it was filled. A
+        // spec that now lands elsewhere (a new document, a reassigned ref) is a different element; forget it.
+        let generation = page.frame(&resolved.element.frame).map(|frame| frame.generation);
+        if resolved.element.frame != target.frame || generation != Some(target.generation) {
+            registry.forget_password_target(&target);
+            continue;
+        }
+        match page.call_element(&resolved.element, "inputState", vec![], false).await {
+            Ok(state) => {
+                let live_type = state.get("type").and_then(Value::as_str).unwrap_or("");
+                if state.as_str() == Some("notconnected") || live_type.is_empty() {
+                    // Gone, or no longer an input at all: not the filled field any more.
+                    registry.forget_password_target(&target);
+                    continue;
+                }
+                let visible = state.get("visible").and_then(Value::as_bool).unwrap_or(false);
+                if visible && live_type != "password" {
+                    bail!("{REVEALED_PASSWORD_REFUSAL}");
+                }
+            }
+            Err(error) => {
+                let message = format!("{error:#}").to_lowercase();
+                if message.contains("navigated or re-rendered") || message.contains("document changed") || message.contains("notconnected") {
+                    registry.forget_password_target(&target);
+                    continue;
+                }
+                bail!("{REVEALED_PASSWORD_REFUSAL}");
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -325,6 +424,13 @@ mod tests {
         /// no fill (the decoy is never the element this call resolved, so it is never filled either).
         swap_at_kind: Mutex<bool>,
         swapped: AtomicUsize,
+        /// B10 live field state reported by `inputState`; empty type derives from `kind` ("password" iff kind is).
+        live_type: Mutex<String>,
+        live_visible: Mutex<bool>,
+        /// Capture-shaped helper calls (`capture*`) and driver screenshot calls, for "refused before capture".
+        capture_calls: AtomicUsize,
+        /// Driver `evaluate` calls (eval runs), for "refused before eval ran".
+        eval_calls: AtomicUsize,
     }
 
     impl FakeState_ {
@@ -398,6 +504,7 @@ mod tests {
             Ok(false)
         }
         async fn evaluate(&self, realm: &Realm, _: &str, _: CallOptions) -> Eval {
+            self.state.eval_calls.fetch_add(1, Ordering::SeqCst);
             eval_ok(Evaluated::Object(RemoteRef::new(realm.frame.clone(), World::Isolated, self.document_of(realm.frame.as_str()), "helpers")))
         }
         async fn call(&self, on: &Receiver, function: &str, args: &[DriverArg], _: CallOptions) -> Eval {
@@ -435,6 +542,19 @@ mod tests {
                 "frameOffset" => eval_ok(Evaluated::Json(json!({ "x": 0, "y": 0 }))),
                 "hitTest" => eval_ok(Evaluated::Json(json!("done"))),
                 "isFocused" => eval_ok(Evaluated::Json(json!(true))),
+                "inputState" => {
+                    let live = self.state.live_type.lock().unwrap().clone();
+                    let ty = if live.is_empty() {
+                        if self.state.kind == "password" { "password".to_string() } else { self.state.kind.clone() }
+                    } else {
+                        live
+                    };
+                    eval_ok(Evaluated::Json(json!({ "type": ty, "visible": *self.state.live_visible.lock().unwrap() })))
+                }
+                "capture" | "captureWithin" | "captureRef" | "captureSelector" => {
+                    self.state.capture_calls.fetch_add(1, Ordering::SeqCst);
+                    eval_ok(Evaluated::Json(json!({ "nodes": [], "epoch": 0 })))
+                }
                 "fill" => {
                     if self.state.swapped.load(Ordering::SeqCst) > 0 {
                         // The resolved element was swapped out for a decoy before the fill: it is disconnected,
@@ -492,6 +612,7 @@ mod tests {
             Err(DriverError::Unsupported("viewport"))
         }
         async fn screenshot(&self, _: browse_core::Screenshot) -> browse_core::DriverResult<browse_core::Image> {
+            self.state.capture_calls.fetch_add(1, Ordering::SeqCst);
             Err(DriverError::Unsupported("screenshot"))
         }
         fn capture(&self) -> &dyn CaptureDriver {
@@ -604,6 +725,10 @@ mod tests {
             flip_at_stale: Mutex::new(None),
             swap_at_kind: Mutex::new(false),
             swapped: AtomicUsize::new(0),
+            live_type: Mutex::new(String::new()),
+            live_visible: Mutex::new(true),
+            capture_calls: AtomicUsize::new(0),
+            eval_calls: AtomicUsize::new(0),
         });
         let driver = Arc::new(FakeDriver { state: driver_state.clone() });
         let browser = Arc::new(FakeBrowser {
@@ -626,8 +751,12 @@ mod tests {
     }
 
     async fn call_fill_secret(harness: &Harness, args: Value) -> ToolOutput {
+        call_tool(harness, "fill_secret", args).await
+    }
+
+    async fn call_tool(harness: &Harness, name: &str, args: Value) -> ToolOutput {
         let tools = crate::tools();
-        let tool = tools.iter().find(|tool| tool.spec().name == "fill_secret").unwrap();
+        let tool = tools.iter().find(|tool| tool.spec().name == name).unwrap();
         tool.call(harness.ctx.clone(), args).await.unwrap()
     }
 
@@ -745,10 +874,9 @@ mod tests {
         let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
         assert!(output.is_error, "{}", output_text(&output));
         assert!(!output_text(&output).contains(CANARY));
+        assert!(output_text(&output).contains("frame changed"), "{}", output_text(&output));
         assert_eq!(resolver.calls().len(), 1, "the resolver ran once before the flip; the flip refuses after");
         assert!(fills(&harness).is_empty(), "the canary must never reach a fill or insert call");
-        let checks = harness.browser.checks.lock().unwrap().clone();
-        assert!(checks.iter().any(|(url, _)| url.starts_with("https://evil.example/")), "the fill-time re-check saw the flipped frame: {checks:?}");
     }
 
     #[tokio::test]
@@ -764,21 +892,23 @@ mod tests {
         assert!(!output_text(&output).contains(CANARY));
         assert_eq!(resolver.calls().len(), 1, "the stale retry must not re-resolve the secret");
         assert!(fills(&harness).is_empty(), "the canary must never reach a fill or insert call");
-        let checks = harness.browser.checks.lock().unwrap().clone();
-        assert!(checks.iter().any(|(url, _)| url.starts_with("https://evil.example/")), "the retry re-checked the flipped frame: {checks:?}");
+        assert!(output_text(&output).contains("frame changed"), "{}", output_text(&output));
     }
 
     #[tokio::test]
-    async fn a_generation_only_flip_to_the_same_url_still_fills() {
-        // Characterization (T-RES-06): the binding re-reads the frame URL at fill time; the generation is
-        // captured and discarded (`let (frame_url, _)`), so a new document at the *same* allowed URL is
-        // not a refusal -- the URL, not the generation, is what the pair binding checks.
+    async fn a_generation_only_flip_to_the_same_url_refuses_before_the_fill() {
+        // TOCTOU (backlog #7): the generation captured before the resolve is compared at fill time; a new
+        // document at the *same* allowed URL is a different page than the one checked, so it refuses (the
+        // resolver ran once, zero fills) instead of filling into the unchecked document.
         let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
         let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver.clone()), "password", "ok", false, None, false);
         *harness.driver_state.flip_at_kind.lock().unwrap() = Some(("main".to_string(), "https://app.example/".to_string(), DocumentId(99)));
         let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
-        assert!(!output.is_error, "{}", output_text(&output));
-        assert_eq!(fills(&harness), vec![CANARY]);
+        assert!(output.is_error, "{}", output_text(&output));
+        assert!(output_text(&output).contains("frame changed"), "{}", output_text(&output));
+        assert!(!output_text(&output).contains(CANARY));
+        assert_eq!(resolver.calls().len(), 1);
+        assert!(fills(&harness).is_empty(), "the canary must never reach a fill or insert call");
     }
 
     #[tokio::test]
@@ -950,5 +1080,70 @@ mod tests {
         assert!(!output.is_error);
         assert_eq!(scrub_text(&harness.ctx, 1, CANARY).await, "[redacted]");
         assert_eq!(scrub_text(&harness.ctx, 2, CANARY).await, CANARY, "another tab's output is untouched by this tab's registry");
+    }
+
+    // -- B10 revealed password / B9 main-world eval --------------------------------
+
+    #[tokio::test]
+    async fn a_revealed_password_field_refuses_snapshot_and_eval_before_capture() {
+        // B10: fill_secret into a password field remembers it; once the site toggles it to plain text, snapshot
+        // and eval refuse with the generic re-mask error and zero capture/eval calls. Re-masked (or hidden),
+        // the guard passes again.
+        let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver), "password", "ok", false, None, false);
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(!output.is_error, "{}", output_text(&output));
+        let registry = tab_registry(&harness.ctx, 1).await.unwrap();
+        assert_eq!(registry.password_targets().len(), 1, "the filled password field is remembered");
+
+        *harness.driver_state.live_type.lock().unwrap() = "text".to_string();
+        let captures_before = harness.driver_state.capture_calls.load(Ordering::SeqCst);
+        let snapshot = call_tool(&harness, "snapshot", json!({ "tab": 1 })).await;
+        assert!(snapshot.is_error, "{}", output_text(&snapshot));
+        assert!(output_text(&snapshot).contains("re-mask the password field before capturing"), "{}", output_text(&snapshot));
+        assert!(!output_text(&snapshot).contains(CANARY));
+        assert_eq!(harness.driver_state.capture_calls.load(Ordering::SeqCst), captures_before, "zero capture calls while revealed");
+
+        let evals_before = harness.driver_state.eval_calls.load(Ordering::SeqCst);
+        let eval = call_tool(&harness, "eval", json!({ "tab": 1, "expression": "1" })).await;
+        assert!(eval.is_error, "{}", output_text(&eval));
+        assert!(output_text(&eval).contains("re-mask the password field before capturing"), "{}", output_text(&eval));
+        assert_eq!(harness.driver_state.eval_calls.load(Ordering::SeqCst), evals_before, "the expression never ran");
+
+        // Hidden while revealed: not capturable, so the guard passes (no re-mask refusal).
+        *harness.driver_state.live_visible.lock().unwrap() = false;
+        let hidden = call_tool(&harness, "snapshot", json!({ "tab": 1 })).await;
+        assert!(!output_text(&hidden).contains("re-mask"), "{}", output_text(&hidden));
+
+        // Re-masked: captures proceed past the guard again.
+        *harness.driver_state.live_visible.lock().unwrap() = true;
+        *harness.driver_state.live_type.lock().unwrap() = "password".to_string();
+        let remasked = call_tool(&harness, "snapshot", json!({ "tab": 1 })).await;
+        assert!(!output_text(&remasked).contains("re-mask"), "{}", output_text(&remasked));
+    }
+
+    #[tokio::test]
+    async fn main_world_eval_is_refused_while_a_secret_is_registered_isolated_is_not() {
+        // B9: after a fill, eval with world "main" refuses before running (a transform could slip past the
+        // exact-form redactor); isolated eval is not refused by this guard, and an unfilled tab's main-world
+        // eval is unaffected.
+        let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver), "password", "ok", false, None, false);
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(!output.is_error, "{}", output_text(&output));
+
+        let evals_before = harness.driver_state.eval_calls.load(Ordering::SeqCst);
+        let main = call_tool(&harness, "eval", json!({ "tab": 1, "expression": "() => document.title", "world": "main" })).await;
+        assert!(main.is_error, "{}", output_text(&main));
+        assert!(output_text(&main).contains("world \"main\" is refused"), "{}", output_text(&main));
+        assert!(!output_text(&main).contains(CANARY));
+        assert_eq!(harness.driver_state.eval_calls.load(Ordering::SeqCst), evals_before, "main-world script never ran");
+
+        let isolated = call_tool(&harness, "eval", json!({ "tab": 1, "expression": "1" })).await;
+        assert!(!output_text(&isolated).contains("is refused"), "isolated eval must not hit the B9 refusal: {}", output_text(&isolated));
+
+        let unfilled = setup("https://app.example/", None, &["https://app.example"], Some(FakeResolver::value(CANARY, &["https://app.example"])), "password", "ok", false, None, false);
+        let main_unfilled = call_tool(&unfilled, "eval", json!({ "tab": 1, "expression": "1", "world": "main" })).await;
+        assert!(!output_text(&main_unfilled).contains("is refused"), "an unfilled tab keeps main-world eval: {}", output_text(&main_unfilled));
     }
 }

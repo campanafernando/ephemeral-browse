@@ -484,11 +484,9 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
     if relay.is_stopping() {
         return untouched(json_response(StatusCode::SERVICE_UNAVAILABLE, &json!({ "error": "browse relay is restarting; try again in a moment", "code": "relay-restarting" })));
     }
-    let mut authorized = header(request, "authorization").and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer "))).map(str::trim).map(str::to_string);
-    // The TypeScript relay's /json/version handed connectOverCDP clients a WebSocket URL with the token in its query.
-    if authorized.is_none() && path.starts_with("/devtools/") {
-        authorized = url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes()).find(|(k, _)| k == LEGACY_TOKEN_PARAM).map(|(_, v)| v.into_owned());
-    }
+    // Header bearer only: the legacy /devtools/?opencodeBrowserToken= query fallback is removed, so a token in
+    // a URL query never authorizes (query strings land in logs and proxies).
+    let authorized = header(request, "authorization").and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer "))).map(str::trim).map(str::to_string);
     if !secrets_equal(&relay.token, authorized.as_deref()) {
         return untouched(json_response(StatusCode::UNAUTHORIZED, &json!({ "error": "Missing or invalid browse relay token", "code": "unauthorized" })));
     }
@@ -637,8 +635,6 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
 /// What a client of the TypeScript browse (0.0.17 and earlier) gets from this relay: an MCP server OpenCode started
 /// before the update keeps running the old build until it is restarted.
 pub const LEGACY_CLIENT: &str = "browse was updated to a new version, but this browse MCP server is the old one still running, so it can't use the browser until it restarts. If you are running in OpenCode, reconnect it yourself and retry: run `opencode api post /api/experimental/mcp/browse/disconnect`, then `opencode api post /api/experimental/mcp/browse/connect`, from this project's directory (use opencode-browser instead of browse if that is the server's name in the config); if that fails, tell the user to restart OpenCode. In any other app, tell the user browse was updated and how to restart it there: in Claude Code, run /mcp, pick browse and choose Reconnect; in Codex, quit and start codex again (it starts MCP servers with each session); in Cursor, turn browse off and on under Settings > MCP; anywhere else, restart the browse MCP server or the app. The new version's tools replace these after the restart.";
-
-const LEGACY_TOKEN_PARAM: &str = "opencodeBrowserToken";
 
 /// The TypeScript relay's HTTP API (cli/src/http-api.ts) and its CDP WebSocket (/devtools/browser/<id>), which this
 /// relay doesn't serve.

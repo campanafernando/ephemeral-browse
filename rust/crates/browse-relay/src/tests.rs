@@ -799,19 +799,18 @@ async fn tells_a_typescript_client_to_restart() {
     let response = crate::client::request(port, "GET", "/extension/status", &headers, None, Duration::from_secs(5)).await.unwrap();
     assert_eq!((response.status, response.json().unwrap()), (410, json!({ "error": crate::serve::LEGACY_CLIENT })), "the TypeScript client's extension check");
 
-    // connectOverCDP with the WebSocket URL the TypeScript relay's /json/version gave out.
+    // connectOverCDP with the WebSocket URL the TypeScript relay's /json/version gave out. The legacy
+    // ?opencodeBrowserToken= query fallback is removed: even the correct token in a query never authorizes.
     let upgrade = |token: &str| format!("ws://127.0.0.1:{port}/devtools/browser/abc?opencodeBrowserToken={token}");
-    match tokio_tungstenite::connect_async(upgrade(&token)).await {
-        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
-            assert_eq!(response.status(), 410);
-            let body: Value = serde_json::from_slice(response.body().as_deref().unwrap_or_default()).unwrap();
-            assert_eq!(body["error"], crate::serve::LEGACY_CLIENT);
+    for presented in [token.as_str(), "wrong"] {
+        match tokio_tungstenite::connect_async(upgrade(presented)).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                assert_eq!(response.status(), 401, "a query token must not authorize");
+                let body: Value = serde_json::from_slice(response.body().as_deref().unwrap_or_default()).unwrap();
+                assert_eq!(body["code"], "unauthorized");
+            }
+            other => panic!("expected a refused upgrade, got {:?}", other.map(|(_, response)| response.status())),
         }
-        other => panic!("expected a refused upgrade, got {:?}", other.map(|(_, response)| response.status())),
-    }
-    match tokio_tungstenite::connect_async(upgrade("wrong")).await {
-        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => assert_eq!(response.status(), 401),
-        other => panic!("expected 401, got {:?}", other.map(|(_, response)| response.status())),
     }
 }
 

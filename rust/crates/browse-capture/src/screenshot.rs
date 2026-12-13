@@ -260,7 +260,8 @@ impl Tool for ScreenshotTool {
     async fn call(&self, ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
         respond(
             async {
-                target_tab(&args)?;
+                // B10: refuse before any capture while a filled password field is shown in plain text.
+                browse_page::refuse_if_password_revealed(&ctx, target_tab(&args)?).await?;
                 let region = region(&args)?;
                 let with_labels = arg_bool(&args, "labels")?.unwrap_or(false);
                 let format = match arg_str(&args, "format")? {
@@ -404,7 +405,8 @@ impl Tool for ScreenshotDiffTool {
     async fn call(&self, ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
         respond(
             async {
-                target_tab(&args)?;
+                // B10: same guard as screenshot, before the fresh capture.
+                browse_page::refuse_if_password_revealed(&ctx, target_tab(&args)?).await?;
                 let Some(baseline) = arg_str(&args, "baseline")?.map(str::to_string) else { bail_user!("baseline is required") };
                 let threshold = arg_f64(&args, "threshold")?.unwrap_or(0.1);
                 let css_scale = !matches!(arg_str(&args, "scale")?, Some("device"));

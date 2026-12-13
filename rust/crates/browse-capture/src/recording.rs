@@ -429,7 +429,11 @@ impl Tool for RecordingTool {
         respond(
             async {
                 match arg_action(&args, &["start", "status", "stop", "cancel"])? {
-                    "start" => start(&ctx, &args).await,
+                    // B10: refuse to start recording while a filled password field is shown in plain text.
+                    "start" => {
+                        browse_page::refuse_if_password_revealed(&ctx, target_tab(&args)?).await?;
+                        start(&ctx, &args).await
+                    }
                     "status" => {
                         let capture = state::get(&ctx, target_tab(&args)?).await?;
                         let state = capture.recording.lock().await;

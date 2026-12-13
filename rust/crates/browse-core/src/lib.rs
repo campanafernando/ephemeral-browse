@@ -176,9 +176,24 @@ pub mod secrets {
     /// registry lives in the tab's `TabState`, so it is dropped with the tab (or a relay restart), and never scrubs
     /// another tab's output. Every length is redacted (`add_redaction_only` semantics), because PINs and one-time
     /// codes are secrets too.
+    /// A password field `fill_secret` filled, remembered for the B10 capture guard: where it lives (frame +
+    /// generation) and how to find it again (a selector, or a snapshot ref when that is how it was filled).
+    /// Element handles are transient per tool call, so the guard re-resolves this spec live instead of holding
+    /// a handle. No secret value is stored here.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct PasswordTarget {
+        pub frame: String,
+        pub generation: u64,
+        pub selector: Option<String>,
+        pub snapshot_ref: Option<String>,
+    }
+
     #[derive(Default)]
     pub struct SecretRegistry {
         values: Mutex<HashSet<String>>,
+        /// Password fields filled by `fill_secret` (B10): while one is shown in plain text (`type` not
+        /// `password`), captures on this tab must refuse, because pixels are not scrubbed.
+        password_targets: Mutex<Vec<PasswordTarget>>,
     }
 
     impl SecretRegistry {
@@ -201,6 +216,23 @@ pub mod secrets {
             let mut values: Vec<String> = self.values.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().cloned().collect();
             values.sort();
             values
+        }
+
+        /// Remembers a filled password field for the B10 capture guard (deduplicated).
+        pub fn remember_password_target(&self, target: PasswordTarget) {
+            let mut targets = self.password_targets.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !targets.contains(&target) {
+                targets.push(target);
+            }
+        }
+
+        pub fn password_targets(&self) -> Vec<PasswordTarget> {
+            self.password_targets.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+        }
+
+        /// Forgets a target whose element is gone (navigated away / disconnected), so it stops guarding captures.
+        pub fn forget_password_target(&self, target: &PasswordTarget) {
+            self.password_targets.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|held| held != target);
         }
 
         pub fn redact_text(&self, text: &str) -> String {
@@ -881,6 +913,22 @@ mod tests {
         registry.redact_value(&mut escaped);
         let text = serde_json::to_string(&escaped).unwrap();
         assert!(!text.contains("p@ss"));
+    }
+
+    #[test]
+    fn password_targets_remember_dedupe_and_forget() {
+        use crate::secrets::{PasswordTarget, SecretRegistry};
+
+        let registry = SecretRegistry::new();
+        assert!(registry.password_targets().is_empty());
+        let target = PasswordTarget { frame: "main".to_string(), generation: 1, selector: Some("#pw".to_string()), snapshot_ref: None };
+        registry.remember_password_target(target.clone());
+        registry.remember_password_target(target.clone());
+        assert_eq!(registry.password_targets(), vec![target.clone()], "remembered once, deduplicated");
+        let other = PasswordTarget { generation: 2, ..target.clone() };
+        registry.remember_password_target(other);
+        registry.forget_password_target(&target);
+        assert_eq!(registry.password_targets().len(), 1, "forget removes only the gone element");
     }
 
     #[test]

@@ -48,6 +48,28 @@ pub async fn resolve_element(ctx: &ToolContext, tab: TabId, reference: Option<&s
     Ok((page, resolved.element, resolved.label))
 }
 
+/// B10 capture guard for other crates' capture tools (screenshot, recording start, HAR export): refuses before
+/// any capture while a password field `fill_secret` filled on this tab is visible in plain text. A tab with no
+/// remembered password field is untouched (the page is not even attached).
+pub async fn refuse_if_password_revealed(ctx: &ToolContext, tab: TabId) -> anyhow::Result<()> {
+    let registry = match browse_core::secrets::tab_registry(ctx, tab).await {
+        Ok(registry) => registry,
+        Err(_) => return Ok(()),
+    };
+    if registry.password_targets().is_empty() {
+        return Ok(());
+    }
+    let run = async {
+        let tab_state = state::tab(ctx, tab).await?;
+        let page = tab_state.page(ctx).await?;
+        let result = secret::refuse_if_password_revealed(ctx, &page, &tab_state).await;
+        page.release().await;
+        result
+    };
+    // A tab/page that can no longer be read cannot prove the field is masked: fail closed, generically.
+    run.await.map_err(|_| anyhow::anyhow!("{}", secret::REVEALED_PASSWORD_REFUSAL))
+}
+
 /// The refs of the tab's latest compact snapshot: id, role and accessible name.
 pub async fn snapshot_refs(ctx: &ToolContext, tab: TabId) -> anyhow::Result<Vec<(String, String, Option<String>)>> {
     let tab_state = state::tab(ctx, tab).await?;

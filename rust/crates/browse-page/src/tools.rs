@@ -342,6 +342,12 @@ async fn navigate_in(c: &Ctx, args: &Value) -> Result<ToolOutput> {
 
 async fn snapshot_tool(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
     let c = open(&ctx, &args).await?;
+    // B10: a filled password field shown in plain text refuses the capture before it happens (pixels are not
+    // scrubbed; the snapshot text scrub below cannot repair a revealed field's rendering).
+    if let Err(error) = crate::secret::refuse_if_password_revealed(&ctx, &c.page, &c.tab_state).await {
+        c.page.release().await;
+        return Err(error);
+    }
     let options = snapshot::Options::from_args(&args);
     let output = snapshot::snapshot(&c.page, &c.tab_state, &options).await;
     let tab = c.page.tab();
@@ -1049,6 +1055,14 @@ async fn eval(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
     let main_world = world == "main";
     let timeout = timeout_arg(&args, 30_000);
     c.page.ensure_no_dialog()?;
+    // B10 (any world): a revealed filled password field refuses eval before it runs.
+    crate::secret::refuse_if_password_revealed(&ctx, &c.page, &c.tab_state).await?;
+    // B9: while this tab holds a filled secret, main-world eval is refused: page-world script could transform
+    // the filled field's value (btoa, split/join) past the exact-form redactor. Isolated eval stays allowed
+    // and its result is scrubbed below.
+    if main_world && crate::secret::registry_non_empty(&ctx, c.page.tab()).await {
+        bail!("eval with world \"main\" is refused on a tab where fill_secret filled a secret: main-world script could transform the filled value past redaction. Use isolated-world eval instead.");
+    }
     let spec = Spec::from_args(&args);
     let arg = args.get("arg").cloned();
     let element = match &spec {
