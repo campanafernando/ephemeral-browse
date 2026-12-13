@@ -1900,6 +1900,39 @@ async fn fill_secret_target_kinds_are_hidden_or_refused_never_plaintext() {
     assert!(!text.contains(OOPIF_CANARY), "{text}");
 }
 
+// -- SS3 capability flag on a resolver without support: fail closed in real Chrome --------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fill_secret_with_capability_flag_refuses_a_resolver_without_support() {
+    // The harness resolver (StaticSecretResolver) has no capability support (trait default). With
+    // OPENCODE_BROWSER_CAPABILITY=1 the fill must refuse after the tab-allowlist check, before any
+    // resolve -- never a headerless fill -- and the unfilled tab stays fully usable (eval reads work).
+    // Runs under `--test-threads=1` (it owns the capability env var); restored right after the fill.
+    let h = secret_harness!(false, "main");
+    let page = h.server.page("/capability-unsupported", "<!doctype html><label>Password <input id=\"pw\" type=\"password\" name=\"pw\"></label>");
+    h.ok("navigate", json!({ "url": page, "waitUntil": "settle" })).await;
+
+    let previous_flag = std::env::var("OPENCODE_BROWSER_CAPABILITY").ok();
+    unsafe { std::env::set_var("OPENCODE_BROWSER_CAPABILITY", "1") };
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": "#pw" })).await;
+    unsafe {
+        match &previous_flag {
+            Some(value) => std::env::set_var("OPENCODE_BROWSER_CAPABILITY", value),
+            None => std::env::remove_var("OPENCODE_BROWSER_CAPABILITY"),
+        }
+    }
+    let text = support::text_of(&output);
+    assert!(output.is_error, "{text}");
+    assert!(text.contains("could not mint a secret capability"), "{text}");
+    assert!(!text.contains(OOPIF_CANARY), "{text}");
+    assert_eq!(h.resolver_calls(), 0, "an incapable resolver is never called under the flag");
+    let checks = h.checks.lock().unwrap().clone();
+    assert_eq!(checks.len(), 1, "only the tab-allowlist check ran: {checks:?}");
+    assert!(checks[0].1.is_empty(), "the refusal precedes the pair check: {checks:?}");
+    // Unfilled tab unaffected: no secret registered, eval still reads the empty field.
+    assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('pw').value" })).await, "\"\"", "nothing was filled and the tab stays usable");
+}
+
 // -- T-LEAK-12: cross-tab scope on two real tabs ----------------------------------------------------------
 
 struct TwoTabBrowser {

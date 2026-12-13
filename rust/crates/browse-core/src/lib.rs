@@ -156,6 +156,15 @@ pub mod secrets {
         }
     }
 
+    /// Per-fill facts a capability-minting resolver binds its capability to: the tab the field lives on and the
+    /// field hash (first 16 hex of SHA-256 over the resolved element's public attributes plus frame origin; see
+    /// the pinned normalizer in `browse-page`). Neither is a secret: both are identification, not authentication.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub struct SecretResolveContext {
+        pub tab: String,
+        pub field_hash: String,
+    }
+
     /// Resolves a logical ref. The result must carry the value and the exact origins it may be filled into; leaving
     /// the origins empty is refused by [ResolvedSecret::new]. A resolver is provider-specific and lives outside this
     /// crate: the public fork has no provider, and no resolver means filling fails closed.
@@ -169,6 +178,30 @@ pub mod secrets {
         async fn resolve_in_context(&self, reference: &SecretRef, frame_origin: Option<&str>) -> anyhow::Result<ResolvedSecret> {
             let _ = frame_origin;
             self.resolve(reference).await
+        }
+
+        /// Whether this resolver can mint and present a capability bound to a [SecretResolveContext] (tab +
+        /// field hash). The default is `false`: a fill that must carry a capability fails closed before any
+        /// resolve instead of silently going headerless. An impl returning `true` must override
+        /// [Self::resolve_with_context] to actually use the context.
+        fn supports_capability_context(&self) -> bool {
+            false
+        }
+
+        /// Resolve carrying `context` for this one fill. The default refuses when a context is present rather
+        /// than dropping it, and delegates to [Self::resolve_in_context] when it is not, so existing impls keep
+        /// compiling and behaving unchanged. A capable resolver overrides this to mint with the per-call facts
+        /// (never shared mutable state: concurrent fills on different tabs must not see each other's context).
+        async fn resolve_with_context(
+            &self,
+            reference: &SecretRef,
+            frame_origin: Option<&str>,
+            context: Option<&SecretResolveContext>,
+        ) -> anyhow::Result<ResolvedSecret> {
+            if context.is_some() {
+                anyhow::bail!("this secret resolver cannot mint a capability bound to a tab and field, so nothing was filled");
+            }
+            self.resolve_in_context(reference, frame_origin).await
         }
     }
 
@@ -929,6 +962,48 @@ mod tests {
         registry.remember_password_target(other);
         registry.forget_password_target(&target);
         assert_eq!(registry.password_targets().len(), 1, "forget removes only the gone element");
+    }
+
+    #[tokio::test]
+    async fn resolver_capability_context_defaults_fail_closed() {
+        use std::sync::Mutex;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use async_trait::async_trait;
+
+        use crate::secrets::{ResolvedSecret, SecretRef, SecretResolveContext, SecretResolver, SecretValue};
+
+        struct Plain {
+            calls: AtomicUsize,
+            seen: Mutex<Vec<(String, Option<String>)>>,
+        }
+
+        #[async_trait]
+        impl SecretResolver for Plain {
+            async fn resolve(&self, reference: &SecretRef) -> anyhow::Result<ResolvedSecret> {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                self.seen.lock().unwrap().push((reference.path().to_string(), None));
+                ResolvedSecret::new(SecretValue::new("test-value")?, vec!["https://app.example".into()])
+            }
+            async fn resolve_in_context(&self, reference: &SecretRef, frame_origin: Option<&str>) -> anyhow::Result<ResolvedSecret> {
+                self.seen.lock().unwrap().push((reference.path().to_string(), frame_origin.map(str::to_string)));
+                self.resolve(reference).await
+            }
+        }
+
+        let plain = Plain { calls: AtomicUsize::new(0), seen: Mutex::new(Vec::new()) };
+        assert!(!plain.supports_capability_context(), "capability support is opt-in");
+        let reference = SecretRef::parse("vault://team/app/password").unwrap();
+        let context = SecretResolveContext { tab: "7".into(), field_hash: "0123456789abcdef".into() };
+
+        let refused = plain.resolve_with_context(&reference, Some("https://app.example"), Some(&context)).await.unwrap_err();
+        assert!(!format!("{refused:#}").contains("test-value"), "{refused:#}");
+        assert_eq!(plain.calls.load(Ordering::SeqCst), 0, "a dropped capability context must never resolve");
+        assert!(plain.seen.lock().unwrap().is_empty());
+
+        let resolved = plain.resolve_with_context(&reference, Some("https://app.example"), None).await.unwrap();
+        assert_eq!(resolved.value().expose(), "test-value");
+        assert_eq!(plain.calls.load(Ordering::SeqCst), 1, "no context keeps the legacy delegation");
     }
 
     #[test]

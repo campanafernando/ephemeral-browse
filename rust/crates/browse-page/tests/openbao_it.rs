@@ -436,13 +436,17 @@ async fn fill_secret_through_http_resolver_adapter_and_lab_into_a_real_page() {
     assert_eq!(h.raw_field_value("pw").await, CANARY, "the earlier fill is untouched; the refused one added nothing");
 }
 
-/// Capability carriage row (lane 03): `fill_secret` -> `HttpSecretResolver`
-/// (capability on, tab/fh context bound) -> panel mint -> adapter header.
-/// The mint/adapter pair here is a recording fake (the signature is not
-/// verified -- the real adapter matrix proves that in lane 02); what this row
-/// proves is the carriage: exactly one mint, the `X-Secret-Capability`
-/// header and body `tab`/`fh` reach the adapter, and the fill lands. Needs
-/// Chrome only (no OpenBao lab): the fake adapter serves the canary value.
+/// Capability carriage row (lanes 03+04): `fill_secret` with
+/// `OPENCODE_BROWSER_CAPABILITY=1` -> live `{tab, fh}` from the resolved
+/// element -> `HttpSecretResolver` -> panel mint -> adapter header. No
+/// preset context is bound: the only source of `tab`/`fh` is the live fill
+/// path. The mint/adapter pair here is a recording fake (the signature is
+/// not verified -- the real adapter matrix proves that in lane 02); what
+/// this row proves is the carriage: exactly one mint per fill, the
+/// `X-Secret-Capability` header and body `tab`/`fh` reach the adapter, the
+/// fill lands, and a differently-attributed field mints a different `fh`.
+/// Needs Chrome only (no OpenBao lab): the fake adapter serves the canary.
+/// Runs under `--test-threads=1` (it owns the capability env var).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fill_secret_with_capability_carriage_into_a_real_page() {
     async fn spawn_recording_server<F>(responder: F) -> (String, Arc<Mutex<Vec<String>>>)
@@ -510,15 +514,27 @@ async fn fill_secret_with_capability_carriage_into_a_real_page() {
         browse_relay::http_resolver::HttpSecretResolver::new(adapter_url, None)
             .unwrap()
             .with_capability_mint(mint_url.clone(), None)
-            .unwrap()
-            .with_capability_context("1", "0123456789abcdef"),
+            .unwrap(),
     );
     let h = lab_harness!(Some(resolver), Allowed::Page);
     *bound_origin.lock().unwrap() = h.page_origin.clone();
 
+    // Flag on for the fills only; restored immediately after so no other row
+    // in this binary ever sees it. (Edition 2024: env mutation is unsafe.)
+    let previous_flag = std::env::var("OPENCODE_BROWSER_CAPABILITY").ok();
+    let set_flag = |value: &str| unsafe { std::env::set_var("OPENCODE_BROWSER_CAPABILITY", value) };
+    let restore_flag = |previous: &Option<String>| unsafe {
+        match previous {
+            Some(value) => std::env::set_var("OPENCODE_BROWSER_CAPABILITY", value),
+            None => std::env::remove_var("OPENCODE_BROWSER_CAPABILITY"),
+        }
+    };
+
     let url = h.server.page("/login", FORM);
     h.ok("navigate", json!({ "url": url })).await;
+    set_flag("1");
     let output = h.call("fill_secret", json!({ "secret_ref": "vault://browser/lab-it-capability", "selector": "#pw" })).await;
+    restore_flag(&previous_flag);
     let text = output_text(&output);
     assert!(!output.is_error, "{text}");
     assert!(!text.contains(CANARY), "the canary reached fill_secret output: {text}");
@@ -526,8 +542,14 @@ async fn fill_secret_with_capability_carriage_into_a_real_page() {
 
     let mint_seen = mint_requests.lock().unwrap().clone();
     assert_eq!(mint_seen.len(), 1, "exactly one mint for one fill_secret");
-    assert!(mint_seen[0].contains("\"tab\":\"1\""), "mint request binds the tab: {}", mint_seen[0]);
-    assert!(mint_seen[0].contains("\"fh\":\"0123456789abcdef\""), "mint request binds the field-hash: {}", mint_seen[0]);
+    let mint_body: Value = serde_json::from_str(mint_seen[0].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(mint_body["ref"], "vault://browser/lab-it-capability");
+    assert_eq!(mint_body["origin"], h.page_origin);
+    assert_eq!(mint_body["tab"], "1", "the live tab crosses the trait: {}", mint_seen[0]);
+    let fh = mint_body["fh"].as_str().expect("mint request carries fh");
+    assert_eq!(fh.len(), 16, "live field hash is 16 hex: {fh}");
+    assert!(fh.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()), "live field hash is lowercase hex: {fh}");
+    assert_ne!(fh, "0123456789abcdef", "the fh is computed live, not a preset");
 
     let adapter_seen = adapter_requests.lock().unwrap().clone();
     assert_eq!(adapter_seen.len(), 1);
@@ -535,8 +557,32 @@ async fn fill_secret_with_capability_carriage_into_a_real_page() {
     assert!(request.to_lowercase().contains("x-secret-capability: v1.dgvzda.dgvzda"), "capability header missing: {request}");
     let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
     assert_eq!(body["tab"], "1");
-    assert_eq!(body["fh"], "0123456789abcdef");
+    assert_eq!(body["fh"], fh, "the adapter body carries the same live fh the mint bound");
     assert_eq!(body["frame_origin"], h.page_origin);
+
+    // A differently-attributed field (different name/id/autocomplete) mints a different live fh:
+    // the hash really comes from the resolved element's attributes, never the selector or a constant.
+    let other_form = r#"<!doctype html><html><head><title>Login</title></head><body><main><h1>Sign in</h1><label>Password <input id="pw2" type="password" name="pw2" autocomplete="current-password"></label></main></body></html>"#;
+    let url2 = h.server.page("/login2", other_form);
+    h.ok("navigate", json!({ "url": url2 })).await;
+    set_flag("1");
+    let output2 = h.call("fill_secret", json!({ "secret_ref": "vault://browser/lab-it-capability", "selector": "#pw2" })).await;
+    restore_flag(&previous_flag);
+    let text2 = output_text(&output2);
+    assert!(!output2.is_error, "{text2}");
+    assert_eq!(h.raw_field_value("pw2").await, CANARY);
+    let mint_seen2 = mint_requests.lock().unwrap().clone();
+    assert_eq!(mint_seen2.len(), 2, "exactly one mint for the second fill as well");
+    let mint_body2: Value = serde_json::from_str(mint_seen2[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(mint_body2["tab"], "1");
+    let fh2 = mint_body2["fh"].as_str().expect("second mint carries fh");
+    assert_eq!(fh2.len(), 16);
+    assert_ne!(fh2, fh, "a different field attributes to a different live fh");
+    let adapter_seen2 = adapter_requests.lock().unwrap().clone();
+    assert_eq!(adapter_seen2.len(), 2);
+    let body2: Value = serde_json::from_str(adapter_seen2[1].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(body2["fh"], fh2);
+    assert_eq!(body2["tab"], "1");
 }
 
 /// With the adapter URL set but no sidecar answering, the HTTP resolver fails closed and nothing is filled.

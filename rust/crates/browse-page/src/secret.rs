@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
-use browse_core::secrets::{PasswordTarget, SecretRef, SecretRegistry, tab_registry};
+use browse_core::secrets::{PasswordTarget, ResolvedSecret, SecretRef, SecretRegistry, SecretResolveContext, SecretResolver, tab_registry};
 use browse_core::{TabId, ToolContext, ToolOutput};
 use serde_json::{Value, json};
 
@@ -27,11 +27,11 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
 /// Capability gating: `OPENCODE_BROWSER_CAPABILITY=1|true|yes` enables the
 /// capability path; anything else (including unset) is off and fills keep the
 /// legacy headerless resolve. The panel mints (lane 02 wire spec); the relay
-/// resolver carries. The tab/field facts this side computes (below) reach the
-/// resolver only through a trait extension in `browse-core`, which this lane
-/// does not own: while the flag is on and that plumbing is absent, a fill
-/// refuses fail-closed before any resolve instead of silently going
-/// headerless. See the lane report's cutover checklist.
+/// resolver carries. With the flag on, `fill_secret` computes the field hash
+/// live from the resolved element (after the tab-allowlist check) and passes
+/// `{tab, field_hash}` through the resolver trait's capability context; a
+/// resolver without capability support refuses fail-closed before any
+/// resolve instead of silently going headerless.
 pub(crate) const CAPABILITY_ENV: &str = "OPENCODE_BROWSER_CAPABILITY";
 
 fn capability_flag_on(value: Option<&str>) -> bool {
@@ -50,11 +50,10 @@ fn capability_enabled() -> bool {
 /// Unstable generated ids (a run of >= 3 digits, a UUID-shaped value, or a
 /// `:`-bearing React-style id) are dropped to the empty string, so a password
 /// field keeps one stable hash across framework re-renders. Unit-tested with
-/// pinned vectors below; live attribute fetch needs the helpers' `inputState`
-/// enrichment (not owned here), and `browse-page` has no `sha2` dependency in
+/// pinned vectors below, and over live-shaped `inputState` payloads via
+/// [field_hash_from_input_state]. `browse-page` has no `sha2` dependency in
 /// its manifest, hence the self-contained digest (public inputs only --
 /// this is identification, not authentication).
-#[allow(dead_code)] // wired to the resolver trait by the follow-up plumbing lane.
 pub(crate) fn field_hash(tag: &str, ty: &str, name: &str, id: &str, autocomplete: &str, origin: &str) -> String {
     let material = format!(
         "v1|{}|{}|{}|{}|{}|{}",
@@ -68,7 +67,6 @@ pub(crate) fn field_hash(tag: &str, ty: &str, name: &str, id: &str, autocomplete
     sha256_hex(&material)[..16].to_string()
 }
 
-#[allow(dead_code)] // see field_hash.
 fn stable_field_id(raw: &str) -> String {
     let id = raw.trim();
     if id.is_empty() || id.contains(':') {
@@ -94,14 +92,12 @@ fn stable_field_id(raw: &str) -> String {
     id.to_string()
 }
 
-#[allow(dead_code)] // see field_hash.
 fn sha256_hex(input: &str) -> String {
     sha256(input.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// Minimal SHA-256 over public field attributes (see `field_hash`); pinned
 /// against the standard test vectors in the unit tests below.
-#[allow(dead_code)] // see field_hash.
 fn sha256(data: &[u8]) -> [u8; 32] {
     const K: [u32; 64] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -159,6 +155,60 @@ fn sha256(data: &[u8]) -> [u8; 32] {
     out
 }
 
+/// The field hash over one live `inputState` payload (see `helpers.js`): the resolved element's
+/// tag/type/name/id/autocomplete plus the frame origin, through the pinned normalizer. `None` -- fail
+/// closed -- when the element is gone (`"notconnected"`) or the payload carries no tag, so a stale helper
+/// version can never silently bind a capability to an empty-tag hash.
+fn field_hash_from_input_state(state: &Value, origin: &str) -> Option<String> {
+    if state.as_str() == Some("notconnected") {
+        return None;
+    }
+    let tag = state.get("tag")?.as_str()?;
+    if tag.trim().is_empty() {
+        return None;
+    }
+    let get = |key: &str| state.get(key).and_then(Value::as_str).unwrap_or("");
+    Some(field_hash(tag, get("type"), get("name"), get("id"), get("autocomplete"), origin))
+}
+
+/// The capability context for one fill: the page's tab and the live field hash over the resolved element.
+/// Any failure (no origin, unreadable or disconnected element) refuses with the generic mint refusal; the
+/// caller runs this only after the tab-allowlist check and only when the resolver supports the context.
+async fn capability_context(c: &Ctx, element: &Element, frame_origin: Option<&str>, reference: &SecretRef) -> Result<SecretResolveContext> {
+    let refuse = || anyhow!("could not mint a secret capability for {reference}, so nothing was filled");
+    let origin = frame_origin.ok_or_else(refuse)?;
+    let state = c.page.call_element(element, "inputState", vec![], false).await.map_err(|_| refuse())?;
+    let field_hash = field_hash_from_input_state(&state, origin).ok_or_else(refuse)?;
+    Ok(SecretResolveContext { tab: c.page.tab().to_string(), field_hash })
+}
+
+/// Resolve exactly once, with the capability context when the flag built one. A context on a resolver
+/// without capability support refuses before any resolve -- never a headerless fill under the flag. The
+/// resolver's own error text is never forwarded: it may carry the value it failed on.
+async fn resolve_once(
+    resolver: &Arc<dyn SecretResolver>,
+    reference: &SecretRef,
+    frame_origin: Option<&str>,
+    context: Option<&SecretResolveContext>,
+    bound: Duration,
+) -> Result<ResolvedSecret> {
+    if context.is_some() && !resolver.supports_capability_context() {
+        bail!("could not mint a secret capability for {reference}, so nothing was filled");
+    }
+    let outcome = tokio::time::timeout(bound, async {
+        match context {
+            Some(ctx) => resolver.resolve_with_context(reference, frame_origin, Some(ctx)).await,
+            None => resolver.resolve_in_context(reference, frame_origin).await,
+        }
+    })
+    .await;
+    match outcome {
+        Ok(Ok(resolved)) => Ok(resolved),
+        Ok(Err(_)) => bail!("could not resolve {reference}: the resolver failed, so nothing was filled"),
+        Err(_) => bail!("could not resolve {reference} within {} ms: the resolver timed out, so nothing was filled", bound.as_millis()),
+    }
+}
+
 pub(crate) async fn fill_secret(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
     // Parse first: an invalid ref or a missing target refuses before the page is touched and before any resolve.
     let (reference, spec) = parse_secret_args(&args)?;
@@ -181,24 +231,24 @@ pub(crate) async fn fill_secret(ctx: ToolContext, args: Value) -> Result<ToolOut
 
             // Capability path (SS3): with the flag on, this fill must carry a
             // panel-minted capability bound to (ref, frame origin, tab,
-            // field-hash). The tab/field facts cannot cross the resolver
-            // trait until `browse-core` grows the context parameter (not
-            // owned in this lane), so an enabled flag refuses here -- after
-            // the tab-allowlist check, before any resolve -- rather than
-            // silently filling headerless. Flag off: unchanged legacy path.
-            if capability_enabled() {
-                bail!("could not mint a secret capability for {reference}, so nothing was filled");
-            }
-
-            // Resolve exactly once, even if the fill below retries on a stale element. The resolver's own error
-            // text is never forwarded: it may carry the value it failed on.
+            // field-hash). After the tab-allowlist check above: a resolver
+            // without capability support refuses here, before any resolve;
+            // a capable one receives the live `{tab, field_hash}` context
+            // and performs the mint+resolve itself. Flag off: unchanged
+            // legacy path (no live read, no context).
             let bound = timeout.min(RESOLVE_TIMEOUT);
             let frame_origin = origin_of(&frame_url);
-            let resolved = match tokio::time::timeout(bound, resolver.resolve_in_context(&reference, frame_origin.as_deref())).await {
-                Ok(Ok(resolved)) => resolved,
-                Ok(Err(_)) => bail!("could not resolve {reference}: the resolver failed, so nothing was filled"),
-                Err(_) => bail!("could not resolve {reference} within {} ms: the resolver timed out, so nothing was filled", bound.as_millis()),
+            let context = if capability_enabled() {
+                if !resolver.supports_capability_context() {
+                    bail!("could not mint a secret capability for {reference}, so nothing was filled");
+                }
+                Some(capability_context(c, &first.element, frame_origin.as_deref(), &reference).await?)
+            } else {
+                None
             };
+
+            // Resolve exactly once, even if the fill below retries on a stale element.
+            let resolved = resolve_once(&resolver, &reference, frame_origin.as_deref(), context.as_ref(), bound).await?;
             // Pair binding: the ref's own origins must include this frame's origin, not only the tab allowlist.
             check_target(c, &frame_url, resolved.origins()).await?;
 
@@ -549,6 +599,41 @@ mod tests {
         }
     }
 
+    /// A resolver with capability support: records each per-call context and refuses the legacy path, so a
+    /// test can pin exactly which facts crossed the trait.
+    struct CapableResolver {
+        contexts: Mutex<Vec<(String, String, String, String)>>,
+        legacy_calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl SecretResolver for CapableResolver {
+        async fn resolve(&self, _reference: &SecretRef) -> anyhow::Result<ResolvedSecret> {
+            self.legacy_calls.fetch_add(1, Ordering::SeqCst);
+            ResolvedSecret::new(SecretValue::new(CANARY)?, vec!["https://app.example".to_string()])
+        }
+
+        fn supports_capability_context(&self) -> bool {
+            true
+        }
+
+        async fn resolve_with_context(
+            &self,
+            reference: &SecretRef,
+            frame_origin: Option<&str>,
+            context: Option<&SecretResolveContext>,
+        ) -> anyhow::Result<ResolvedSecret> {
+            let context = context.expect("resolve_once passes the context it built");
+            self.contexts.lock().unwrap().push((
+                reference.path().to_string(),
+                frame_origin.unwrap_or_default().to_string(),
+                context.tab.clone(),
+                context.field_hash.clone(),
+            ));
+            ResolvedSecret::new(SecretValue::new(CANARY)?, vec!["https://app.example".to_string()])
+        }
+    }
+
     fn eval_ok(value: Evaluated) -> Eval {
         Ok(Ok(value))
     }
@@ -573,6 +658,11 @@ mod tests {
         /// B10 live field state reported by `inputState`; empty type derives from `kind` ("password" iff kind is).
         live_type: Mutex<String>,
         live_visible: Mutex<bool>,
+        /// Enriched `inputState` attributes (tag/name/id/autocomplete) for the live field-hash path.
+        input_tag: Mutex<String>,
+        input_name: Mutex<String>,
+        input_id: Mutex<String>,
+        input_autocomplete: Mutex<String>,
         /// Capture-shaped helper calls (`capture*`) and driver screenshot calls, for "refused before capture".
         capture_calls: AtomicUsize,
         /// Driver `evaluate` calls (eval runs), for "refused before eval ran".
@@ -695,7 +785,14 @@ mod tests {
                     } else {
                         live
                     };
-                    eval_ok(Evaluated::Json(json!({ "type": ty, "visible": *self.state.live_visible.lock().unwrap() })))
+                    eval_ok(Evaluated::Json(json!({
+                        "type": ty,
+                        "visible": *self.state.live_visible.lock().unwrap(),
+                        "tag": *self.state.input_tag.lock().unwrap(),
+                        "name": *self.state.input_name.lock().unwrap(),
+                        "id": *self.state.input_id.lock().unwrap(),
+                        "autocomplete": *self.state.input_autocomplete.lock().unwrap(),
+                    })))
                 }
                 "capture" | "captureWithin" | "captureRef" | "captureSelector" => {
                     self.state.capture_calls.fetch_add(1, Ordering::SeqCst);
@@ -873,6 +970,10 @@ mod tests {
             swapped: AtomicUsize::new(0),
             live_type: Mutex::new(String::new()),
             live_visible: Mutex::new(true),
+            input_tag: Mutex::new("input".to_string()),
+            input_name: Mutex::new("pw".to_string()),
+            input_id: Mutex::new("pw".to_string()),
+            input_autocomplete: Mutex::new(String::new()),
             capture_calls: AtomicUsize::new(0),
             eval_calls: AtomicUsize::new(0),
         });
@@ -1338,5 +1439,66 @@ mod tests {
         for on in [Some("1"), Some("true"), Some("TRUE"), Some(" yes ")] {
             assert!(capability_flag_on(on), "{on:?} must be on");
         }
+    }
+
+    #[test]
+    fn field_hash_matches_pinned_vectors_over_live_input_state() {
+        // Payloads shaped exactly like the enriched helpers.js `inputState` returns for a connected
+        // element; the four lane-03 vectors must still pin through the live extraction path.
+        let origin = "https://app.example";
+        let with_autocomplete = json!({ "type": "password", "visible": true, "tag": "input", "name": "pw", "id": "pw", "autocomplete": "current-password" });
+        assert_eq!(field_hash_from_input_state(&with_autocomplete, origin).as_deref(), Some("68a7ef36bcf4f203"));
+        let without_autocomplete = json!({ "type": "password", "visible": true, "tag": "input", "name": "pw", "id": "pw", "autocomplete": "" });
+        assert_eq!(field_hash_from_input_state(&without_autocomplete, origin).as_deref(), Some("ba0a19f2bd5c44d9"));
+        for generated_id in ["pw-48291", ":r0:", "3f2a9c1e-8b4d-4e5f-a6b7-c8d9e0f1a2b3"] {
+            let generated = json!({ "type": "password", "visible": true, "tag": "input", "name": "pw", "id": generated_id, "autocomplete": "current-password" });
+            assert_eq!(field_hash_from_input_state(&generated, origin).as_deref(), Some("f76cdd78636e2352"), "generated id {generated_id:?} drops");
+        }
+        let textarea = json!({ "type": "", "visible": true, "tag": "textarea", "name": "bio", "id": "bio", "autocomplete": "" });
+        assert_eq!(field_hash_from_input_state(&textarea, origin).as_deref(), Some("7d34e4f391d03b85"));
+        // A loudly spelled live payload re-normalizes to the same hash (the normalizer owns the rules).
+        let loud = json!({ "type": "PASSWORD", "visible": true, "tag": " INPUT ", "name": " PW ", "id": "pw", "autocomplete": " Current-Password " });
+        assert_eq!(field_hash_from_input_state(&loud, origin).as_deref(), Some("68a7ef36bcf4f203"));
+
+        // Fail-closed shapes: disconnected, tag-less (pre-enrichment payload), and non-object states.
+        assert_eq!(field_hash_from_input_state(&json!("notconnected"), origin), None);
+        assert_eq!(field_hash_from_input_state(&json!({ "type": "password", "visible": true }), origin), None, "no tag, no capability");
+        assert_eq!(field_hash_from_input_state(&Value::Null, origin), None);
+    }
+
+    #[tokio::test]
+    async fn resolve_once_carries_the_context_to_a_capable_resolver() {
+        let resolver = Arc::new(CapableResolver { contexts: Mutex::new(Vec::new()), legacy_calls: AtomicUsize::new(0) });
+        let dyn_resolver: Arc<dyn SecretResolver> = resolver.clone();
+        let reference = SecretRef::parse(REF).unwrap();
+        let context = SecretResolveContext { tab: "1".to_string(), field_hash: "68a7ef36bcf4f203".to_string() };
+
+        let resolved = resolve_once(&dyn_resolver, &reference, Some("https://app.example"), Some(&context), Duration::from_secs(5)).await.unwrap();
+        assert_eq!(resolved.value().expose(), CANARY);
+        assert_eq!(
+            resolver.contexts.lock().unwrap().clone(),
+            vec![("team/app/password".to_string(), "https://app.example".to_string(), "1".to_string(), "68a7ef36bcf4f203".to_string())],
+            "exactly one resolve, carrying ref, origin, tab and field hash"
+        );
+        assert_eq!(resolver.legacy_calls.load(Ordering::SeqCst), 0);
+
+        // Flag-off shape: no context, legacy delegation, recorded nowhere new.
+        resolve_once(&dyn_resolver, &reference, Some("https://app.example"), None, Duration::from_secs(5)).await.unwrap();
+        assert_eq!(resolver.legacy_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(resolver.contexts.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn resolve_once_refuses_a_context_on_a_resolver_without_support() {
+        // The plain FakeResolver has no capability support (trait default): a context under the flag
+        // refuses before any resolve -- never a headerless fill, never a resolve call.
+        let fake = FakeResolver::value(CANARY, &["https://app.example"]);
+        let dyn_resolver: Arc<dyn SecretResolver> = fake.clone();
+        let reference = SecretRef::parse(REF).unwrap();
+        let context = SecretResolveContext { tab: "1".to_string(), field_hash: "68a7ef36bcf4f203".to_string() };
+        let error = resolve_once(&dyn_resolver, &reference, Some("https://app.example"), Some(&context), Duration::from_secs(5)).await.unwrap_err();
+        assert!(format!("{error:#}").contains("could not mint a secret capability"), "{error:#}");
+        assert!(!format!("{error:#}").contains(CANARY), "{error:#}");
+        assert!(fake.calls().is_empty(), "an incapable resolver is never called under the flag");
     }
 }

@@ -27,7 +27,7 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use crate::rlog;
-use browse_core::secrets::{ResolvedSecret, SecretRef, SecretResolver, SecretValue};
+use browse_core::secrets::{ResolvedSecret, SecretRef, SecretResolveContext, SecretResolver, SecretValue};
 use serde_json::{Value, json};
 use url::Url;
 
@@ -42,10 +42,10 @@ fn capability_flag_on(value: Option<&str>) -> bool {
     matches!(value.map(str::trim).map(str::to_ascii_lowercase).as_deref(), Some("1" | "true" | "yes"))
 }
 
-/// Panel-mint carriage config. Off by default; `context` holds the
-/// `(tab, fh)` of the fill being resolved, set by the caller that owns the
-/// element facts (the trait extension that delivers them from `fill_secret`
-/// is a follow-up in `browse-core`, not owned by the mint lane).
+/// Panel-mint carriage config. Off by default; `context` holds a `(tab, fh)`
+/// preset for direct `resolve_in_context` callers (tests, builders). The
+/// fill path passes its facts per call through the trait's
+/// `resolve_with_context`, which takes precedence over any preset.
 #[derive(Default)]
 struct CapabilityConfig {
     enabled: bool,
@@ -127,10 +127,11 @@ impl HttpSecretResolver {
         Ok(self)
     }
 
-    /// Binds the `(tab, fh)` field facts of the fill this resolver is about
-    /// to serve. Set by the fill-side plumbing once the resolver trait
-    /// carries the context; direct callers (tests, a future trait method)
-    /// use it as-is. The context is consumed by every resolve while bound.
+    /// Binds the `(tab, fh)` field facts for direct `resolve_in_context`
+    /// callers (tests, builders). `fill_secret` does not use this: it passes
+    /// the live facts per call via the trait's `resolve_with_context`, so
+    /// concurrent fills never share mutable context. The preset applies to
+    /// every direct resolve while bound.
     pub fn with_capability_context(self, tab: impl Into<String>, fh: impl Into<String>) -> Self {
         *self.capability.context.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((tab.into(), fh.into()));
         self
@@ -307,12 +308,27 @@ impl SecretResolver for HttpSecretResolver {
         self.resolve_in_context(reference, None).await
     }
 
+    fn supports_capability_context(&self) -> bool {
+        // Support means a mint endpoint is configured: the per-call context
+        // can only be carried when this resolver will actually mint with it.
+        self.capability.enabled
+    }
+
+    async fn resolve_with_context(&self, reference: &SecretRef, frame_origin: Option<&str>, context: Option<&SecretResolveContext>) -> Result<ResolvedSecret> {
+        match context {
+            // Per-fill facts from `fill_secret`: mint with exactly these,
+            // ahead of any preset bound for direct callers.
+            Some(ctx) => self.resolve_inner(reference, frame_origin, Some((ctx.tab.clone(), ctx.field_hash.clone()))).await,
+            None => self.resolve_in_context(reference, frame_origin).await,
+        }
+    }
+
     async fn resolve_in_context(&self, reference: &SecretRef, frame_origin: Option<&str>) -> Result<ResolvedSecret> {
         // Capability on but no bound tab/field context: fail closed before any
-        // network call. The facts arrive via `with_capability_context` (the
-        // fill-side trait plumbing) -- silently going headerless would defeat
-        // the flag. Flag off: `capability_ctx` stays None and the request is
-        // the legacy shape.
+        // network call. Direct callers bind facts via `with_capability_context`;
+        // `fill_secret` arrives through `resolve_with_context` instead.
+        // Silently going headerless would defeat the flag. Flag off:
+        // `capability_ctx` stays None and the request is the legacy shape.
         let capability_ctx = if self.capability.enabled {
             let ctx = self.capability.context.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
             match ctx {
@@ -322,6 +338,15 @@ impl SecretResolver for HttpSecretResolver {
         } else {
             None
         };
+        self.resolve_inner(reference, frame_origin, capability_ctx).await
+    }
+}
+
+impl HttpSecretResolver {
+    /// One resolve with an already-decided capability context: `Some` mints
+    /// and carries header/body facts (failing closed when no mint endpoint
+    /// is configured), `None` is the legacy headerless shape.
+    async fn resolve_inner(&self, reference: &SecretRef, frame_origin: Option<&str>, capability_ctx: Option<(String, String)>) -> Result<ResolvedSecret> {
         // The blocked call runs off the async runtime; the timeout inside it (and the caller's) is what bounds it.
         let url = self.url.clone();
         let bearer = self.bearer.clone();
@@ -646,6 +671,48 @@ mod tests {
         assert!(!request.to_lowercase().contains("x-secret-capability"), "{request}");
         let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
         assert!(body.get("tab").is_none() && body.get("fh").is_none(), "legacy body carries neither: {body}");
+    }
+
+    #[tokio::test]
+    async fn per_call_context_mints_once_and_overrides_any_preset() {
+        let mint = FakeServer::start(|_| http_response(200, &json!({ "capability": CAPABILITY, "expires_at": 1893456000 }).to_string())).await;
+        let adapter = FakeServer::start(|_| http_response(200, &ok_body())).await;
+        let resolver = HttpSecretResolver::new(adapter.url.clone(), None)
+            .unwrap()
+            .with_capability_mint(mint.url.clone(), None)
+            .unwrap()
+            .with_capability_context("preset-tab", "presetpresetpreset");
+        assert!(resolver.supports_capability_context(), "a mint-configured resolver supports the per-call context");
+        let reference = SecretRef::parse("vault://team/app/password").unwrap();
+        let context = SecretResolveContext { tab: "tab-9".into(), field_hash: "89abcdef01234567".into() };
+        resolver.resolve_with_context(&reference, Some("https://app.example"), Some(&context)).await.unwrap();
+
+        let mint_requests = mint.requests();
+        assert_eq!(mint_requests.len(), 1, "one mint per resolve");
+        let mint_body: Value = serde_json::from_str(mint_requests[0].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(mint_body["tab"], "tab-9", "the per-call facts win over the preset");
+        assert_eq!(mint_body["fh"], "89abcdef01234567");
+
+        let adapter_requests = adapter.requests();
+        assert_eq!(adapter_requests.len(), 1);
+        let request = &adapter_requests[0];
+        assert!(request.to_lowercase().contains(&format!("x-secret-capability: {}", CAPABILITY.to_lowercase())), "header missing: {request}");
+        let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body["tab"], "tab-9");
+        assert_eq!(body["fh"], "89abcdef01234567");
+    }
+
+    #[tokio::test]
+    async fn per_call_context_without_a_mint_fails_closed_before_any_call() {
+        let adapter = FakeServer::start(|_| http_response(200, &ok_body())).await;
+        let resolver = HttpSecretResolver::new(adapter.url.clone(), None).unwrap();
+        assert!(!resolver.supports_capability_context(), "no mint configured, no capability support");
+        assert!(!resolver.capability_enabled());
+        let reference = SecretRef::parse("vault://team/app/password").unwrap();
+        let context = SecretResolveContext { tab: "tab-9".into(), field_hash: "89abcdef01234567".into() };
+        let error = resolver.resolve_with_context(&reference, Some("https://app.example"), Some(&context)).await.unwrap_err();
+        assert!(!format!("{error:#}").contains(CAPABILITY), "{error:#}");
+        assert!(adapter.requests().is_empty(), "a context that cannot be minted never reaches the adapter");
     }
 
     #[test]
