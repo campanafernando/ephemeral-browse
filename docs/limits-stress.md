@@ -213,3 +213,46 @@ yet** for distinct-session racing, `fill_secret` leakage, or challenge
 rects — those are covered locally (MCP/lease tests, fake-driver page tests,
 unit redaction tests) until scenarios are added. Do not cite `lease-race`
 as session/`fill_secret` stress evidence.
+
+## 11. Post-v1 addendum — federation close-out gates (2026-12-13)
+
+Superseded counts: §10's linked 35 / Plain 33 / Execute 6 / all_mcp 34 become
+linked 36 / Plain 34 / Execute 6 / all_mcp 35 (`pdf` off, verified from
+`surface.rs`/`tools()`; page tools 17 → 18 with `hitl`, relay 6 + page 18 +
+capture 11 + `execute` 1). `browse tools` lists 35 on the All surface. The
+8th fork addition is `hitl` (Plain/All; not in `EXECUTE_SURFACE`).
+
+What the close-out slice adds (detail in `docs/federation-close.md`):
+
+- **`hitl` S4b–S4d:** per-tab challenge session (`start`/`frame`/`click`/
+  `status`/`resume`), cropped frame from a clip-less viewport capture (never
+  a CDP clip on a visible tab), fraction click through the normal click path,
+  structured `fallback:"handoff"`. In-memory, default deadline 600 s, no
+  cancel, phone UI not in this repo.
+- **Opt-in lease enforcement:** `OPENCODE_BROWSER_LEASE_ENFORCE=write|all`
+  (default off) gates write tools at dispatch on the caller's live lease;
+  read-only/bookkeeping tools, lent tabs and tab-less calls are exempt.
+  Still no mid-call re-check, `hitl` is not in the gated sets, and session
+  identity remains correlation, not authentication.
+- **Generic HTTP resolver:** `OPENCODE_BROWSER_SECRET_RESOLVER_URL` (+
+  `_TOKEN`) installs `HttpSecretResolver` at relay startup; POST
+  `{ref, frame_origin}` → `{value, origins}`, fail closed on every non-answer.
+  No provider-specific client ships; the sidecar/adapter is private.
+- **Local OpenBao 5/3 drill:** config-mode Raft, real 5 shares/threshold 3,
+  seal/unseal, declarative audit, AppRole matrix, snapshot/RPO,
+  restart-sealed, rotation, fresh-node restore with original shares, audit
+  canary zero hits — 110/110 checks. Local only; production remains separate.
+
+Verified gates (per lane, not re-summed as one integrated run): page lib 88 +
+chromium 41 (real Chrome, skips=0); relay lib 193 (lease lane) / 197
+(resolver lane), +1 ignored; `mcp_protocol` 5; HTTP-resolver units 7;
+`openbao_it` 8 with the private adapter; workspace crates passed;
+`cargo check --workspace --all-targets` clean.
+
+Honest gaps: the integrated tree's final workspace/clippy/no-skip gate is the
+main session's step; the pre-existing `browse-capture` recording failure
+(ffmpeg ≤6 drops the final CFR slot; fix `finalize_output` with tpad + frame
+cap) still reproduces; OOPIF `fill_secret` has no real-Chromium e2e; stress
+box scenarios for enforcement/resolver/HITL are designed but not implemented;
+nothing here is deployed, and production OpenBao, the phone UI and tab policy
+remain out of scope.

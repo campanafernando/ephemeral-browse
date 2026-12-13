@@ -240,10 +240,18 @@ BROWSE_STRESS_BINARY=<built rust browse> node stress/run-scenarios.ts --only lea
 ```
 
 A later branch build binds `lease` owner to the MCP session when present
-(correlation, not authentication; the lease stays advisory/in-memory) and
-adds Plain-surface `fill_secret` + challenge rects. Verified counts there
-(`pdf` off): linked 35 / Plain 33 / Execute 6 / all_mcp 34. **No stress
-scenario exists yet for distinct-session racing, `fill_secret`, or rects** —
+(correlation, not authentication), adds opt-in lease enforcement
+(`OPENCODE_BROWSER_LEASE_ENFORCE=write|all`), Plain-surface `fill_secret`
+(with a generic HTTP resolver client configured by
+`OPENCODE_BROWSER_SECRET_RESOLVER_URL`/`_TOKEN`), challenge rects and the
+`hitl` tool (S4b–S4d). Verified counts there (`pdf` off): linked 36 /
+Plain 34 / Execute 6 / all_mcp 35. **No stress scenario exists yet for
+distinct-session racing, lease enforcement, `fill_secret`, rects or HITL** —
 `lease-race` exercises only the legacy explicit-owner path; local cargo/MCP
-gates are the evidence for those (see `docs/federation-v1.md`). The frozen
-ephemeral-v1 binary includes none of `lease`/`fill_secret`/session/rect.
+gates are the evidence for those (see `docs/federation-v1.md` and
+`docs/federation-close.md`). A box wrapper for the new scenarios must
+restart the relay per phase (it is a singleton started by the first MCP/CLI
+child, so env changes do nothing until then) and assert a new relay pid;
+otherwise a phase silently reuses the old relay and is a false pass. The
+frozen ephemeral-v1 binary includes none of
+`lease`/`fill_secret`/session/rect/`hitl`.

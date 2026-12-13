@@ -288,3 +288,31 @@ linked 35; Plain 33; Execute 6 (`EXECUTE_SURFACE` in
 `browse-relay/src/surface.rs` unchanged — `fill_secret` not added there);
 all_mcp 34. The frozen ephemeral-v1 binary (`bdd22a5`) has none of this.
 Detail/residuals: `docs/federation-v1.md`.
+
+## 13. Post-v1 addendum — code map for the federation close-out
+
+Section 12's map is the v1-plus-session/resolver/rect record. The close-out
+slice adds, still on one `browse mcp`, no new service:
+
+- **HITL S4b–S4d:** `browse-page/src/hitl.rs` (session types, fraction →
+  CSS px, DIP clip conversion, fresh target via `challenge::locate`) + per-tab
+  `hitl`/`hitl_completed` in `browse-page/src/state.rs`, registered in
+  `browse-page/src/tools.rs` (page tools 17 → 18) with schemas in
+  `schemas.rs`. Raster crop uses the existing `browse-cdp/src/raster.rs`
+  path (no CDP `clip` on a visible tab).
+- **Lease enforcement:** `LeaseEnforce` mode parse, gated sets
+  (`LEASE_WRITE_TOOLS`, `LEASE_ALL_EXTRA_TOOLS`), `lease_write_refusal` and
+  `lease_call_refusal` in `browse-relay/src/tools.rs`; the dispatch check in
+  `browse-relay/src/serve.rs` (`call_tool_with_session`, after tab
+  resolution, before busy marking). Tests in `lease_tests.rs` and
+  `browse/tests/mcp_protocol.rs`.
+- **HTTP resolver:** `browse-relay/src/http_resolver.rs` (`HttpSecretResolver`,
+  `URL_ENV`/`TOKEN_ENV`, 5 s timeout, 64 KiB cap) installed at startup from
+  `serve.rs`; `SecretResolver::resolve_in_context` + the frame-origin argument
+  in `browse-core`/`browse-page/src/secret.rs`. The private adapter is not in
+  this repo.
+
+Verified counts (`pdf` off): relay 6 + page 18 + capture 11 + `execute` 1 =
+linked 36; Plain 34; Execute 6 (`EXECUTE_SURFACE` unchanged); all_mcp 35.
+The frozen ephemeral-v1 binary (`bdd22a5`) has none of this.
+Detail/residuals: `docs/federation-v1.md`, `docs/federation-close.md`.

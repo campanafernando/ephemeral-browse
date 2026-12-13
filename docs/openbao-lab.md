@@ -2,8 +2,9 @@
 
 > Fork addendum (ephemeral-browse): describes lab evidence for a private
 > secret-store deployment behind the generic `vault://` resolver in
-> `docs/federation-v1.md`. MIT License (see `LICENSE`). **No OpenBao client
-> ships in this public fork**; this note records server semantics verified
+> `docs/federation-v1.md`. MIT License (see `LICENSE`). **No
+> provider-specific OpenBao client ships in this public fork** (only the
+> generic HTTP resolver); this note records server semantics verified
 > against a real binary so a private deployment does not re-learn them.
 
 ## Lab shape (evidence, redacted)
@@ -28,8 +29,9 @@
   and **zero plaintext canaries/tokens**; sealed/stopped-server failure
   modes; snapshot save → restore on same node and on a fresh node.
 - Dev mode is **in-memory** (restart loses data, auto-unseals) — loopback
-  lab semantics only, never production Raft semantics. Not tested:
-  Shamir 5/3 ceremony/rekey drill (drill used 1/1), TLS listener variant,
+  lab semantics only, never production Raft semantics. The 1/1 snapshot
+  drill above is complemented by the 5/3 config-mode drill below. Still not
+  tested: rekey ceremony and barrier-key rotation, TLS listener variant,
   cross-version restore/upgrade rollback, audit shipping/SIGHUP rotation.
 
 ## 2.7.3 corrections (supersede earlier design notes)
@@ -66,12 +68,52 @@ Linux binary — verify the field name/effect on the production image before
 deploy. Snapshot files are full-state secrets: mode 0600, encrypted at rest
 in any real deployment.
 
+## Production-like local drill (5/3, config-mode Raft)
+
+Same pinned 2.7.3 binary, config-mode Raft on loopback (not dev mode), volume in
+the drill dir, **5 shares / threshold 3** (real Shamir handling, no 1/1):
+`sys/init {secret_shares:5, secret_threshold:3}` → `seal-status seal_n=5
+seal_t=3`; five share files + root token mode 0600. Three distinct quorum
+combinations were proven behaviourally (sealed after one and two shares with
+`progress=1/3`, `2/3`; unsealed only at the third): source init, restart, and a
+restored fresh node. The final drill run is **110/110 checks, exit 0**:
+
+- Declarative file audit in `config.hcl`; API audit enable still **400**
+  (CVE-2025-54997 behaviour re-confirmed on a config-mode node).
+- KV v2 mount/write/versioning; AppRole policies with a least-privilege
+  cross-read **403** matrix (own prefix 200, sibling 403, write/list/metadata
+  403; wrong secret-id login 400).
+- Snapshotter role with `read,update` **200**; `update`-only **403** (the
+  correction holds); same-node snapshot → write → restore shows the documented
+  RPO (post-snapshot write lost).
+- Stop → restart **sealed** (health 503, reads 503) → unseal ×3 → data
+  persisted. Rotation: KV destroy old versions (404), secret-id accessor
+  destroy (wrong field 400, right field 204), token revoke-accessor (204,
+  then 403).
+- Fresh-node restore: pre-init restore 503; plain restore refused (unseal-key
+  hash mismatch); `-force` restore rc=0; reads 503 until unsealed with the
+  **original** shares → original tokens valid, rotation state carried, one
+  leader voter.
+- Audit canary: zero hits for every fake secret, token, secret-id and share in
+  the audit log; the drill output prints PASS/FAIL, HTTP codes, counts and
+  hashes only.
+- Node stopped at the end (ports free); the 18200 lab was untouched.
+
+This closes the local 5/3 Shamir/snapshot/restore evidence gap. It is still a
+local drill: production topology, real shares, TLS, seal monitoring and
+backup remain separate operator-approved gates.
+
 ## Rust `fill_secret` integration against this lab
 
 `browse-page/tests/openbao_it.rs` (test-only, no product OpenBao client) runs a
 real KV v2 read through a test `SecretResolver` and a real headless Chrome
 fill: **6/6** (happy fill, wrong origin/pair, unallowed frame before resolve,
-resolver 403, timeout). Run with the lab and Chrome:
+resolver 403, timeout). On the close-out branch the same suite also drives the
+public `HttpSecretResolver` client against a private reference adapter backed
+by this lab (adapter maps `vault://<path>` to a KV v2 read and checks
+`frame_origin`): with the adapter running and
+`OPENCODE_BROWSER_SECRET_RESOLVER_URL` set, **8/8**. The adapter is a private
+sidecar outside this repo and is not shipped. Run with the lab and Chrome:
 
 ```sh
 OPENBAO_TOKEN_FILE=<lab>/root-token.txt \
@@ -79,13 +121,16 @@ BROWSE_TEST_CHROME=/path/to/chrome \
 cargo test -p browse-page --test openbao_it -- --test-threads=1
 ```
 
-It skips when the token file/lab is absent, so the public suite stays
-offline-safe.
+It skips when the token file/lab is absent (and the adapter-backed case when
+the resolver URL is unset), so the public suite stays offline-safe.
 
 ## What this does not prove
 
 Production topology (single-node Raft on a private network, no public
 domain, unseal/backup/restore operations, TLS) is a separate private
 deployment concern with its own acceptance gates (restore drill with real
-shares, seal monitor, rotation drills). The lab proves protocol semantics
-and the five corrections above; it is not a production readiness claim.
+shares, seal monitor, rotation drills). The lab and the local 5/3 drill prove
+protocol semantics, the five corrections above and that the Shamir/restore
+sequence works with a real threshold; neither is a production readiness
+claim. Rekey/barrier rotation, TLS, cross-version rollback and audit shipping
+remain untested.

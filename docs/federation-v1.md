@@ -1,4 +1,4 @@
-# Federation v1 — one MCP, session-bound `lease`, `vault://`/`fill_secret`, HITL rect
+# Federation v1 — one MCP, session-bound `lease`, `vault://`/`fill_secret`, HITL
 
 > Fork addendum (ephemeral-browse): describes modifications to upstream
 > `anomalyco/browse` @ `8901003`. MIT License (see `LICENSE`).
@@ -7,34 +7,40 @@
 > Base: branch `federation-mcp@987aaca` plus the integrated session /
 > resolver / HITL commits on this branch. **The frozen ephemeral-v1 binary
 > (`bdd22a5`) includes none of this slice** — rebuild to ship it.
+>
+> The close-out addendum (HITL S4b–S4d, opt-in lease enforcement, the HTTP
+> resolver client and the production-like OpenBao drill) is summarized with
+> its final gates and limits in `docs/federation-close.md`.
 
 ## 0. Tool counts (verified from code, `pdf` Labs off)
 
 Counted from `rust/crates/browse-relay/src/surface.rs` (`EXECUTE_SURFACE`,
 `tools()`) and the `tools()` registries linked by
-`browse/src/relay.rs` `local_tools()` (relay 6 + page 17 + capture 11 +
+`browse/src/relay.rs` `local_tools()` (relay 6 + page 18 + capture 11 +
 `execute` 1):
 
 | Surface | Count | Derivation |
 |---|---|---|
-| linked | 35 | 6 + 17 + 11 + 1 |
-| Plain | 33 | linked − `execute` − `pdf` (Labs off) |
+| linked | 36 | 6 + 18 + 11 + 1 |
+| Plain | 34 | linked − `execute` − `pdf` (Labs off) |
 | Execute | 6 | `["execute","status","tabs","lease","job_status","job_cancel"]` — unchanged by this slice |
-| all_mcp (All/CLI) | 34 | linked − `pdf` (Labs off) |
+| all_mcp (All/CLI) | 35 | linked − `pdf` (Labs off) |
 
-`lease` is Plain + Execute. `fill_secret` is **Plain (+ All) only**: it is
-not an Execute-surface entry (Execute clients reach other tools inside
-`execute`'s in-process map, which is not a surface listing). Before this
-slice (`lease` only): linked 34 / Plain 32 / Execute 6 / all_mcp 33. The 26
+`lease` is Plain + Execute. `fill_secret` and `hitl` are **Plain (+ All)
+only**: they are not Execute-surface entries (Execute clients reach other
+tools inside `execute`'s in-process map, which is not a surface listing).
+`browse tools` on the All surface lists 35 with `pdf` off. Before this slice
+(`lease` only): linked 34 / Plain 32 / Execute 6 / all_mcp 33; before the
+close-out slice: linked 35 / Plain 33 / Execute 6 / all_mcp 34. The 26
 upstream tools remain intact; `lease` is the 6th fork addition,
-`fill_secret` the 7th.
+`fill_secret` the 7th, `hitl` the 8th.
 
 ## 1. One MCP
 
 There is exactly one MCP server: this fork's `browse mcp`. Session identity,
-`lease` and `fill_secret` are adaptations of that same binary/config — no
-wrapper, second server, service or Docker change. Rebuild/replace the binary
-to ship.
+`lease`, `fill_secret` and `hitl` are adaptations of that same binary/config
+— no wrapper, second server, service or Docker change. Rebuild/replace the
+binary to ship.
 
 ## 2. Session identity → lease owner binding
 
@@ -70,23 +76,69 @@ MCP tools/call params._meta["ai.opencode/sessionID"]     (string, per-request)
   and other tools' session-bearing error text is scrubbed. The one
   by-design disclosure is the lease `owner`/holder in the caller's own
   answer (`status`/`list`/holder errors).
-- **What this is not:** authentication or enforcement. Session is
-  correlation among cooperating clients — any holder of the relay token can
-  forge a valid session header directly over HTTP, and `lease status`
-  teaches them the holder id. It stops an honest client naming another
-  session as `owner`. The lease itself **remains advisory**: no other tool
-  checks it, leases/fencing are in relay memory (lost on restart, fencing
-  resets), and there is still no tab ownership/policy. Nested
-  `execute` → `lease` inherits the calling task's session scope.
+- **What this is not:** authentication. Session is correlation among
+  cooperating clients — any holder of the relay token can forge a valid
+  session header directly over HTTP, and `lease status` teaches them the
+  holder id. It stops an honest client naming another session as `owner`.
+  The lease is **advisory by default**: no other tool checks it,
+  leases/fencing are in relay memory (lost on restart, fencing resets), and
+  there is no general tab ownership/policy beyond the opt-in gate below.
+  Nested `execute` → `lease` inherits the calling task's session scope.
+
+### Opt-in lease enforcement (`OPENCODE_BROWSER_LEASE_ENFORCE`)
+
+Read from the relay process environment per call. Unset, `0`, `false`,
+`off`, empty or any unrecognized value = `Off` (advisory, behaviour
+unchanged). `write` (also `1`/`true`/`on`, case/space-insensitive) or `all`
+turn the gate on:
+
+| Mode | Gated tools |
+|---|---|
+| `write` | `fill`, `fill_secret`, `click`, `type`, `press`, `select`, `upload`, `eval`, `execute` |
+| `all` | the `write` set + `navigate`, `hover`, `drag`, `scroll`, `dialog`, `emulate`, `webmcp` |
+
+`eval`/`execute` are in `write` because they can mutate the page, and
+`execute` runs other tools in-process past the dispatch check. Never gated:
+read-only `snapshot`/`wait_for`; bookkeeping/operator `status`, `tabs`,
+`lease`, `settings`, `handoff`, `demonstrate`; lent user tabs; and calls
+with no numeric `tab` argument (e.g. `navigate` opening a new tab). The
+check runs at dispatch after tab resolution and before busy marking or page
+work. Caller identity is the existing `lease_effective_owner` (valid MCP
+session, else explicit allowlisted `owner`; invalid session or spoofed
+owner refuse without naming either). Refusals are actionable
+(`ToolOutput::error`) and name the holder/fencing to the caller; the relay
+log records only `lease refused`.
+
+Honest limits: no mid-call re-check (a lease expiring during a long call
+does not abort it); `hitl` is not in the gated sets, so a `hitl click` is not
+lease-gated (an `execute` wrapping it is); session-less CLI callers need
+the `owner` argument, which the CLI's own schema may not pass yet; the
+variable is not listed in `settings::SECURITY_VARIABLES`; and enforcement
+still rests on a forgeable session header (policy, not authentication).
 
 ## 3. `vault://` refs + `fill_secret` (generic resolver, no provider)
 
-The public fork ships the **trait only** — no OpenBao or any provider HTTP
-client. A private deployment installs its resolver at startup via
-`browse_relay::set_secret_resolver(...)` (process-wide slot; the relay is a
-singleton per process). **Unset = fail closed:** `fill_secret` refuses
-before touching the page, so production builds of this branch never fill a
-secret until a private resolver is installed.
+The public fork ships the `SecretResolver` trait and one generic client,
+`HttpSecretResolver` (`browse-relay/src/http_resolver.rs`) — no OpenBao or
+any provider-specific HTTP client. At relay startup
+`OPENCODE_BROWSER_SECRET_RESOLVER_URL` (optional bearer in
+`OPENCODE_BROWSER_SECRET_RESOLVER_TOKEN`) installs it into the process-wide
+slot (`browse_relay::set_secret_resolver`, singleton relay); with no URL the
+slot stays empty. **Unset = fail closed:** `fill_secret` refuses before
+touching the page.
+
+The client POSTs `{"ref":"vault://<path>","frame_origin":"https://host[:port]"|null}`
+and expects `{"value":"…","origins":["https://host[:port]", …]}`. URL
+validation at construction: `http`/`https`, host present, no userinfo or
+fragment (the bearer is a header, never the URL). Default timeout 5 s, body
+cap 64 KiB. It fails closed on non-200, timeout, connect error,
+oversized/non-JSON body, missing/empty value, missing/empty origins, or any
+origin that is not a bare http(s) origin; error text carries the status, never
+the body. A plain-`http` resolver URL sends the bearer and value unencrypted
+— loopback only; use `https` off-loopback. The sidecar behind the URL is a
+private deployment: a reference adapter that maps refs to a vault lives
+outside this repo, is not shipped, and owns its own credential and origin
+policy.
 
 - **`SecretRef`:** strict `vault://<path>` — letters/digits/`.`/`_`/`-`/`/`
   only, no empty/`.`/`..` segments, no leading/trailing `/`, no
@@ -101,9 +153,11 @@ secret until a private resolver is installed.
 - **`ResolvedSecret`:** value + the exact origins allowed for that ref;
   empty origin set refused at construction. This carries the F8 pair
   binding: the private resolver/config owns the origin↔ref map.
-- **`SecretResolver`:** async `resolve(&SecretRef) -> ResolvedSecret`.
-  Default `Browser` hooks return `None`/refuse, so other/fake browsers fail
-  closed.
+- **`SecretResolver`:** async `resolve(&SecretRef) -> ResolvedSecret`, plus
+  `resolve_in_context(&SecretRef, frame_origin)` whose default delegates to
+  `resolve`; `fill_secret` uses the context form so the HTTP client can send
+  the element frame's origin. Default `Browser` hooks return `None`/refuse,
+  so other/fake browsers fail closed.
 
 ### `fill_secret` contract + guard order
 
@@ -160,11 +214,15 @@ registered value also become `"[redacted]"`.
   in-process consumers of the stored result bypass seeding).
 - Resolver slot is process-global (fine for the singleton relay; a
   multi-relay embedder needs it on the relay struct).
-- Resolver-lane tests used a fake resolver + fake driver (no Chromium in
-  that environment): no real-browser OOPIF e2e was run for `fill_secret`.
-  Treat a Chromium run as a merge gate (see §5), not as done.
+- Real-browser OOPIF e2e for `fill_secret` is still not run (the frame-URL
+  checks are fake-driver/unit tested); treat it as a merge gate (see §5), not
+  as done. The HTTP-resolver path *was* run end to end with a real lab and
+  Chrome through a private adapter (`openbao_it`, §6).
+- Pair binding is enforced twice: the private sidecar may refuse a mismatched
+  `frame_origin` at resolve time (first line), and the relay re-checks the
+  origin↔ref pair after resolve (second line). Either way nothing is filled.
 
-## 4. HITL challenge rect (S4a only)
+## 4. HITL challenge rect and `hitl` (S4a–S4d)
 
 `Detection`/`Outcome` (`browse-page/src/challenge.rs`) now carry, from the
 first visible probe selector (probe order): `selector`, `frame` (driver
@@ -186,11 +244,32 @@ cannot leak a token-bearing URL. Examples:
   "rect_css": { "x": 400.0, "y": 300.0, "width": 80.0, "height": 60.0 } }
 ```
 
-Out of scope (later slices): CDP clip/screenshot crop, stream, offset
-click, resume. The rect is a detection-time snapshot (not tracked if the
-widget moves) and a best-effort label for a human handoff — it is not an
-instruction to click/fill anything, and must be re-validated by any future
-crop consumer. Cleared outcomes keep the last detection's target fields.
+The rect is a detection-time snapshot (not tracked if the widget moves) and
+a best-effort label for a human handoff — it is not an instruction to
+click/fill anything. Cleared outcomes keep the last detection's target
+fields.
+
+### `hitl` tool (S4b–S4d, post-v1)
+
+One Plain-surface tool (`browse-page/src/hitl.rs`, per-tab state beside
+snapshot refs) keeps a challenge session per tab:
+
+| Action | Behaviour |
+|---|---|
+| `start {timeoutSeconds?}` | Re-probes. Only an interactive challenge with `selector`+`frame`+`rect_css` opens a session (random id, busy key `hitl`); a live session is returned again (`reused:true`). No challenge → `state:"cleared"`. Unusable challenge → `ok:false`, `fallback:"handoff"`. |
+| `frame {sessionId?, format?, quality?}` | Re-resolves the element (scrolls it into view when possible), refuses when still off-viewport, and returns a cropped image (`png`/`jpeg`/`webp`) plus `seq`, rect, size, `scale`, `dpr`, `pageZoom`, viewport and `expiresInMs`. |
+| `click {fx, fy, button?}` | Validates fractions 0..=1, input-checks the tab, re-resolves the rect at dispatch (never stale coordinates), maps the fraction to viewport CSS px, refuses off-viewport points, then uses the normal click path. |
+| `status` | Re-probes without waiting: `active`, `cleared`, `completed` (tombstone replay), `none`, `expired`, `mismatch`. |
+| `resume` | Re-probes: cleared → clears session + busy key, stores a tombstone, `outcome:"cleared"` (replay is idempotent). Still challenged → `ok:false, state:"blocked"`, session kept. |
+
+The crop is cut from a clip-less viewport capture (`browse-cdp` raster), never
+a CDP `clip` on a visible tab. Expiry (default 600 s, max 3600) clears the
+session and answers `fallback:"handoff"`; an element gone at frame/click does
+the same. The session is in-memory (lost on relay restart), there is no
+cancel action, and the phone/PWA UI is private by design and not in this repo.
+Fractions are caller-supplied from a person looking at a frame: browse never
+solves a challenge, and a captcha/2FA/SMS/selfie/payment gate stays with the
+operator through `handoff`.
 
 ## 5. Tests / stress runbook
 
@@ -219,6 +298,16 @@ hitl lane — `browse-page` lib 67, chromium tests compiled/skipped. One pre-exi
 (`recording::tests::stop_reports_what_the_file_holds`, webm frame count) —
 unrelated to this slice; recheck before trusting a capture-suite red run.
 
+Close-out lanes (same rule: per-lane evidence, not an integrated run):
+`hitl-stream` — `browse-page` lib **88**, chromium **41** (real Chrome,
+skips=0), `browse-relay` lib 190 (+1 ignored), `mcp_protocol` 4;
+`lease-policy` — `browse-relay` lib **193** (+1 ignored), `mcp_protocol` **5**;
+`openbao-provider` — HTTP-resolver units **7**, page `secret` lib 17, private
+adapter proof **10/10**, `openbao_it` **8** (real lab + Chrome + adapter),
+workspace crates all passed, `cargo check --workspace --all-targets` clean;
+`openbao-prodlike` (no repo) — local drill **110/110 checks** (see
+`docs/openbao-lab.md`).
+
 Browser gate (a skip is **not** a pass):
 
 ```sh
@@ -227,35 +316,46 @@ cargo test -p browse-page --test chromium -- --nocapture 2>&1 | tee /tmp/page-te
 ! grep -qi "skipping" /tmp/page-tests.log
 ```
 
-HITL e2e (`a_challenge_carries_the_first_visible_selector_and_its_page_rect`)
-and real-Chromium `fill_secret` (OOPIF frame check, real filled-field
-snapshot) ran with Chrome for Testing **159.0.8154.59**: `browse-page --test
-chromium` **39/39** (HITL e2e included), `browse-capture --test live`
+HITL e2e (`a_challenge_carries_the_first_visible_selector_and_its_page_rect`
+plus the two `hitl_*` cases) and real-Chromium `fill_secret` ran with Chrome
+for Testing **159.0.8154.59**: `browse-page --test chromium` **41/41**
+(close-out count; 39/39 before `hitl`), `browse-capture --test live`
 **4/4**, skips=0. The real OpenBao lab test
-(`browse-page --test openbao_it`) is **6/6** with
-`OPENBAO_TOKEN_FILE=<lab>/root-token.txt` and `BROWSE_TEST_CHROME=<chrome>`;
-it skips offline (no lab/token), so set both for a real run:
+(`browse-page --test openbao_it`) has **8** tests on the close-out branch:
+with the private HTTP adapter running and `OPENCODE_BROWSER_SECRET_RESOLVER_URL`
+set, **8 passed**; the adapter-backed test self-skips without them (the 6
+lab+Chrome tests still run). With
+`OPENBAO_TOKEN_FILE=<lab>/root-token.txt` and `BROWSE_TEST_CHROME=<chrome>`:
 
 ```sh
+OPENCODE_BROWSER_SECRET_RESOLVER_URL=http://127.0.0.1:<adapter-port>/resolve \
+OPENCODE_BROWSER_SECRET_RESOLVER_TOKEN=<adapter bearer, if any> \
 OPENBAO_TOKEN_FILE=/path/to/openbao-lab/root-token.txt \
 BROWSE_TEST_CHROME=/path/to/chrome \
 cargo test -p browse-page --test openbao_it -- --test-threads=1
 ```
 
+It skips offline (no lab/token), so set both for a real run; the adapter is a
+private sidecar, not part of this repo.
+
 
 Stress (disposable box, real browser; built Rust binary mandatory — the
-default TS CLI has neither `lease` nor `fill_secret`):
+default TS CLI has no `lease`, `fill_secret` or `hitl`):
 
 ```sh
 BROWSE_STRESS_BINARY=<built rust browse> node stress/run-scenarios.ts --only lease-race
 ```
 
 `lease-race` races four explicit owners on one numeric tab (session-less
-legacy path). **Note:** a session-race stress scenario (distinct `_meta`
-sessions racing one tab) is designed in the test matrix but is **not in
-this tree** — session concurrency is covered locally by `mcp_protocol` /
-`lease_tests` (incl. pooled-process interleave), not by stress. There is
-no stress scenario yet for `fill_secret` or the challenge rect.
+legacy path). **Note:** scenarios for distinct-session racing, lease
+enforcement, `fill_secret` (fake HTTPS resolver), HITL frame/offset/resume
+and relay restart are designed but are **not in this tree** — session
+concurrency is covered locally by `mcp_protocol` / `lease_tests`
+(incl. pooled-process interleave), and the new features by the close-out
+lane tests. One box caveat from the design: the relay is a singleton started
+by the first MCP/CLI child, so `OPENCODE_BROWSER_LEASE_ENFORCE` or a resolver
+URL does nothing until the relay process is restarted; a box wrapper must
+assert a new relay pid per phase or a run is a false pass.
 
 Acceptance shape: refusal-before-fill for every `fill_secret` guard;
 generic lease errors with neither session canary in MCP stdout/relay log;
@@ -268,8 +368,17 @@ detection intact with rect absent when unresolvable.
 A pinned OpenBao **2.7.3** loopback dev lab (KV v2 / AppRole / response
 wrapping / declarative file audit) ran 114/114 checks plus a 28/28 Raft
 snapshot restore drill. It proves server semantics only — the public fork
-has no OpenBao client, and dev-mode semantics (in-memory, auto-unseal) must
-never be read as production Raft behavior. Five corrections to earlier
-design notes are recorded in `docs/openbao-lab.md` (declarative audit,
-snapshotter `read`+`update`, `X-Vault-Wrap-TTL` header,
-`secret_id_accessor`, restore `-force` with original shares).
+has no provider-specific OpenBao client (only the generic HTTP resolver
+above), and dev-mode semantics (in-memory, auto-unseal) must never be read
+as production Raft behavior. Five corrections to earlier design notes are
+recorded in `docs/openbao-lab.md` (declarative audit, snapshotter
+`read`+`update`, `X-Vault-Wrap-TTL` header, `secret_id_accessor`, restore
+`-force` with original shares).
+
+A local production-like drill on the same pinned binary (config-mode Raft,
+**5 shares / threshold 3**, seal/unseal, declarative audit, AppRole,
+snapshot/RPO, restart-sealed, rotation, fresh-node restore with the original
+shares) also ran **110/110 checks**. It is a local drill, not a production
+deployment; the production topology (private Raft service, no public domain,
+TLS, real shares, seal monitor, backup) remains a separate operator-approved
+deployment. Details: `docs/openbao-lab.md`.
