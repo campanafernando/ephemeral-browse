@@ -436,6 +436,109 @@ async fn fill_secret_through_http_resolver_adapter_and_lab_into_a_real_page() {
     assert_eq!(h.raw_field_value("pw").await, CANARY, "the earlier fill is untouched; the refused one added nothing");
 }
 
+/// Capability carriage row (lane 03): `fill_secret` -> `HttpSecretResolver`
+/// (capability on, tab/fh context bound) -> panel mint -> adapter header.
+/// The mint/adapter pair here is a recording fake (the signature is not
+/// verified -- the real adapter matrix proves that in lane 02); what this row
+/// proves is the carriage: exactly one mint, the `X-Secret-Capability`
+/// header and body `tab`/`fh` reach the adapter, and the fill lands. Needs
+/// Chrome only (no OpenBao lab): the fake adapter serves the canary value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fill_secret_with_capability_carriage_into_a_real_page() {
+    async fn spawn_recording_server<F>(responder: F) -> (String, Arc<Mutex<Vec<String>>>)
+    where
+        F: Fn(&str) -> String + Send + Sync + 'static,
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let recorded = requests.clone();
+        let responder = Arc::new(responder);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let recorded = recorded.clone();
+                let responder = responder.clone();
+                tokio::spawn(async move {
+                    let mut raw = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    let mut header_end = None;
+                    while header_end.is_none() {
+                        match socket.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => {
+                                raw.extend_from_slice(&chunk[..n]);
+                                header_end = raw.windows(4).position(|w| w == b"\r\n\r\n").map(|at| at + 4);
+                            }
+                        }
+                    }
+                    let header_end = header_end.unwrap();
+                    let head = String::from_utf8_lossy(&raw[..header_end]).to_lowercase();
+                    let wanted: usize = head.lines().find_map(|line| line.strip_prefix("content-length:")).and_then(|value| value.trim().parse().ok()).unwrap_or(0);
+                    while raw.len() < header_end + wanted {
+                        match socket.read(&mut chunk).await {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => raw.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    let request = String::from_utf8_lossy(&raw).into_owned();
+                    recorded.lock().unwrap().push(request.clone());
+                    let _ = socket.write_all(responder(&request).as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://127.0.0.1:{port}/"), requests)
+    }
+
+    fn http_ok(body: &str) -> String {
+        format!("HTTP/1.1 200 X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len())
+    }
+
+    // Fake mint + fake adapter first; the adapter's bound origin is filled
+    // into a shared slot once the harness (which owns the page server port)
+    // is up, before any fill happens.
+    let bound_origin = Arc::new(Mutex::new(String::new()));
+    let (mint_url, mint_requests) = spawn_recording_server(|_| http_ok(r#"{"capability":"v1.dGVzdA.dGVzdA","expires_at":4102444800}"#)).await;
+    let adapter_origin = bound_origin.clone();
+    let (adapter_url, adapter_requests) = spawn_recording_server(move |_| {
+        let origin = adapter_origin.lock().unwrap().clone();
+        http_ok(&json!({ "value": CANARY, "origins": [origin] }).to_string())
+    })
+    .await;
+
+    let resolver: Arc<dyn SecretResolver> = Arc::new(
+        browse_relay::http_resolver::HttpSecretResolver::new(adapter_url, None)
+            .unwrap()
+            .with_capability_mint(mint_url.clone(), None)
+            .unwrap()
+            .with_capability_context("1", "0123456789abcdef"),
+    );
+    let h = lab_harness!(Some(resolver), Allowed::Page);
+    *bound_origin.lock().unwrap() = h.page_origin.clone();
+
+    let url = h.server.page("/login", FORM);
+    h.ok("navigate", json!({ "url": url })).await;
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://browser/lab-it-capability", "selector": "#pw" })).await;
+    let text = output_text(&output);
+    assert!(!output.is_error, "{text}");
+    assert!(!text.contains(CANARY), "the canary reached fill_secret output: {text}");
+    assert_eq!(h.raw_field_value("pw").await, CANARY, "the real field received the canary through the capability carriage");
+
+    let mint_seen = mint_requests.lock().unwrap().clone();
+    assert_eq!(mint_seen.len(), 1, "exactly one mint for one fill_secret");
+    assert!(mint_seen[0].contains("\"tab\":\"1\""), "mint request binds the tab: {}", mint_seen[0]);
+    assert!(mint_seen[0].contains("\"fh\":\"0123456789abcdef\""), "mint request binds the field-hash: {}", mint_seen[0]);
+
+    let adapter_seen = adapter_requests.lock().unwrap().clone();
+    assert_eq!(adapter_seen.len(), 1);
+    let request = &adapter_seen[0];
+    assert!(request.to_lowercase().contains("x-secret-capability: v1.dgvzda.dgvzda"), "capability header missing: {request}");
+    let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    assert_eq!(body["tab"], "1");
+    assert_eq!(body["fh"], "0123456789abcdef");
+    assert_eq!(body["frame_origin"], h.page_origin);
+}
+
 /// With the adapter URL set but no sidecar answering, the HTTP resolver fails closed and nothing is filled.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fill_secret_through_a_dead_http_resolver_fails_closed() {

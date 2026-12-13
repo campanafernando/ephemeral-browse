@@ -9,8 +9,19 @@
 //! Error text never carries the response body. When the env var is unset nothing is installed and secret fills
 //! refuse, exactly as before. A plain `http://` URL is accepted only for loopback hosts (the co-resident
 //! adapter); any other resolver must be `https://`, because the bearer and the value ride this hop.
+//!
+//! Capability carriage (flagged off by default): with
+//! `OPENCODE_BROWSER_CAPABILITY=1` the resolver first asks the panel mint
+//! endpoint (`OPENCODE_BROWSER_CAPABILITY_MINT_URL`, bearer
+//! `OPENCODE_BROWSER_CAPABILITY_MINT_TOKEN`) for a single-use capability bound
+//! to `{ref, origin, tab, fh}`, then presents it to the adapter as the
+//! `X-Secret-Capability: v1.<b64url(payload)>.<b64url(sig)>` header with the
+//! body carrying `tab`/`fh` alongside `ref`/`frame_origin` (lane 02 wire
+//! spec). One mint per resolve; the capability string is never logged and
+//! never appears in an error. Flag off (the default): no mint call, no
+//! header, legacy body -- byte-for-byte the pre-capability request.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
@@ -22,6 +33,26 @@ use url::Url;
 
 pub const URL_ENV: &str = "OPENCODE_BROWSER_SECRET_RESOLVER_URL";
 pub const TOKEN_ENV: &str = "OPENCODE_BROWSER_SECRET_RESOLVER_TOKEN";
+pub const CAPABILITY_ENV: &str = "OPENCODE_BROWSER_CAPABILITY";
+pub const CAPABILITY_MINT_URL_ENV: &str = "OPENCODE_BROWSER_CAPABILITY_MINT_URL";
+pub const CAPABILITY_MINT_TOKEN_ENV: &str = "OPENCODE_BROWSER_CAPABILITY_MINT_TOKEN";
+
+/// `1|true|yes` (trimmed, case-insensitive) enables; everything else is off.
+fn capability_flag_on(value: Option<&str>) -> bool {
+    matches!(value.map(str::trim).map(str::to_ascii_lowercase).as_deref(), Some("1" | "true" | "yes"))
+}
+
+/// Panel-mint carriage config. Off by default; `context` holds the
+/// `(tab, fh)` of the fill being resolved, set by the caller that owns the
+/// element facts (the trait extension that delivers them from `fill_secret`
+/// is a follow-up in `browse-core`, not owned by the mint lane).
+#[derive(Default)]
+struct CapabilityConfig {
+    enabled: bool,
+    mint_url: Option<String>,
+    mint_token: Option<String>,
+    context: Arc<Mutex<Option<(String, String)>>>,
+}
 
 /// Whether a parsed URL's host is loopback: `localhost`, any 127.0.0.0/8 address, or `::1`.
 fn is_loopback_host(parsed: &Url) -> bool {
@@ -41,6 +72,31 @@ pub struct HttpSecretResolver {
     url: String,
     bearer: Option<String>,
     timeout: Duration,
+    capability: CapabilityConfig,
+}
+
+/// Trims and validates an http(s) hop URL: scheme http/https, plain http on
+/// loopback hosts only (the bearer rides this hop), a host, and no embedded
+/// credentials or fragment. Shared by the resolver URL and the mint URL.
+fn validate_hop_url(raw: &str, what: &str) -> Result<String> {
+    let parsed = Url::parse(raw.trim()).map_err(|_| anyhow!("the {what} is not a valid URL"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        bail!("the {what} scheme must be http or https");
+    }
+    // Plain http carries the bearer and the secret value unencrypted: loopback hosts only, https elsewhere.
+    if parsed.scheme() == "http" && !is_loopback_host(&parsed) {
+        bail!("a plain http {what} is only accepted for loopback hosts; use https otherwise");
+    }
+    if !parsed.host_str().is_some_and(|host| !host.is_empty()) {
+        bail!("the {what} names no host");
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("the {what} must not carry credentials; use the bearer token env instead");
+    }
+    if parsed.fragment().is_some() {
+        bail!("the {what} must not carry a fragment");
+    }
+    Ok(raw.trim().to_string())
 }
 
 impl HttpSecretResolver {
@@ -49,28 +105,39 @@ impl HttpSecretResolver {
     }
 
     pub fn with_timeout(url: impl Into<String>, bearer: Option<String>, timeout: Duration) -> Result<Self> {
-        let url = url.into();
-        let parsed = Url::parse(url.trim()).map_err(|_| anyhow!("the secret resolver URL is not a valid URL"))?;
-        if !matches!(parsed.scheme(), "http" | "https") {
-            bail!("the secret resolver URL scheme must be http or https");
-        }
-        // Plain http carries the bearer and the secret value unencrypted: loopback hosts only, https elsewhere.
-        if parsed.scheme() == "http" && !is_loopback_host(&parsed) {
-            bail!("a plain http secret resolver URL is only accepted for loopback hosts; use https for any other resolver");
-        }
-        if !parsed.host_str().is_some_and(|host| !host.is_empty()) {
-            bail!("the secret resolver URL names no host");
-        }
-        if !parsed.username().is_empty() || parsed.password().is_some() {
-            bail!("the secret resolver URL must not carry credentials; use the bearer token env instead");
-        }
-        if parsed.fragment().is_some() {
-            bail!("the secret resolver URL must not carry a fragment");
-        }
+        let url = validate_hop_url(&url.into(), "secret resolver URL")?;
         if timeout.is_zero() {
             bail!("the secret resolver timeout must be positive");
         }
-        Ok(Self { url: url.trim().to_string(), bearer: bearer.filter(|token| !token.trim().is_empty()), timeout })
+        Ok(Self {
+            url,
+            bearer: bearer.filter(|token| !token.trim().is_empty()),
+            timeout,
+            capability: CapabilityConfig::default(),
+        })
+    }
+
+    /// Enables capability carriage against the panel mint endpoint. The mint
+    /// URL obeys the same hop rules as the resolver URL (https, or http on
+    /// loopback). The mint token is the panel internal Bearer.
+    pub fn with_capability_mint(mut self, mint_url: impl Into<String>, mint_token: Option<String>) -> Result<Self> {
+        self.capability.mint_url = Some(validate_hop_url(&mint_url.into(), "capability mint URL")?);
+        self.capability.mint_token = mint_token.filter(|token| !token.trim().is_empty());
+        self.capability.enabled = true;
+        Ok(self)
+    }
+
+    /// Binds the `(tab, fh)` field facts of the fill this resolver is about
+    /// to serve. Set by the fill-side plumbing once the resolver trait
+    /// carries the context; direct callers (tests, a future trait method)
+    /// use it as-is. The context is consumed by every resolve while bound.
+    pub fn with_capability_context(self, tab: impl Into<String>, fh: impl Into<String>) -> Self {
+        *self.capability.context.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((tab.into(), fh.into()));
+        self
+    }
+
+    pub fn capability_enabled(&self) -> bool {
+        self.capability.enabled
     }
 
     /// The resolver named by the environment, when both are set sanely. An unset URL is a clean None; a set but
@@ -81,7 +148,13 @@ impl HttpSecretResolver {
             _ => return Ok(None),
         };
         let bearer = std::env::var(TOKEN_ENV).ok().filter(|token| !token.trim().is_empty());
-        Ok(Some(Self::new(url, bearer)?))
+        let mut resolver = Self::new(url, bearer)?;
+        if capability_flag_on(std::env::var(CAPABILITY_ENV).ok().as_deref()) {
+            let mint_url = std::env::var(CAPABILITY_MINT_URL_ENV).ok().filter(|value| !value.trim().is_empty()).ok_or_else(|| anyhow!("OPENCODE_BROWSER_CAPABILITY is on but the capability mint URL is not configured"))?;
+            let mint_token = std::env::var(CAPABILITY_MINT_TOKEN_ENV).ok().filter(|token| !token.trim().is_empty());
+            resolver = resolver.with_capability_mint(mint_url, mint_token)?;
+        }
+        Ok(Some(resolver))
     }
 
     /// Installs the env-named resolver as the relay's secret resolver. Returns whether one was installed. At
@@ -102,12 +175,37 @@ impl HttpSecretResolver {
         }
     }
 
-    fn resolve_blocking(url: String, bearer: Option<String>, timeout: Duration, reference: String, frame_origin: Option<String>) -> Result<(String, Vec<String>)> {
-        let body = json!({ "ref": reference, "frame_origin": frame_origin }).to_string();
+    fn resolve_blocking(
+        url: String,
+        bearer: Option<String>,
+        timeout: Duration,
+        reference: String,
+        frame_origin: Option<String>,
+        mint: Option<(String, Option<String>)>,
+        capability_ctx: Option<(String, String)>,
+    ) -> Result<(String, Vec<String>)> {
+        // Capability carriage: one mint per resolve, before the adapter call,
+        // bound to this ref/origin/tab/fh. The mint answer (a credential for
+        // <=120 s) is never logged and never appears in an error.
+        let mut capability_header: Option<String> = None;
+        if let Some((tab, fh)) = &capability_ctx {
+            let (mint_url, mint_token) = mint.ok_or_else(|| anyhow!("secret capability is enabled but no mint endpoint is configured, so nothing was filled"))?;
+            let origin = frame_origin.clone().ok_or_else(|| anyhow!("secret capability needs a frame origin to bind, so nothing was filled"))?;
+            capability_header = Some(Self::mint_blocking(mint_url, mint_token, timeout, &reference, &origin, tab, fh)?);
+        }
+        let mut body_value = json!({ "ref": reference, "frame_origin": frame_origin });
+        if let Some((tab, fh)) = &capability_ctx {
+            body_value["tab"] = json!(tab);
+            body_value["fh"] = json!(fh);
+        }
+        let body = body_value.to_string();
         let agent = ureq::Agent::config_builder().timeout_global(Some(timeout)).build().new_agent();
         let mut request = agent.post(&url).header("content-type", "application/json");
         if let Some(token) = &bearer {
             request = request.header("authorization", format!("Bearer {token}"));
+        }
+        if let Some(capability) = &capability_header {
+            request = request.header("x-secret-capability", capability);
         }
         let mut response = match request.send(body) {
             Ok(response) => response,
@@ -124,6 +222,38 @@ impl HttpSecretResolver {
             .read_to_string()
             .map_err(|_| anyhow!("the secret resolver answer was not readable text, so nothing was filled"))?;
         parse_answer(&text)
+    }
+
+    /// Asks the panel mint endpoint for one capability. Any non-answer fails
+    /// closed with a generic refusal; the capability is validated as a
+    /// `v1.` token of bounded length and never echoed into an error.
+    fn mint_blocking(mint_url: String, mint_token: Option<String>, timeout: Duration, reference: &str, origin: &str, tab: &str, fh: &str) -> Result<String> {
+        let body = json!({ "ref": reference, "origin": origin, "tab": tab, "fh": fh }).to_string();
+        let agent = ureq::Agent::config_builder().timeout_global(Some(timeout)).build().new_agent();
+        let mut request = agent.post(&mint_url).header("content-type", "application/json");
+        if let Some(token) = &mint_token {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        let mut response = match request.send(body) {
+            Ok(response) => response,
+            Err(ureq::Error::StatusCode(status)) => bail!("the capability mint refused with status {status}, so nothing was filled"),
+            Err(_) => bail!("the capability mint could not be reached, so nothing was filled"),
+        };
+        if response.status() != 200 {
+            bail!("the capability mint answered status {}, so nothing was filled", response.status());
+        }
+        let text = response
+            .body_mut()
+            .with_config()
+            .limit(MAX_BODY)
+            .read_to_string()
+            .map_err(|_| anyhow!("the capability mint answer was not readable text, so nothing was filled"))?;
+        let parsed: Value = serde_json::from_str(&text).map_err(|_| anyhow!("the capability mint answer was not JSON, so nothing was filled"))?;
+        let capability = parsed.get("capability").and_then(Value::as_str).ok_or_else(|| anyhow!("the capability mint answer carried no capability, so nothing was filled"))?;
+        if capability.len() > 2048 || !capability.starts_with("v1.") || capability.chars().any(|ch| ch.is_control() || ch == ' ') {
+            bail!("the capability mint answer was malformed, so nothing was filled");
+        }
+        Ok(capability.to_string())
     }
 }
 
@@ -178,13 +308,28 @@ impl SecretResolver for HttpSecretResolver {
     }
 
     async fn resolve_in_context(&self, reference: &SecretRef, frame_origin: Option<&str>) -> Result<ResolvedSecret> {
+        // Capability on but no bound tab/field context: fail closed before any
+        // network call. The facts arrive via `with_capability_context` (the
+        // fill-side trait plumbing) -- silently going headerless would defeat
+        // the flag. Flag off: `capability_ctx` stays None and the request is
+        // the legacy shape.
+        let capability_ctx = if self.capability.enabled {
+            let ctx = self.capability.context.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            match ctx {
+                Some(ctx) => Some(ctx),
+                None => bail!("secret capability is enabled but no tab or field context is bound, so nothing was filled"),
+            }
+        } else {
+            None
+        };
         // The blocked call runs off the async runtime; the timeout inside it (and the caller's) is what bounds it.
         let url = self.url.clone();
         let bearer = self.bearer.clone();
         let timeout = self.timeout;
+        let mint = self.capability.mint_url.clone().map(|mint_url| (mint_url, self.capability.mint_token.clone()));
         let reference_text = reference.to_string();
         let frame_origin = frame_origin.map(str::to_string);
-        let (value, origins) = tokio::task::spawn_blocking(move || Self::resolve_blocking(url, bearer, timeout, reference_text, frame_origin))
+        let (value, origins) = tokio::task::spawn_blocking(move || Self::resolve_blocking(url, bearer, timeout, reference_text, frame_origin, mint, capability_ctx))
             .await
             .map_err(|_| anyhow!("the secret resolver call failed, so nothing was filled"))??;
         ResolvedSecret::new(SecretValue::new(value)?, origins)
@@ -420,5 +565,96 @@ mod tests {
         set(TOKEN_ENV, None);
         crate::serve::clear_secret_resolver();
         assert!(crate::serve::current_secret_resolver().is_none());
+    }
+
+    // -- capability carriage ----------------------------------------------------
+
+    const CAPABILITY: &str = "v1.dGVzdC1wYXlsb2Fk.dGVzdC1zaWc";
+
+    #[tokio::test]
+    async fn capability_on_mints_once_and_carries_header_with_tab_and_fh() {
+        let mint = FakeServer::start(|_| http_response(200, &json!({ "capability": CAPABILITY, "expires_at": 1893456000 }).to_string())).await;
+        let adapter = FakeServer::start(|_| http_response(200, &ok_body())).await;
+        let resolver = HttpSecretResolver::new(adapter.url.clone(), Some("adapter-bearer".into()))
+            .unwrap()
+            .with_capability_mint(mint.url.clone(), Some("mint-token".into()))
+            .unwrap()
+            .with_capability_context("tab-7", "0123456789abcdef");
+        assert!(resolver.capability_enabled());
+        let reference = SecretRef::parse("vault://team/app/password").unwrap();
+        let resolved = resolver.resolve_in_context(&reference, Some("https://app.example")).await.unwrap();
+        assert_eq!(resolved.value().expose(), "fake-canary-value");
+
+        let mint_requests = mint.requests();
+        assert_eq!(mint_requests.len(), 1, "one mint per resolve");
+        assert!(mint_requests[0].to_lowercase().contains("authorization: bearer mint-token"), "{}", mint_requests[0]);
+        let mint_body: Value = serde_json::from_str(mint_requests[0].split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(mint_body["ref"], "vault://team/app/password");
+        assert_eq!(mint_body["origin"], "https://app.example");
+        assert_eq!(mint_body["tab"], "tab-7");
+        assert_eq!(mint_body["fh"], "0123456789abcdef");
+
+        let adapter_requests = adapter.requests();
+        assert_eq!(adapter_requests.len(), 1);
+        let request = &adapter_requests[0];
+        assert!(request.to_lowercase().contains(&format!("x-secret-capability: {}", CAPABILITY.to_lowercase())), "header missing: {request}");
+        assert!(request.to_lowercase().contains("authorization: bearer adapter-bearer"), "{request}");
+        let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert_eq!(body["ref"], "vault://team/app/password");
+        assert_eq!(body["frame_origin"], "https://app.example");
+        assert_eq!(body["tab"], "tab-7");
+        assert_eq!(body["fh"], "0123456789abcdef");
+    }
+
+    #[tokio::test]
+    async fn capability_on_without_context_fails_closed_before_any_call() {
+        let mint = FakeServer::start(|_| http_response(200, &json!({ "capability": CAPABILITY }).to_string())).await;
+        let adapter = FakeServer::start(|_| http_response(200, &ok_body())).await;
+        let resolver = HttpSecretResolver::new(adapter.url.clone(), None).unwrap().with_capability_mint(mint.url.clone(), None).unwrap();
+        let reference = SecretRef::parse("vault://team/app/password").unwrap();
+        let error = resolver.resolve_in_context(&reference, Some("https://app.example")).await.unwrap_err();
+        assert!(!format!("{error:#}").contains(CAPABILITY), "{error:#}");
+        assert!(mint.requests().is_empty(), "no mint without a bound context");
+        assert!(adapter.requests().is_empty(), "no adapter call without a capability");
+    }
+
+    #[tokio::test]
+    async fn capability_mint_refusal_fails_closed_without_an_adapter_call() {
+        let mint = FakeServer::start(|_| http_response(403, "{\"error\":\"capability_refused\"}")).await;
+        let adapter = FakeServer::start(|_| http_response(200, &ok_body())).await;
+        let resolver = HttpSecretResolver::new(adapter.url.clone(), None)
+            .unwrap()
+            .with_capability_mint(mint.url.clone(), None)
+            .unwrap()
+            .with_capability_context("tab-7", "0123456789abcdef");
+        let reference = SecretRef::parse("vault://team/app/password").unwrap();
+        let error = resolver.resolve_in_context(&reference, Some("https://app.example")).await.unwrap_err();
+        assert!(format!("{error:#}").contains("capability mint"), "{error:#}");
+        assert!(!format!("{error:#}").contains(CAPABILITY), "{error:#}");
+        assert_eq!(mint.requests().len(), 1);
+        assert!(adapter.requests().is_empty(), "a refused mint must not reach the adapter");
+    }
+
+    #[tokio::test]
+    async fn legacy_path_sends_no_capability_header_and_no_tab_fh() {
+        let adapter = FakeServer::start(|_| http_response(200, &ok_body())).await;
+        let resolver = HttpSecretResolver::new(adapter.url.clone(), None).unwrap();
+        assert!(!resolver.capability_enabled(), "capability is off by default");
+        let reference = SecretRef::parse("vault://team/app/password").unwrap();
+        resolver.resolve_in_context(&reference, Some("https://app.example")).await.unwrap();
+        let request = adapter.requests()[0].clone();
+        assert!(!request.to_lowercase().contains("x-secret-capability"), "{request}");
+        let body: Value = serde_json::from_str(request.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+        assert!(body.get("tab").is_none() && body.get("fh").is_none(), "legacy body carries neither: {body}");
+    }
+
+    #[test]
+    fn capability_flag_parsing_defaults_off() {
+        for off in [None, Some(""), Some("off"), Some("0"), Some("no"), Some("2")] {
+            assert!(!capability_flag_on(off), "{off:?} must be off");
+        }
+        for on in [Some("1"), Some("true"), Some("TRUE"), Some(" yes ")] {
+            assert!(capability_flag_on(on), "{on:?} must be on");
+        }
     }
 }

@@ -24,6 +24,141 @@ use crate::tools::{Ctx, bool_arg, open_input, run_action, str_arg, target_label,
 /// How long one resolve may take; the whole call is bounded by the tool timeout on top of this.
 const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Capability gating: `OPENCODE_BROWSER_CAPABILITY=1|true|yes` enables the
+/// capability path; anything else (including unset) is off and fills keep the
+/// legacy headerless resolve. The panel mints (lane 02 wire spec); the relay
+/// resolver carries. The tab/field facts this side computes (below) reach the
+/// resolver only through a trait extension in `browse-core`, which this lane
+/// does not own: while the flag is on and that plumbing is absent, a fill
+/// refuses fail-closed before any resolve instead of silently going
+/// headerless. See the lane report's cutover checklist.
+pub(crate) const CAPABILITY_ENV: &str = "OPENCODE_BROWSER_CAPABILITY";
+
+fn capability_flag_on(value: Option<&str>) -> bool {
+    matches!(value.map(str::trim).map(str::to_ascii_lowercase).as_deref(), Some("1" | "true" | "yes"))
+}
+
+fn capability_enabled() -> bool {
+    capability_flag_on(std::env::var(CAPABILITY_ENV).ok().as_deref())
+}
+
+/// The field-hash normalizer (security-blind SS3.2): first 16 hex of
+/// `sha256("v1|"+tag+"|"+type+"|"+name+"|"+id+"|"+autocomplete+"|"+origin)`
+/// over the resolved element's attributes, never the agent's selector text.
+/// Tag/type/name/autocomplete are trimmed and lowercased (autocomplete
+/// whitespace-collapsed); `origin` is the caller-normalized frame origin.
+/// Unstable generated ids (a run of >= 3 digits, a UUID-shaped value, or a
+/// `:`-bearing React-style id) are dropped to the empty string, so a password
+/// field keeps one stable hash across framework re-renders. Unit-tested with
+/// pinned vectors below; live attribute fetch needs the helpers' `inputState`
+/// enrichment (not owned here), and `browse-page` has no `sha2` dependency in
+/// its manifest, hence the self-contained digest (public inputs only --
+/// this is identification, not authentication).
+#[allow(dead_code)] // wired to the resolver trait by the follow-up plumbing lane.
+pub(crate) fn field_hash(tag: &str, ty: &str, name: &str, id: &str, autocomplete: &str, origin: &str) -> String {
+    let material = format!(
+        "v1|{}|{}|{}|{}|{}|{}",
+        tag.trim().to_ascii_lowercase(),
+        ty.trim().to_ascii_lowercase(),
+        name.trim().to_ascii_lowercase(),
+        stable_field_id(id),
+        autocomplete.to_ascii_lowercase().split_whitespace().collect::<Vec<_>>().join(" "),
+        origin.trim().to_ascii_lowercase(),
+    );
+    sha256_hex(&material)[..16].to_string()
+}
+
+#[allow(dead_code)] // see field_hash.
+fn stable_field_id(raw: &str) -> String {
+    let id = raw.trim();
+    if id.is_empty() || id.contains(':') {
+        return String::new();
+    }
+    let mut digit_run = 0usize;
+    for ch in id.chars() {
+        if ch.is_ascii_digit() {
+            digit_run += 1;
+            if digit_run >= 3 {
+                return String::new();
+            }
+        } else {
+            digit_run = 0;
+        }
+    }
+    let parts: Vec<&str> = id.split('-').collect();
+    let uuid_shape = parts.len() == 5
+        && [8usize, 4, 4, 4, 12].iter().zip(&parts).all(|(len, part)| part.len() == *len && part.chars().all(|c| c.is_ascii_hexdigit()));
+    if uuid_shape {
+        return String::new();
+    }
+    id.to_string()
+}
+
+#[allow(dead_code)] // see field_hash.
+fn sha256_hex(input: &str) -> String {
+    sha256(input.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Minimal SHA-256 over public field attributes (see `field_hash`); pinned
+/// against the standard test vectors in the unit tests below.
+#[allow(dead_code)] // see field_hash.
+fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+    ];
+    let mut state: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded: Vec<u8> = data.to_vec();
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_be_bytes());
+    for chunk in padded.as_chunks::<64>().0 {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes([chunk[i * 4], chunk[i * 4 + 1], chunk[i * 4 + 2], chunk[i * 4 + 3]]);
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
+        }
+        let (mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h) = (state[0], state[1], state[2], state[3], state[4], state[5], state[6], state[7]);
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = h.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        for (slot, value) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *slot = slot.wrapping_add(value);
+        }
+    }
+    let mut out = [0u8; 32];
+    for (i, value) in state.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&value.to_be_bytes());
+    }
+    out
+}
+
 pub(crate) async fn fill_secret(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
     // Parse first: an invalid ref or a missing target refuses before the page is touched and before any resolve.
     let (reference, spec) = parse_secret_args(&args)?;
@@ -43,6 +178,17 @@ pub(crate) async fn fill_secret(ctx: ToolContext, args: Value) -> Result<ToolOut
             let (frame_url, generation) = frame_url_generation(&c.page, &first.element)?;
             let expected_frame = (first.element.frame.clone(), generation);
             check_target(c, &frame_url, &[]).await?;
+
+            // Capability path (SS3): with the flag on, this fill must carry a
+            // panel-minted capability bound to (ref, frame origin, tab,
+            // field-hash). The tab/field facts cannot cross the resolver
+            // trait until `browse-core` grows the context parameter (not
+            // owned in this lane), so an enabled flag refuses here -- after
+            // the tab-allowlist check, before any resolve -- rather than
+            // silently filling headerless. Flag off: unchanged legacy path.
+            if capability_enabled() {
+                bail!("could not mint a secret capability for {reference}, so nothing was filled");
+            }
 
             // Resolve exactly once, even if the fill below retries on a stale element. The resolver's own error
             // text is never forwarded: it may carry the value it failed on.
@@ -1149,6 +1295,48 @@ mod tests {
         for world in ["main", "isolated"] {
             let unfilled_eval = call_tool(&unfilled, "eval", json!({ "tab": 1, "expression": "1", "world": world })).await;
             assert!(!output_text(&unfilled_eval).contains("eval is refused"), "an unfilled tab keeps {world} eval: {}", output_text(&unfilled_eval));
+        }
+    }
+
+    // -- capability field-hash + flag (SS3.2) ---------------------------------------
+
+    #[test]
+    fn sha256_matches_standard_vectors() {
+        assert_eq!(sha256_hex(""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+        assert_eq!(sha256_hex("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+        assert_eq!(sha256_hex(&"a".repeat(100)), "2816597888e4a0d3a36b82b83316ab32680eb8f00f8cd3b904d681246d285a0e");
+    }
+
+    #[test]
+    fn field_hash_pins_password_inputs_with_and_without_autocomplete() {
+        let origin = "https://app.example";
+        assert_eq!(field_hash("input", "password", "pw", "pw", "current-password", origin), "68a7ef36bcf4f203");
+        assert_eq!(field_hash("input", "password", "pw", "pw", "", origin), "ba0a19f2bd5c44d9");
+        assert_eq!(field_hash("textarea", "", "bio", "bio", "", origin), "7d34e4f391d03b85");
+        // Case/whitespace normalization: the same field spelled loudly hashes identically.
+        assert_eq!(field_hash(" INPUT ", "PASSWORD", "PW", "pw", " Current-Password ", origin), "68a7ef36bcf4f203");
+    }
+
+    #[test]
+    fn field_hash_excludes_unstable_generated_ids() {
+        let origin = "https://app.example";
+        let dropped = field_hash("input", "password", "pw", "pw-48291", "current-password", origin);
+        assert_eq!(dropped, "f76cdd78636e2352", "a digit-run generated id drops to empty");
+        assert_eq!(dropped, field_hash("input", "password", "pw", "", "current-password", origin));
+        assert_eq!(field_hash("input", "password", "pw", ":r0:", "current-password", origin), dropped, "a React-style id drops too");
+        assert_eq!(field_hash("input", "password", "pw", "3f2a9c1e-8b4d-4e5f-a6b7-c8d9e0f1a2b3", "current-password", origin), dropped, "a UUID-shaped id drops too");
+        // A stable short id is kept (it is part of the pinned hash above).
+        assert_ne!(stable_field_id("pw"), "");
+        assert_eq!(stable_field_id("login2fa"), "login2fa", "a short digit run stays");
+    }
+
+    #[test]
+    fn capability_flag_parsing_defaults_off() {
+        for off in [None, Some(""), Some("off"), Some("0"), Some("no"), Some("2")] {
+            assert!(!capability_flag_on(off), "{off:?} must be off");
+        }
+        for on in [Some("1"), Some("true"), Some("TRUE"), Some(" yes ")] {
+            assert!(capability_flag_on(on), "{on:?} must be on");
         }
     }
 }
