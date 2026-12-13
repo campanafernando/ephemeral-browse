@@ -252,3 +252,36 @@ Superseded counts (`pdf` off): fork linked 33 → 34, Plain 31 → 32, Execute
 built Rust binary (`BROWSE_STRESS_BINARY=<built rust browse> node
 stress/run-scenarios.ts --only lease-race`); the default TS CLI has no
 `lease`. Local gate = cargo unit + MCP tests. Detail: `docs/federation-v0.md`.
+(Further superseded by §13 below.)
+
+## 13. Post-v1 addendum — session + `vault://`/`fill_secret` + HITL rect (2026-12-13)
+
+One MCP only (same `browse mcp` binary/config). This addendum sits on the v1
+record and §12 without rewriting either; it makes no performance claim.
+
+- **Session-bound lease owner:** MCP `params._meta["ai.opencode/sessionID"]`
+  per `tools/call` → validated → `OpenCode-Browser-Session` header (tool
+  calls only) → lease effective owner. Valid session = owner (explicit
+  mismatched `owner` refused generically); direct present-but-invalid header
+  refused on `acquire`/`renew`/`release`; absent = legacy explicit-owner
+  path (allowlisted ≤128). Session is **correlation, not authentication**,
+  never logged, and the lease **remains advisory** (no other tool checks it;
+  in-memory, fencing resets on relay restart). §12's "no session identity"
+  is superseded for this branch build only.
+- **`fill_secret` (7th fork addition):** generic `SecretResolver` +
+  `vault://` refs, **no provider/OpenBao client in the public fork**;
+  unset resolver = fail closed. Element-frame https explicit allowlist +
+  resolver origin↔ref pair binding, resolve-once, per-tab redaction
+  (snapshot/eval/HAR/extract, tab lifetime). The site still receives the
+  value; screenshots/recordings and cross-tab echoes are declared residuals.
+- **HITL rect (S4a):** challenge `Detection`/`Outcome` carry first-visible
+  `selector`/`frame`/`rect_css` (page CSS px, frame-owner chain; absent when
+  unknown) and origin-only `url`. Rect only — no clip/stream/click/resume.
+
+Superseded counts (`pdf` off, verified from `surface.rs`/`tools()`):
+linked 34 → 35, Plain 32 → 33, Execute 6 (unchanged; `fill_secret` is
+Plain/All only, `lease` is Plain+Execute), all_mcp 33 → 34. **The frozen
+ephemeral-v1 binary (`bdd22a5`) includes none of §12/§13.** Local gates and
+honest gaps (fake-driver `fill_secret`, Chromium-skipped HITL e2e, no
+session/`fill_secret` stress scenario yet): `docs/federation-v1.md`;
+OpenBao 2.7.3 lab evidence/corrections: `docs/openbao-lab.md`.

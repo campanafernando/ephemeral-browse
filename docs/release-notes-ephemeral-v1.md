@@ -262,3 +262,23 @@ Counts with `lease` (`pdf` off): linked 34, Plain 32, Execute 6, all_mcp 33
   "lighter" claim is made for v1.
 - Extension branding/ID, env vars (`OPENCODE_BROWSER_*`), relay port and
   protocol v3 remain upstream in v1 (rename = post-v1, scope §7.9).
+
+## Post-v1 addendum — session-bound `lease` + `fill_secret` + HITL rect (not in this release)
+
+This note remains the frozen ephemeral-v1 record (Rust identical to
+`bdd22a5`). A later branch build (not this binary) adds, on the same single
+`browse mcp`: MCP session→lease-owner binding (`_meta["ai.opencode/sessionID"]`
+→ `OpenCode-Browser-Session` header; correlation, **not authentication**;
+`lease` remains advisory/in-memory), generic `vault://` + `fill_secret`
+(no provider client in the public fork; fails closed with no private
+resolver; frame-URL + origin↔ref pair binding; per-tab redaction; the site
+still receives the value), and the S4a challenge rect
+(`selector`/`frame`/`rect_css`, origin-only outcome `url`; rect only).
+
+Counts (`pdf` off, verified from `surface.rs`/`tools()`): linked 35 /
+Plain 33 / Execute 6 / all_mcp 34 — superseding the `lease`-only 34/32/6/33
+and the v1 counts quoted above. `lease` is Plain+Execute; `fill_secret` is
+Plain (+All) only. **The frozen ephemeral-v1 binary includes none of
+`lease`, session binding, `fill_secret` or the challenge rect.** Detail:
+`docs/federation-v1.md`, `docs/federation-v0.md`, `docs/openbao-lab.md`.
+No performance claim is made for this slice.
