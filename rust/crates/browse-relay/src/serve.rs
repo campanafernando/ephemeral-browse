@@ -457,9 +457,10 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
     let client = header(request, &browse_core::CLIENT_HEADER.to_ascii_lowercase()).map(str::to_string);
     let requested = header(request, &browse_core::TOOLS_HEADER.to_ascii_lowercase()).map(str::to_string);
     let call_key = header(request, &browse_core::CALL_HEADER.to_ascii_lowercase()).filter(|k| !k.is_empty() && k.len() <= 128).map(str::to_string);
-    // The caller's OpenCode session claim, raw: `call_tool_with_session` classifies it (valid / present-but-invalid /
-    // absent). Never logged and never echoed back: the lease tool is its only reader, as the effective owner.
-    let session = header(request, &browse_core::SESSION_HEADER.to_ascii_lowercase()).map(str::to_string);
+    // The caller's OpenCode session claim. Presence is explicit here: a present header that is not readable as
+    // visible ASCII (or is not a valid session id) is `Invalid`, never collapsed to `Absent`. Never logged and
+    // never echoed back: the lease tool is its only reader, as the effective owner.
+    let session = SessionClaim::from_header_value(request.headers().get(browse_core::SESSION_HEADER.to_ascii_lowercase()));
     // The TypeScript client's HTTP client (Effect's) sends trace headers on every request; this build's never does.
     let typescript_client = header(request, "b3").is_some();
     // A route that reads the body takes it here, under the size limit; anything else is discarded before the answer
@@ -643,12 +644,25 @@ pub enum SessionClaim {
 }
 
 impl SessionClaim {
-    /// Classifies a raw header value (or a direct caller's session argument): valid, present-but-invalid, or absent.
-    fn from_raw(raw: Option<String>) -> Self {
+    /// Classifies a raw session argument (a direct caller's value): valid, present-but-invalid, or absent.
+    pub(crate) fn from_raw(raw: Option<String>) -> Self {
         match raw {
             None => Self::Absent,
             Some(value) if browse_core::valid_session_id(&value) => Self::Valid(value),
             Some(_) => Self::Invalid,
+        }
+    }
+
+    /// Classifies an HTTP header value while preserving presence. Only a missing header is `Absent`; a present
+    /// value that `HeaderValue::to_str` cannot read (for example obs-text bytes such as `0xff`) is `Invalid`, so
+    /// it cannot disappear into the legacy explicit-owner path.
+    fn from_header_value(value: Option<&HeaderValue>) -> Self {
+        match value {
+            None => Self::Absent,
+            Some(value) => match value.to_str() {
+                Ok(value) => Self::from_raw(Some(value.to_string())),
+                Err(_) => Self::Invalid,
+            },
         }
     }
 }
@@ -714,14 +728,13 @@ fn resolve_tab_arguments(relay: &Arc<Relay>, arguments: &mut Value) -> Result<Op
 
 /// [call_tool], with the caller's key for the call (CALL_HEADER) so POST /tools/cancel can stop it.
 pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, client_pid: Option<u32>, key: Option<String>) -> Result<ToolOutput, (StatusCode, String)> {
-    call_tool_with_session(relay, request, client_pid, key, None).await
+    call_tool_with_session(relay, request, client_pid, key, SessionClaim::Absent).await
 }
 
 /// [call_tool_keyed], with the caller's OpenCode session claim (SESSION_HEADER; see the `SESSION` task-local and
-/// `SessionClaim`). `None` is an absent session (the CLI, `call_tool_keyed`); `Some` text that is not a valid
-/// session id is present-but-invalid, which lease mutations refuse instead of falling back to an explicit `owner`.
-pub async fn call_tool_with_session(relay: &Arc<Relay>, request: ToolCallRequest, client_pid: Option<u32>, key: Option<String>, session: Option<String>) -> Result<ToolOutput, (StatusCode, String)> {
-    let session = SessionClaim::from_raw(session);
+/// `SessionClaim`). `Absent` is truly no session header (the CLI, `call_tool_keyed`); `Invalid` is a present but
+/// unreadable/invalid header, which lease mutations refuse instead of falling back to an explicit `owner`.
+pub async fn call_tool_with_session(relay: &Arc<Relay>, request: ToolCallRequest, client_pid: Option<u32>, key: Option<String>, session: SessionClaim) -> Result<ToolOutput, (StatusCode, String)> {
     let logged_session = session.clone();
     let tool = relay.tools.read().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().find(|t| t.spec().name == request.name).cloned();
     let Some(tool) = tool else { return Err((StatusCode::NOT_FOUND, format!("Unknown tool: {}", request.name))) };
@@ -1037,6 +1050,23 @@ mod warning_tests {
         let mut kept = ToolOutput { structured_content: Some(json!({ "value": 1 })), ..ToolOutput::text("1") };
         structure(&mut kept);
         assert_eq!(kept.structured_content, Some(json!({ "value": 1 })));
+    }
+
+    #[test]
+    fn session_header_presence_survives_unreadable_values() {
+        assert_eq!(SessionClaim::from_header_value(None), SessionClaim::Absent);
+        assert_eq!(
+            SessionClaim::from_header_value(Some(&HeaderValue::from_static("ses_alpha"))),
+            SessionClaim::Valid("ses_alpha".to_string())
+        );
+        assert_eq!(
+            SessionClaim::from_header_value(Some(&HeaderValue::from_static("bad session"))),
+            SessionClaim::Invalid
+        );
+        // Hyper can carry obs-text header bytes, but `HeaderValue::to_str` cannot read them as the session id.
+        // Presence must still win over the legacy absent path.
+        let unreadable = HeaderValue::from_bytes(&[0xff, 0xfe]).expect("obs-text is a legal header value");
+        assert_eq!(SessionClaim::from_header_value(Some(&unreadable)), SessionClaim::Invalid);
     }
 
     #[test]

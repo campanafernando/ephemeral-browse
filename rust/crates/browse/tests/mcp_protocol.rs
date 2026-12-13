@@ -2,8 +2,8 @@
 //! 2026-07-28 client that probes with `server/discover` and sends its identity on every request, and two MCP
 //! connections that see the same agent and lent tabs.
 
-use std::io::{BufRead, BufReader, Write};
-use std::net::TcpListener;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -883,6 +883,46 @@ fn lease_binds_to_the_mcp_session_id_per_request() {
     ));
     assert_eq!(bound["owner"], json!(BETA), "{bound}");
     assert_eq!(bound["fencing"], json!(2), "{bound}");
+
+    // Presence is explicit at the HTTP boundary too: an obs-text session header cannot be read as visible
+    // ASCII, but it is still a present header, so it is `Invalid` rather than the legacy absent path. The
+    // typed test client only sends `&str` header values, so this uses one raw loopback request.
+    let body = serde_json::to_vec(&json!({
+        "name": "lease",
+        "arguments": { "action": "acquire", "tab": tab8, "owner": "worker-direct" }
+    }))
+    .unwrap();
+    let mut raw_request = format!(
+        "POST /tools/call HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: {relay_token}\r\nOpenCode-Browser-Session: "
+    )
+    .into_bytes();
+    raw_request.extend_from_slice(&[0xff, 0xfe]);
+    raw_request.extend_from_slice(
+        format!(
+            "\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        )
+        .as_bytes(),
+    );
+    raw_request.extend_from_slice(&body);
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    stream.write_all(&raw_request).unwrap();
+    let mut raw_response = Vec::new();
+    stream.read_to_end(&mut raw_response).unwrap();
+    let split = raw_response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("an HTTP response head");
+    let unreadable: Value = serde_json::from_slice(&raw_response[split + 4..]).unwrap();
+    assert_eq!(unreadable["isError"], json!(true), "{unreadable}");
+    assert_eq!(
+        error_text(&unreadable),
+        "invalid session header",
+        "{unreadable}"
+    );
 
     // Rows 15 (T-SESS-05/06): canaries appear nowhere outside lease owner/holder fields -- not in `status` or
     // `tabs` output, and not in the relay log, which records lease refusals generically.

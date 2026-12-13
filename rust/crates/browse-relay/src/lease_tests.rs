@@ -617,7 +617,7 @@ async fn tool_session(
         },
         None,
         None,
-        session.map(str::to_string),
+        SessionClaim::from_raw(session.map(str::to_string)),
     )
     .await
     .unwrap()
