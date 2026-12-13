@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -159,10 +159,9 @@ impl JobStore {
             job.sha256 = result.get("sha256").and_then(Value::as_str).map(str::to_string);
         }
         job.result = result;
-        if let Some(tab) = tab {
-            if inner.leases.get(&tab).is_some_and(|owner| owner == job_id) {
-                inner.leases.remove(&tab);
-            }
+        if let Some(tab) = tab
+            && inner.leases.get(&tab).is_some_and(|owner| owner == job_id) {
+            inner.leases.remove(&tab);
         }
     }
 
@@ -176,10 +175,9 @@ impl JobStore {
                 job.status = JobStatus::Cancelled;
                 job.finished_at = Some(browse_core::time::iso(browse_core::time::now_ms()));
                 let tab = job.tab;
-                if let Some(tab) = tab {
-                    if inner.leases.get(&tab).is_some_and(|owner| owner == job_id) {
-                        inner.leases.remove(&tab);
-                    }
+                if let Some(tab) = tab
+                    && inner.leases.get(&tab).is_some_and(|owner| owner == job_id) {
+                    inner.leases.remove(&tab);
                 }
                 Some(JobStatus::Cancelled.as_str())
             }
@@ -366,7 +364,7 @@ impl Sha256Mini {
 
     fn compress(state: &mut [u32; 8], block: &[u8]) {
         let mut w = [0u32; 64];
-        for (i, chunk) in block.chunks_exact(4).enumerate().take(16) {
+        for (i, chunk) in block.as_chunks::<4>().0.iter().enumerate().take(16) {
             w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
         }
         for i in 16..64 {
@@ -564,10 +562,9 @@ fn validate_css_selector(sel: &str, ctx: &str) -> anyhow::Result<()> {
     if parens > 0 {
         bail_user!("{ctx} invalid css selector {sel:?}: unclosed '('");
     }
-    if let Some(last) = trimmed.chars().last() {
-        if matches!(last, '>' | '+' | '~' | ',') {
-            bail_user!("{ctx} invalid css selector {sel:?}: trailing combinator or selector-list terminator {last:?}");
-        }
+    if let Some(last) = trimmed.chars().last()
+        && matches!(last, '>' | '+' | '~' | ',') {
+        bail_user!("{ctx} invalid css selector {sel:?}: trailing combinator or selector-list terminator {last:?}");
     }
     Ok(())
 }
@@ -791,11 +788,10 @@ fn process_rows(
         let (normalized, truncated) = normalize_value(row.clone());
         processed.cell_truncated |= truncated;
         let row = if normalized.is_object() { normalized } else { json!({ "text": normalized }) };
-        if let Some(schema) = schema {
-            if browse_core::schema_mismatch(schema, &row).is_some() {
-                processed.dropped_schema += 1;
-                continue;
-            }
+        if let Some(schema) = schema
+            && browse_core::schema_mismatch(schema, &row).is_some() {
+            processed.dropped_schema += 1;
+            continue;
         }
         if required.iter().any(|key| !nonempty(row.get(key))) {
             processed.dropped_required += 1;
@@ -972,23 +968,21 @@ async fn execute_extract(
             "dropped_required": processed.dropped_required,
             "duplicates_removed": processed.duplicates_removed,
         });
-        if is_json_ld {
-            if let Some(object) = out.as_object_mut() {
-                object.insert("parse_errors".into(), json!(parse_errors.len()));
-                object.insert(
-                    "parse_error_first".into(),
-                    parse_errors.first().map_or(Value::Null, |first| json!(first)),
-                );
-            }
+        if is_json_ld
+            && let Some(object) = out.as_object_mut() {
+            object.insert("parse_errors".into(), json!(parse_errors.len()));
+            object.insert(
+                "parse_error_first".into(),
+                parse_errors.first().map_or(Value::Null, |first| json!(first)),
+            );
         }
-        if is_css {
-            if let Some(object) = out.as_object_mut() {
-                object.insert("field_errors".into(), json!(field_errors.len()));
-                object.insert(
-                    "field_error_first".into(),
-                    field_errors.first().map_or(Value::Null, |first| json!(first)),
-                );
-            }
+        if is_css
+            && let Some(object) = out.as_object_mut() {
+            object.insert("field_errors".into(), json!(field_errors.len()));
+            object.insert(
+                "field_error_first".into(),
+                field_errors.first().map_or(Value::Null, |first| json!(first)),
+            );
         }
         if let Some(registry) = &registry {
             registry.redact_value(&mut out);
@@ -1043,10 +1037,9 @@ fn cookies_json(headers: &[crate::redaction::Header], set_cookie: bool) -> Value
     for header in headers {
         let lower = header.name.to_ascii_lowercase();
         if set_cookie && lower == "set-cookie" {
-            if let Some(pair) = header.value.split(';').next() {
-                if let Some((name, value)) = pair.split_once('=') {
-                    cookies.push(json!({ "name": name.trim(), "value": value.trim() }));
-                }
+            if let Some(pair) = header.value.split(';').next()
+                && let Some((name, value)) = pair.split_once('=') {
+                cookies.push(json!({ "name": name.trim(), "value": value.trim() }));
             }
         } else if !set_cookie && lower == "cookie" {
             for pair in header.value.split(';') {
@@ -1082,10 +1075,9 @@ fn entry_to_har(entry: &CapturedEntry) -> Value {
         "headers": headers_json(&entry.request.headers),
         "queryString": query_json(&entry.request.url),
     });
-    if let Some(body) = &entry.request.body {
-        if let Some(text) = &body.text {
-            request["postData"] = json!({ "mimeType": body.mime_type, "text": text });
-        }
+    if let Some(body) = &entry.request.body
+        && let Some(text) = &body.text {
+        request["postData"] = json!({ "mimeType": body.mime_type, "text": text });
     }
     let response = match &entry.response {
         Some(response) => {
@@ -1335,7 +1327,7 @@ async fn delete_window_buffer(driver: &dyn TabDriver, key: &str) {
 async fn execute_download(
     ctx: &ToolContext,
     req: &DownloadReq,
-    dest: &PathBuf,
+    dest: &Path,
     job_id: &str,
     token: &CancelToken,
     deadline: Instant,
@@ -1629,13 +1621,12 @@ impl Tool for DownloadTool {
                     .await
                     .map_err(|error| anyhow::anyhow!("download path check failed: {error}"))??;
                 let dest_label = dest.display().to_string();
-                if let Some(key) = &req.idempotency_key {
-                    if let Some(mut prior) = self.store.idem_result(key, &dest_label) {
-                        if let Some(object) = prior.as_object_mut() {
-                            object.insert("idempotent_hit".into(), json!(true));
-                        }
-                        return crate::json_output(&prior);
+                if let Some(key) = &req.idempotency_key
+                    && let Some(mut prior) = self.store.idem_result(key, &dest_label) {
+                    if let Some(object) = prior.as_object_mut() {
+                        object.insert("idempotent_hit".into(), json!(true));
                     }
+                    return crate::json_output(&prior);
                 }
                 if !req.overwrite && dest.exists() {
                     bail_user!(

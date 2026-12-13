@@ -185,11 +185,13 @@ enum Allowed {
     Bogus,
 }
 
+type Checks = Arc<Mutex<Vec<(String, Vec<String>)>>>;
+
 struct LabBrowser {
     inner: SingleTabBrowser,
     resolver: Option<Arc<dyn SecretResolver>>,
     allowed_origin: String,
-    checks: Arc<Mutex<Vec<(String, Vec<String>)>>>,
+    checks: Checks,
 }
 
 #[async_trait]
@@ -252,7 +254,7 @@ struct LabHarness {
     server: support::Server,
     page_origin: String,
     _files: support::TempDir,
-    checks: Arc<Mutex<Vec<(String, Vec<String>)>>>,
+    checks: Checks,
 }
 
 impl LabHarness {
@@ -375,7 +377,7 @@ async fn fill_secret_from_openbao_into_a_real_page() {
     assert!(!text.contains(CANARY), "the canary reached fill_secret output: {text}");
     assert_eq!(resolver.call_count(), 1);
     assert_eq!(h.raw_field_value("pw").await, CANARY, "the real field received the lab canary");
-    assert!(h.checks.lock().unwrap().iter().any(|(_, origins)| origins == &[h.page_origin.clone()]), "the pair check ran with the bound origin");
+    assert!(h.checks.lock().unwrap().iter().any(|(_, origins)| origins == std::slice::from_ref(&h.page_origin)), "the pair check ran with the bound origin");
 
     let snapshot = h.ok("snapshot", json!({})).await;
     assert!(!snapshot.contains(CANARY), "the canary reached snapshot text: {snapshot}");
@@ -411,7 +413,7 @@ async fn fill_secret_through_http_resolver_adapter_and_lab_into_a_real_page() {
     assert!(text.contains(&format!("[hidden: {} characters]", CANARY.chars().count())), "{text}");
     assert!(!text.contains(CANARY), "the canary reached fill_secret output: {text}");
     assert_eq!(h.raw_field_value("pw").await, CANARY, "the real field received the canary through the HTTP resolver");
-    assert!(h.checks.lock().unwrap().iter().any(|(_, origins)| origins == &[h.page_origin.clone()]), "the pair check ran with the bound origin");
+    assert!(h.checks.lock().unwrap().iter().any(|(_, origins)| origins == std::slice::from_ref(&h.page_origin)), "the pair check ran with the bound origin");
 
     let snapshot = h.ok("snapshot", json!({})).await;
     assert!(!snapshot.contains(CANARY), "the canary reached snapshot text: {snapshot}");
