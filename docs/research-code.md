@@ -15,7 +15,7 @@ Fork = Rust engine + (untouched in v1) extension, protocol v3 kept.
 
 ## 1. Crates — `rust/crates/*` (9)
 
-Workspace `rust/Cargo.toml:1-37`: members `crates/*`, v0.3.1, edition 2024,
+Workspace `rust/Cargo.toml:1-37`: members `crates/*`, v0.4.0, edition 2024,
 MIT. Release profile `opt-level=z,lto,strip,panic=abort` + opt3 overrides
 for hot crates (`:28-37`).
 

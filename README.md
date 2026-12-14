@@ -20,7 +20,7 @@ Developer Edition and Firefox Nightly (beta, directly over WebDriver BiDi, no ex
 
 ## ephemeral-browse additions (this fork)
 
-This repository is an unofficial fork of `anomalyco/browse` 0.3.1 @ `8901003`
+This repository is an unofficial fork of `anomalyco/browse` 0.4.0 @ `9f66c24`
 (MIT, see `LICENSE`). The upstream extension, protocol v3 and `OPENCODE_BROWSER_*`
 env vars are unchanged in v1; only the Rust engine/MCP/relay binary differs.
 The 26 visible upstream tools are preserved byte-identical. Eight tools are added
@@ -176,7 +176,7 @@ cd rust
 cargo build --release   # rust/target/release/browse
 ```
 
-The internal binary name stays `browse` (upstream `[[bin]]`, version 0.3.1);
+The internal binary name stays `browse` (upstream `[[bin]]`, version 0.4.0);
 release packages rename the copied file to `ephemeral-browse` only.
 Requires Rust 1.99.1 (upstream CI pin). There is no npm package or
 auto-update for this fork in v1.
