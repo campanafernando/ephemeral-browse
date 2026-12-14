@@ -123,6 +123,24 @@ Prova de conceito em `rust/crates/browse-cdp/tests/browser_context.rs` (2 testes
   ciphertext e metadados mínimos (`entries`, `bytes`, `origins`) — nunca plaintext.
 - Clone só a partir de `imprint_id` explícito (agente não herda Raptor de outra tarefa sem pedido).
 
+### Protótipo da fase 2 (branch `rowser-phase2`, commit `83d8825`)
+
+Prova de conceito em `rust/crates/browse-page/tests/imprint.rs` (517 linhas, 2 testes verdes +
+clippy 0; `src/` intocado; Chrome real 159):
+
+- Snapshot por `browserContextId`: `Storage.setCookies/getCookies` + `Runtime.evaluate` para
+  `localStorage`/`sessionStorage`; envelope `{version, imprint_id, created_at, origins, entries,
+  bytes, sha256, aad, ciphertext, nonce}` com ChaCha20-Poly1305, AAD `imprint_id|origin|version`,
+  `sha256` do ciphertext.
+- Clone/restore em 2 contextos (B e C) via `Storage.setCookies` antes da navegação + script de
+  storage pós-navegação; B/C logados e isolados entre si; contexto pristine/default sem vazamento;
+  fonte A inalterada.
+- Cripto: chave errada/AAD adulterado/imprint_id adulterado/ciphertext adulterado falham; canary
+  ausente do envelope em memória, stdout e disco (0 hits).
+- Limites honestos: IndexedDB fora do protótipo; origem HTTP loopback; chave/nonce fixos de teste
+  (sem RNG/rotação/OpenBao); 1 origem por envelope; chaves de cookie Secure/Partitioned não
+  exercitadas.
+
 ### Protótipo da fase 3 (branch `rowser-phase3`, commit `ea7337c`)
 
 Prova de conceito em `rust/crates/browse-page/tests/ax_tree.rs` (309 linhas, só teste, `src/`
@@ -157,6 +175,19 @@ checkbox/radio, botões, links, headings, tabela, lista, iframe, markup verboso)
   `pii/*`); `rowser-vault` encapsula resolver + capability + `zeroize`.
 - TOTP RFC 6238 e OTP IMAP/webhook resolvidos **antes** de abrir Flare quando o site aceitar;
   segredo nunca sai do processo resolvedor.
+
+### Protótipo da fase 5 (branch `rowser-phase5-totp`, commit `52631ed`)
+
+Crate novo `rust/crates/rowser-vault` (787 linhas, 12 unit + 6 integration tests; clippy 0):
+
+- `SecretValue` sem `Display`/`Serialize`, `Debug` redigido, `zeroize` no drop, `expose_secret`
+  `pub(crate)`; Base32 RFC 4648 estrito sem padding opcional.
+- TOTP RFC 6238/4226 com HMAC-SHA1/256/512, passo 30s, 6–8 dígitos, skew limitado, segredo mínimo
+  16 bytes; clock injetado; `ReplayCache` em memória por step.
+- Vetores oficiais RFC 6238 Apêndice B (T=59…20000000000) validados para SHA1/256/512; cross-check
+  independente; skew ±1 ok/±2 falha.
+- Limites: sem cliente OpenBao/relay ainda; replay cache não durável; HMAC/digests zeroizados, mas
+  estado interno da crate hmac é library-owned; timing leak de step index no verify antecipado.
 
 ## 6. Operação, repositórios e gates
 
