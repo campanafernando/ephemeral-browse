@@ -84,6 +84,20 @@ Cada fase é shippable isoladamente e não quebra a produção anterior.
 | **5** | **Vault**: `rowser-vault` (resolver OpenBao + capability atuais), TOTP RFC 6238 e OTP IMAP/webhook antes do Flare; `zeroize` no Rust | resolver/capability atuais, OpenBao KV v2 | fill cego continua com capability/replay/lease; TOTP auto-resolve provado com vetor RFC 6238; segredo só em memória e zeroizado; nenhum valor em log/snapshot. |
 | **6** (gatilho) | **Engine**: embedder `//content` + `cxx::bridge` só se necessário | Chromium fonte (+ CEF avaliado primeiro) | **Todos** os gatilhos: (1) requisito de produção impossível via CDP/headless após ≥1 ciclo tentado com evidência; (2) impacto medido (>30% sessões bloqueadas por tells CDP/headless ou >100 Raptors/host inatingível no orçamento); (3) ≥1 senior C++/Chromium + build/QA por ≥2 trimestres aprovados. Decisão operador. |
 
+### Protótipo da fase 1 (branch `rowser-phase1`, commit `680b95d`)
+
+Prova de conceito em `rust/crates/browse-cdp/tests/browser_context.rs` (2 testes, Chrome for Testing
+159 via CDP direto, sem tocar relay/extensão/perfil do operador):
+
+- `Target.createBrowserContext` ×2: `Storage.getCookies`, `document.cookie` e `localStorage` não
+  vazam entre contextos; `Target.disposeBrowserContext` invalida o contexto.
+- `proxyServer` por contexto roteia HTTP pelo proxy fixture (controle sem proxy = 0 requests);
+  `Fetch.enable{handleAuthRequests:true}` + `Fetch.continueWithAuth{ProvideCredentials}` resolve
+  `authRequired source=Proxy` (407 → 200).
+- Não provado ainda: túnel HTTPS `CONNECT` com auth fim-a-fim, `proxyBypassList`, credenciais na
+  URL/SOCKS, e se `chrome.debugger`/relay do usuário expõe `Target.createBrowserContext` (tratar
+  como limite provável; pool headless próprio é a rota da fase 1).
+
 ## 5. Detalhamento das fases 1–5 (desenho)
 
 ### Fase 1 — Raptor + Flank
