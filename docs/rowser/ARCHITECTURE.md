@@ -123,6 +123,22 @@ Prova de conceito em `rust/crates/browse-cdp/tests/browser_context.rs` (2 testes
   ciphertext e metadados mínimos (`entries`, `bytes`, `origins`) — nunca plaintext.
 - Clone só a partir de `imprint_id` explícito (agente não herda Raptor de outra tarefa sem pedido).
 
+### Protótipo da fase 3 (branch `rowser-phase3`, commit `ea7337c`)
+
+Prova de conceito em `rust/crates/browse-page/tests/ax_tree.rs` (309 linhas, só teste, `src/`
+intocado; 1 teste verde + clippy 0) com Chrome real 159 e fixture rica (form, senha, select,
+checkbox/radio, botões, links, headings, tabela, lista, iframe, markup verboso):
+
+- `Accessibility.getFullAXTree` + `DOM.getBoxModel`/`getContentQuads` por `backendNodeId` →
+  outline compacto (290 nós brutos → 30 nós mantidos, 27 com bounds); refs `eN`; name/value
+  truncados; campo `type=password` redigido (`value="[redacted]"`) com assert de sentinela.
+- Tokens estimados (`ceil(chars/4)` dos dois lados): HTML 13.920 chars ≈ 3.480 vs outline 1.391
+  chars ≈ 348 → **−90,0%** (assert ≥80%); JSON AX cru 122.186 bytes → −98,9%.
+- Ação real por `backendNodeId` provada: click em botão (efeito `#status`) e foco/preenchimento
+  de input com evento `input` conferido no DOM.
+- Limites honestos: `getFullAXTree` da sessão principal não incluiu iframe/OOPIF
+  (`--site-per-process`); outline é projeção interativa+headings (lossy); tokenizer é proxy.
+
 ### Fase 3 — Perception
 - `Accessibility.getFullAXTree` + `DOM.describeNode`/`DOM.getBoxModel{backendNodeId}` para
   `backendNodeId`, role, name, value, state, bounds.
