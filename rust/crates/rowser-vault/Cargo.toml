@@ -1,0 +1,13 @@
+[package]
+name = "rowser-vault"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Zero-trust secret values and RFC 6238 TOTP for the Rowser vault path"
+
+[dependencies]
+hmac = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+thiserror.workspace = true
+zeroize = "1"

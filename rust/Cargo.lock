@@ -1254,6 +1254,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rowser-vault"
+version = "0.4.0"
+dependencies = [
+ "hmac",
+ "sha1",
+ "sha2",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "rquickjs"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
