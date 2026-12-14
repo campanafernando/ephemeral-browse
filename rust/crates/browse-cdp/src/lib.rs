@@ -12,6 +12,7 @@
 
 mod console;
 mod eval;
+pub mod browser;
 mod file_chooser;
 mod input;
 mod network;
@@ -1221,6 +1222,11 @@ impl TabDriver for CdpTabDriver {
             Some(answer) => Ok(answer),
             None => Err(DriverError::Unsupported("network_quiet")),
         }
+    }
+
+    async fn protocol_send(&self, method: &str, params: Value) -> DriverResult<Value> {
+        let params = if params.is_null() { json!({}) } else { params };
+        self.shared.cdp.send(method, params, None).await.map_err(map_cdp_error)
     }
 
     fn capture(&self) -> &dyn CaptureDriver {

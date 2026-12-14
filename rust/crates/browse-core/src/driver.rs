@@ -993,6 +993,13 @@ pub trait TabDriver: Send + Sync {
         Err(DriverError::Unsupported("network_quiet"))
     }
 
+    /// Raw protocol command on this tab's primary session (CDP only today). Drivers that cannot expose a raw
+    /// command return `Unsupported`; Rowser's perception/imprint tools use it through this default seam while
+    /// the existing 35 tools stay protocol-agnostic.
+    async fn protocol_send(&self, _method: &str, _params: Value) -> DriverResult<Value> {
+        Err(DriverError::Unsupported("raw protocol command"))
+    }
+
     fn capture(&self) -> &dyn CaptureDriver;
 }
 
