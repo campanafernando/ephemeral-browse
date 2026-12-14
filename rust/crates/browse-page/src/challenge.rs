@@ -342,15 +342,11 @@ fn outcome(detection: Detection, status: &'static str, url: String, waited: Dura
 }
 
 /// `scheme://host[:port]` — no userinfo, path, query or fragment, so nothing a URL might carry as a token leaks.
+/// Shared core normalizer (ORIGIN-DUP), this caller's flags pinned by `origin_of_matches_pinned_table`;
+/// unparseable inputs keep the historical strip-`?#` fallback.
 pub(crate) fn origin_of(url: &str) -> String {
-    match url.split_once("://") {
-        Some((scheme, rest)) => {
-            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-            let host = authority.rsplit('@').next().unwrap_or("");
-            format!("{scheme}://{host}")
-        }
-        None => url.split(['?', '#']).next().unwrap_or("").to_string(),
-    }
+    browse_core::origin::origin_of(url, browse_core::origin::OriginOptions::default())
+        .unwrap_or_else(|| url.split(['?', '#']).next().unwrap_or("").to_string())
 }
 
 pub fn warning(outcome: &Outcome) -> Option<String> {
@@ -380,6 +376,23 @@ mod tests {
 
     fn probe(title: &str, text: &str) -> Probe {
         Probe { url: "https://shop.example/".into(), title: title.into(), text: text.into(), text_length: text.len(), ..Default::default() }
+    }
+
+    #[test]
+    fn origin_of_matches_pinned_table() {
+        // Equivalence pin (ORIGIN-DUP): this caller's semantics (userinfo dropped, infallible) must survive
+        // the shared core helper unchanged. Browser URLs are canonical (lowercase); case is not pinned here.
+        let cases: &[(&str, &str)] = &[
+            ("https://ex.com/a?tok=1", "https://ex.com"),
+            ("https://user:pw@ex.com/a", "https://ex.com"),
+            ("https://ex.com:8443/a", "https://ex.com:8443"),
+            ("about:blank", "about:blank"),
+            ("example.com/a?x=1", "example.com/a"),
+            ("", ""),
+        ];
+        for (url, expected) in cases {
+            assert_eq!(origin_of(url), *expected, "{url:?}");
+        }
     }
 
     #[test]

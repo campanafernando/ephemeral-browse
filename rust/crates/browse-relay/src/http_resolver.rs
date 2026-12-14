@@ -157,7 +157,7 @@ impl HttpSecretResolver {
     pub(crate) fn install_from_env() -> bool {
         match Self::from_env() {
             Ok(Some(resolver)) => {
-                let where_to = Url::parse(&resolver.url).map(|url| url.origin().ascii_serialization()).unwrap_or_default();
+                let where_to = browse_core::origin::origin_of(&resolver.url, browse_core::origin::OriginOptions::default()).unwrap_or_default();
                 crate::serve::set_secret_resolver(Arc::new(resolver));
                 rlog!("secret_resolver.installed", url = where_to);
                 true
@@ -282,19 +282,18 @@ fn parse_answer(text: &str) -> Result<(String, Vec<String>)> {
 }
 
 /// A bare `scheme://authority` origin, normalized the way the relay's pair check normalizes frame origins. No
-/// userinfo, path (beyond the empty one every URL has), query or fragment.
+/// userinfo, path (beyond the empty one every URL has), query or fragment. Shared core normalizer (ORIGIN-DUP),
+/// this caller's flags pinned by `normalize_origin_matches_pinned_table`.
 fn normalize_origin(raw: &str) -> Option<String> {
-    let parsed = Url::parse(raw).ok()?;
-    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
-        return None;
-    }
-    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.query().is_some() || parsed.fragment().is_some() {
-        return None;
-    }
-    if parsed.path() != "/" && !parsed.path().is_empty() {
-        return None;
-    }
-    Some(parsed.origin().ascii_serialization())
+    browse_core::origin::origin_of(
+        raw,
+        browse_core::origin::OriginOptions {
+            scheme: browse_core::origin::OriginScheme::HttpHttps,
+            userinfo: browse_core::origin::Userinfo::Reject,
+            bare: true,
+            ..Default::default()
+        },
+    )
 }
 
 #[async_trait]
@@ -442,6 +441,26 @@ mod tests {
 
     fn ok_body() -> String {
         json!({ "value": "fake-canary-value", "origins": ["https://App.Example:443"] }).to_string()
+    }
+
+    #[test]
+    fn normalize_origin_matches_pinned_table() {
+        // Equivalence pin (ORIGIN-DUP): bare http(s) origins only — no userinfo/query/fragment/path,
+        // default port dropped (Url origin).
+        let cases: &[(&str, Option<&str>)] = &[
+            ("https://App.Example:443", Some("https://app.example")),
+            ("http://localhost:3000", Some("http://localhost:3000")),
+            ("https://app.example/", Some("https://app.example")),
+            ("https://app.example/x", None),
+            ("https://app.example?x=1", None),
+            ("https://app.example#f", None),
+            ("https://user@app.example", None),
+            ("ftp://app.example", None),
+            ("app.example", None),
+        ];
+        for (url, expected) in cases {
+            assert_eq!(normalize_origin(url).as_deref(), *expected, "{url:?}");
+        }
     }
 
     #[tokio::test]

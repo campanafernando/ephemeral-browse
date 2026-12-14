@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use base64::Engine as _;
+use browse_core::sha256::{Sha256, hex, sha256_hex};
 use browse_core::{
     CallOptions, Evaluated, Realm, Returns, TabDriver, TabId, Tool, ToolContext, ToolOutput, ToolSpec, World,
 };
@@ -319,117 +320,6 @@ fn idem_arg(args: &Value) -> anyhow::Result<Option<String>> {
         Some(key) if !key.is_empty() => Ok(Some(key.to_string())),
         Some(_) => bail_user!("idempotency_key must be non-empty"),
         None => Ok(None),
-    }
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256Mini::new();
-    hasher.update(bytes);
-    hex(&hasher.finalize())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// Minimal SHA-256 (FIPS 180-4): avoids a new dependency edge (and Cargo.lock churn) for two call sites;
-/// correctness pinned by known-answer tests below.
-struct Sha256Mini {
-    state: [u32; 8],
-    buf: [u8; 64],
-    buf_len: usize,
-    total: u64,
-}
-
-const SHA256_K: [u32; 64] = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
-    0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
-    0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
-    0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
-    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
-    0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
-    0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-    0xc67178f2,
-];
-
-impl Sha256Mini {
-    fn new() -> Self {
-        Self {
-            state: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19],
-            buf: [0u8; 64],
-            buf_len: 0,
-            total: 0,
-        }
-    }
-
-    fn compress(state: &mut [u32; 8], block: &[u8]) {
-        let mut w = [0u32; 64];
-        for (i, chunk) in block.as_chunks::<4>().0.iter().enumerate().take(16) {
-            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        }
-        for i in 16..64 {
-            let (x, y) = (w[i - 15], w[i - 2]);
-            let s0 = x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3);
-            let s1 = y.rotate_right(17) ^ y.rotate_right(19) ^ (y >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
-        for i in 0..64 {
-            let big_s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ (!e & g);
-            let t1 = h.wrapping_add(big_s1).wrapping_add(ch).wrapping_add(SHA256_K[i]).wrapping_add(w[i]);
-            let big_s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = big_s0.wrapping_add(maj);
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-        for (state_word, value) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
-            *state_word = state_word.wrapping_add(value);
-        }
-    }
-
-    fn update(&mut self, mut data: &[u8]) {
-        self.total = self.total.wrapping_add(data.len() as u64);
-        if self.buf_len > 0 {
-            let fill = (64 - self.buf_len).min(data.len());
-            self.buf[self.buf_len..self.buf_len + fill].copy_from_slice(&data[..fill]);
-            self.buf_len += fill;
-            data = &data[fill..];
-            if self.buf_len == 64 {
-                let block = self.buf;
-                Self::compress(&mut self.state, &block);
-                self.buf_len = 0;
-            }
-        }
-        while data.len() >= 64 {
-            Self::compress(&mut self.state, &data[..64]);
-            data = &data[64..];
-        }
-        if !data.is_empty() {
-            self.buf[..data.len()].copy_from_slice(data);
-            self.buf_len = data.len();
-        }
-    }
-
-    fn finalize(mut self) -> [u8; 32] {
-        let bit_len = self.total.wrapping_mul(8);
-        self.update(&[0x80]);
-        while self.buf_len != 56 {
-            self.update(&[0]);
-        }
-        self.update(&bit_len.to_be_bytes());
-        let mut out = [0u8; 32];
-        for (i, word) in self.state.iter().enumerate() {
-            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
-        }
-        out
     }
 }
 
@@ -1290,13 +1180,12 @@ fn parse_download(args: &Value) -> anyhow::Result<DownloadReq> {
     })
 }
 
+/// Shared core normalizer (ORIGIN-DUP), this caller's flags pinned by `origin_of_matches_pinned_table`.
 fn origin_of(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.is_empty() || scheme.is_empty() {
-        return None;
-    }
-    Some(format!("{}://{}", scheme.to_ascii_lowercase(), authority.to_ascii_lowercase()))
+    browse_core::origin::origin_of(
+        url,
+        browse_core::origin::OriginOptions { userinfo: browse_core::origin::Userinfo::Keep, lowercase: true, ..Default::default() },
+    )
 }
 
 fn resolve_url(tab_url: &str, input: &str) -> anyhow::Result<String> {
@@ -1410,7 +1299,7 @@ async fn execute_download(
         let token = token.clone();
         async move {
             let mut file = files::create_new(&roots, &partial, "download path")?;
-            let mut hasher = Sha256Mini::new();
+            let mut hasher = Sha256::new();
             let mut written: usize = 0;
             let total = total as usize;
             while written < total {
@@ -1779,7 +1668,7 @@ mod tests {
         assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         // FIPS multi-block vector, fed in odd-sized chunks to exercise buffering.
-        let mut hasher = Sha256Mini::new();
+        let mut hasher = Sha256::new();
         for chunk in b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".chunks(7) {
             hasher.update(chunk);
         }
@@ -2139,6 +2028,23 @@ mod tests {
         }
         assert_eq!(store.len(), MAX_REGISTRY);
         assert!(store.status_json(&first_id).is_none(), "oldest pruned");
+    }
+
+    #[test]
+    fn origin_of_matches_pinned_table() {
+        // Equivalence pin (ORIGIN-DUP): this caller's semantics (lowercase, userinfo kept) must survive the
+        // shared core helper unchanged.
+        let cases: &[(&str, Option<&str>)] = &[
+            ("https://Ex.com:8443/a?x=1", Some("https://ex.com:8443")),
+            ("https://user@ex.com/a#t", Some("https://user@ex.com")),
+            ("http://ex.com", Some("http://ex.com")),
+            ("about:blank", None),
+            ("https:///a", None),
+            ("ex.com/a", None),
+        ];
+        for (url, expected) in cases {
+            assert_eq!(origin_of(url).as_deref(), *expected, "{url:?}");
+        }
     }
 
     #[test]

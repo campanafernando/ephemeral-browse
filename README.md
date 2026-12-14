@@ -26,8 +26,8 @@ env vars are unchanged in v1; only the Rust engine/MCP/relay binary differs.
 The 26 visible upstream tools are preserved byte-identical. Eight tools are added
 on top — five scrape/job tools, plus the generic `lease` tool (see
 [federation-v0](docs/federation-v0.md)), `fill_secret` and `hitl` (see
-[federation-v1](docs/federation-v1.md) and
-[federation-close](docs/federation-close.md)):
+[federation-v1](docs/federation-v1.md); the close-out drill evidence and
+final gates are in [federation-close](docs/federation-close.md)):
 
 | Tool | What it does | Surface / limits |
 |---|---|---|
@@ -202,7 +202,7 @@ opencode — see `LICENSE`, kept intact. This fork is not official and is not
 affiliated with or endorsed by Anomaly/opencode. Upstream documentation
 follows below, unchanged.
 
-Fork docs: [scope-v1](docs/scope-v1.md) · [release notes (ephemeral-v1)](docs/release-notes-ephemeral-v1.md) · [research-code](docs/research-code.md) · [research-web](docs/research-web.md) · [limits-stress](docs/limits-stress.md) · [federation-v0](docs/federation-v0.md) · [federation-v1](docs/federation-v1.md) · [federation-close](docs/federation-close.md) · [openbao-lab](docs/openbao-lab.md).
+Fork docs: [scope-v1](docs/scope-v1.md) · [release notes (ephemeral-v1)](docs/release-notes-ephemeral-v1.md) · [research-code](docs/research-code.md) · [research-web](docs/research-web.md) · [limits-stress](docs/limits-stress.md) · [federation-v0](docs/federation-v0.md) · [federation-v1](docs/federation-v1.md) (feature spec) · [federation-close](docs/federation-close.md) (pointer, 5/3 drill evidence, final gates) · [openbao-lab](docs/openbao-lab.md).
 
 Attribution and license: see [NOTICE](NOTICE) and [LICENSE](LICENSE).
 

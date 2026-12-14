@@ -6,11 +6,15 @@
 pub mod driver;
 pub mod files;
 pub mod image;
+pub mod origin;
 pub mod rand;
+pub mod sha256;
 pub mod sys;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod time;
+
+pub use sha256::sha256_hex;
 
 pub use driver::{
     Arg, BodyKind, BrowserDriver, BrowserEvent, CallOptions, CaptureDriver, CloseReason, ConsoleEntry, ConsoleEvent,

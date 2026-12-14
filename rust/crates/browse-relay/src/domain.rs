@@ -254,8 +254,8 @@ pub fn check_secret_target(frame_url: &str, rules: &[OriginRule], origins: &[Str
         UrlDecision::Refused(reason) => return Err(reason),
     }
     if !origins.is_empty() {
-        let frame_origin = url.origin().ascii_serialization();
-        let bound = origins.iter().any(|origin| origin_of(origin).as_deref() == Some(frame_origin.as_str()));
+        let frame_origin = origin_of(frame_url);
+        let bound = origins.iter().any(|origin| origin_of(origin) == frame_origin);
         if !bound {
             return Err(format!("{host} is not an origin this secret is bound to; refusing to fill it there"));
         }
@@ -264,13 +264,17 @@ pub fn check_secret_target(frame_url: &str, rules: &[OriginRule], origins: &[Str
 }
 
 /// The normalized origin (`https://host[:port]`) of a resolver-bound origin string, or None when it is not an https
-/// origin without user info.
+/// origin without user info. Shared core normalizer (ORIGIN-DUP), this caller's flags pinned by
+/// `origin_of_matches_pinned_table`.
 fn origin_of(raw: &str) -> Option<String> {
-    let url = Url::parse(raw).ok()?;
-    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() || url.host_str().is_none() {
-        return None;
-    }
-    Some(url.origin().ascii_serialization())
+    browse_core::origin::origin_of(
+        raw,
+        browse_core::origin::OriginOptions {
+            scheme: browse_core::origin::OriginScheme::HttpsOnly,
+            userinfo: browse_core::origin::Userinfo::Reject,
+            ..Default::default()
+        },
+    )
 }
 
 /// The full check for an agent navigation: spelling, then DNS for names an explicit pattern doesn't cover.
@@ -289,6 +293,22 @@ mod tests {
 
     fn rules(patterns: &[&str]) -> Vec<OriginRule> {
         parse_origin_patterns(&patterns.iter().map(|p| p.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn origin_of_matches_pinned_table() {
+        // Equivalence pin (ORIGIN-DUP): https-only, userinfo refused, default port dropped (Url origin).
+        let cases: &[(&str, Option<&str>)] = &[
+            ("https://App.EXAMPLE:443/login", Some("https://app.example")),
+            ("https://app.example:8443/", Some("https://app.example:8443")),
+            ("https://app.example./", Some("https://app.example.")),
+            ("http://app.example/", None),
+            ("https://user@app.example/", None),
+            ("app.example", None),
+        ];
+        for (url, expected) in cases {
+            assert_eq!(origin_of(url).as_deref(), *expected, "{url:?}");
+        }
     }
 
     #[test]
