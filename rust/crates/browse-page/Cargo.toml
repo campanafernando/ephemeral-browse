@@ -15,7 +15,9 @@ tokio.workspace = true
 regex-lite = "0.1"
 
 [dev-dependencies]
+browse-capture.workspace = true
 browse-core = { workspace = true, features = ["testing"] }
+browse-script.workspace = true
 browse-relay.workspace = true
 browse-cdp.workspace = true
 tokio-tungstenite = "0.24"

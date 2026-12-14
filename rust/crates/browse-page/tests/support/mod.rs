@@ -245,6 +245,12 @@ impl TabCdp {
         self.sent.lock().unwrap().clone()
     }
 
+    /// Drops the per-call method/parameter logs (stress harness: unbounded test-double retention is not product slop).
+    pub fn clear_logs(&self) {
+        self.sent.lock().unwrap().clear();
+        self.calls.lock().unwrap().clear();
+    }
+
     /// Every command with the session it went to and the parameters it was sent, in order.
     pub fn calls(&self) -> Vec<(String, String, Value)> {
         self.calls.lock().unwrap().clone()
