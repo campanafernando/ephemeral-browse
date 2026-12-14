@@ -64,7 +64,7 @@ impl Mcp {
     }
 
     fn start_with(home: &Path, port: u16, stderr: Stdio) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_browse"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_rowser"))
             .arg("mcp")
             .env("OPENCODE_BROWSER_HOME", home)
             .env("OPENCODE_BROWSER_PORT", port.to_string())
@@ -209,7 +209,7 @@ fn mcp_speaks_both_eras_and_shares_tabs_across_connections() {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
 
     let relay = Guard(
-        Command::new(env!("CARGO_BIN_EXE_browse"))
+        Command::new(env!("CARGO_BIN_EXE_rowser"))
             .arg("serve")
             .env("OPENCODE_BROWSER_HOME", &home)
             .env("OPENCODE_BROWSER_PORT", port.to_string())
@@ -408,7 +408,7 @@ fn lease_tool_coordinates_one_writer_per_tab_across_mcp_clients() {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
 
     let relay = Guard(
-        Command::new(env!("CARGO_BIN_EXE_browse"))
+        Command::new(env!("CARGO_BIN_EXE_rowser"))
             .arg("serve")
             .env("OPENCODE_BROWSER_HOME", &home)
             .env("OPENCODE_BROWSER_PORT", port.to_string())
@@ -518,7 +518,7 @@ fn lease_binds_to_the_mcp_session_id_per_request() {
         .unwrap();
 
     let relay = Guard(
-        Command::new(env!("CARGO_BIN_EXE_browse"))
+        Command::new(env!("CARGO_BIN_EXE_rowser"))
             .arg("serve")
             .env("OPENCODE_BROWSER_HOME", &home)
             .env("OPENCODE_BROWSER_PORT", port.to_string())
@@ -1041,7 +1041,7 @@ fn lease_enforcement_gates_write_tools_over_mcp() {
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
 
     let relay = Guard(
-        Command::new(env!("CARGO_BIN_EXE_browse"))
+        Command::new(env!("CARGO_BIN_EXE_rowser"))
             .arg("serve")
             .env("OPENCODE_BROWSER_HOME", &home)
             .env("OPENCODE_BROWSER_PORT", port.to_string())
@@ -1322,7 +1322,7 @@ fn debug_stderr_and_relay_log_carry_no_session_canaries() {
 
     let relay_stderr_file = std::fs::File::create(&relay_stderr).unwrap();
     let relay = Guard(
-        Command::new(env!("CARGO_BIN_EXE_browse"))
+        Command::new(env!("CARGO_BIN_EXE_rowser"))
             .arg("serve")
             .env("OPENCODE_BROWSER_HOME", &home)
             .env("OPENCODE_BROWSER_PORT", port.to_string())

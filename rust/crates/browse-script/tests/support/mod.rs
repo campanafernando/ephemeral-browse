@@ -79,6 +79,7 @@ pub async fn launch() -> Option<Chrome> {
     let spawn = tokio::process::Command::new(binary)
         .args([
             "--headless",
+            "--no-sandbox",
             "--remote-debugging-port=0",
             "--no-first-run",
             "--no-default-browser-check",

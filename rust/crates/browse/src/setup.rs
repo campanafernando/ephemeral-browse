@@ -17,7 +17,7 @@ const MCP_NAME: &str = "browse";
 const LEGACY_MCP_NAME: &str = "opencode-browser";
 const OPENCODE_CONFIG_NAMES: &[&str] = &["opencode.json", "opencode.jsonc", ".opencode/opencode.json", ".opencode/opencode.jsonc"];
 const CONNECTED: &str = "✓ Connected to your browser. Ask your agent to open a page.";
-const PAIRED_OFFLINE: &str = "! Not connected yet. Open the browser profile already paired with browse and make sure the extension is enabled. It reconnects automatically.";
+const PAIRED_OFFLINE: &str = "! Not connected yet. Open the browser profile already paired with Rowser and make sure the extension is enabled. It reconnects automatically.";
 
 pub fn home() -> PathBuf {
     browse_core::files::home_dir().unwrap_or_default()
@@ -76,7 +76,7 @@ fn owned(server: &Value, entry: &Path) -> bool {
     }
     let target = program[program.len() - 1].as_str();
     let name = Path::new(target).file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    Path::new(target) == entry || ["browse", "browse.exe", "browse.cmd", "cli.mjs", "opencode-browser.mjs"].contains(&name)
+    Path::new(target) == entry || ["rowser", "rowser.exe", "rowser.cmd", "ephemeral-browse", "ephemeral-browse.exe", "browse", "browse.exe", "browse.cmd", "cli.mjs", "opencode-browser.mjs"].contains(&name)
 }
 
 /// Removes the browse server (and the legacy opencode-browser one) an install wrote from an OpenCode config.
@@ -306,10 +306,10 @@ fn pair_in_browser(browser: &Browser, profile: &str, open: bool) -> anyhow::Resu
     // elsewhere with OPENCODE_BROWSER_PORT is entered by hand, with its address.
     let known = listen == relay_api::DEFAULT_PORT || browse_relay::protocol::FALLBACK_PORTS.contains(&listen);
     if open && known && browsers::open_in(browser, &url, Some(profile)) {
-        println!("✓ Opened browse in {} to connect it", browser.name);
+        println!("✓ Opened Rowser in {} to connect it", browser.name);
         return Ok(true);
     }
-    println!("To connect browse in {}: {}", browser.name, manual_pair(&code));
+    println!("To connect Rowser in {}: {}", browser.name, manual_pair(&code));
     Ok(false)
 }
 
@@ -338,28 +338,28 @@ pub fn connect_extension(open: bool, wait: bool, timeout: Duration) -> anyhow::R
         }
         let off: Vec<_> = found.iter().map(|m| format!("{} ({})", all[m.browser].name, m.profile_name)).collect();
         if !off.is_empty() {
-            println!("! browse is turned off in {}. Turn it on in the browser's extensions page.", off.join(", "));
+            println!("! rowser is turned off in {}. Turn it on in the browser's extensions page.", off.join(", "));
         }
         Ok(false)
     };
     offered |= offer(&all)?;
     if !offered && needs_pairing {
-        println!("browse is installed in a browser but isn't paired with this relay yet.");
+        println!("rowser is installed in a browser but isn't paired with this relay yet.");
         println!("{}", manual_pair(&mint_code("install")?));
         offered = true;
     }
     if !offered {
         let url = browsers::store_url();
         let opened = open && browsers::open_default(&url);
-        println!("Add browse to your browser from the Chrome Web Store{}: {url}", if opened { " (opened)" } else { "" });
+        println!("Add the Rowser extension (legacy name: browse) to your browser from the Chrome Web Store{}: {url}", if opened { " (opened)" } else { "" });
     }
     if !std::io::stdout().is_terminal() {
-        println!("Agent: ask the user to {}. Then call the browse status tool to check the connection.", if offered { "finish connecting browse in their browser" } else { "add browse from the Chrome Web Store" });
+        println!("Agent: ask the user to {}. Then call the rowser status tool to check the connection.", if offered { "finish connecting Rowser in their browser" } else { "add Rowser from the Chrome Web Store" });
     }
     if !wait || ssh || !display {
         return Ok(0);
     }
-    println!("Waiting for browse to connect (up to {}s; Ctrl+C to skip)…", timeout.as_secs());
+    println!("Waiting for Rowser to connect (up to {}s; Ctrl+C to skip)…", timeout.as_secs());
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         std::thread::sleep(Duration::from_secs(1));
@@ -376,7 +376,7 @@ pub fn connect_extension(open: bool, wait: bool, timeout: Duration) -> anyhow::R
             _ => {}
         }
     }
-    println!("! Not connected yet. If browse isn't connected after you add it, run `browse install` again, or `browse pair` for a code.");
+    println!("! Not connected yet. If rowser isn't connected after you add it, run `rowser install` again, or `rowser pair` for a code.");
     Ok(1)
 }
 
@@ -397,7 +397,7 @@ pub fn pair(args: &[String]) -> anyhow::Result<i32> {
         Some("--list") => {
             let list = pairing::read_browser_pairings(&paths);
             if list.is_empty() {
-                println!("No paired browsers. Run `browse pair` for a code.");
+                println!("No paired browsers. Run `rowser pair` for a code.");
             }
             let date = |t: Option<u64>| t.map_or("never".into(), ago);
             for (key, browser) in list {
@@ -407,7 +407,7 @@ pub fn pair(args: &[String]) -> anyhow::Result<i32> {
                 println!("  last seen  {}", date(browser.last_seen));
             }
             if pairing::legacy_pairing_code(&paths).is_some() {
-                println!("\nThe shared pairing code of an earlier version is still accepted. Once every browser shows up above, `browse pair --revoke legacy` retires it.");
+                println!("\nThe shared pairing code of an earlier version is still accepted. Once every browser shows up above, `rowser pair --revoke legacy` retires it.");
             }
             return Ok(0);
         }
@@ -417,7 +417,7 @@ pub fn pair(args: &[String]) -> anyhow::Result<i32> {
         }
         Some("--revoke") => {
             let Some(target) = args.get(1) else {
-                eprintln!("Usage: browse pair --revoke <browser id, name or profile>  (see `browse pair --list`)");
+                eprintln!("Usage: rowser pair --revoke <browser id, name or profile>  (see `rowser pair --list`)");
                 return Ok(2);
             };
             let wanted = target.trim().to_lowercase();
@@ -431,7 +431,7 @@ pub fn pair(args: &[String]) -> anyhow::Result<i32> {
                     0
                 }
                 _ => {
-                    println!("No paired browser \"{target}\". `browse pair --list` shows them.");
+                    println!("No paired browser \"{target}\". `rowser pair --list` shows them.");
                     1
                 }
             });
@@ -444,7 +444,7 @@ pub fn pair(args: &[String]) -> anyhow::Result<i32> {
     let code = mint_code(&receipt)?;
     println!("Pairing code: {}", pairing::format_pairing_code(&code));
     println!("{} It works once, within 10 minutes.", manual_pair(&code));
-    println!("Waiting up to {seconds}s for that browser. Later, `browse pair --list` shows paired browsers.");
+    println!("Waiting up to {seconds}s for that browser. Later, `rowser pair --list` shows paired browsers.");
     let deadline = Instant::now() + Duration::from_secs(seconds);
     while Instant::now() < deadline {
         let pairings = pairing::read_browser_pairings(&paths);
@@ -454,18 +454,18 @@ pub fn pair(args: &[String]) -> anyhow::Result<i32> {
         }
         std::thread::sleep(Duration::from_millis(500));
     }
-    println!("! Pairing not confirmed. For a fresh code run `browse pair`.");
+    println!("! Pairing not confirmed. For a fresh code run `rowser pair`.");
     Ok(1)
 }
 
 pub fn extension() -> i32 {
-    println!("Add browse to your Chrome-family browser from the Chrome Web Store: {}", browsers::store_url());
-    println!("Then run `browse install` (or `browse pair`) to connect it.");
+    println!("Add the Rowser extension (legacy name: browse) to your Chrome-family browser from the Chrome Web Store: {}", browsers::store_url());
+    println!("Then run `rowser install` (or `rowser pair`) to connect it.");
     if update::channel() == "dev" {
         println!();
         println!("The store extension works with dev builds too. To try the dev extension instead, download");
         println!("https://anoma.ly/release/browse/extension/dev/chromium, unzip it, turn on Developer mode on your browser's");
-        println!("extensions page, click Load unpacked and pick the unzipped folder; then run `browse pair`.");
+        println!("extensions page, click Load unpacked and pick the unzipped folder; then run `rowser pair`.");
     }
     0
 }
@@ -519,14 +519,14 @@ pub fn status(args: &[String]) -> anyhow::Result<i32> {
         return Ok(0);
     }
     let running = relay::extension_status(false);
-    println!("Setup:     {}", if entry.is_some() { "installed" } else { "not installed. Run `browse install`." });
+    println!("Setup:     {}", if entry.is_some() { "installed" } else { "not installed. Run `rowser install`." });
     println!("Version:   {VERSION} ({})", relay::current_exe()?.display());
     println!("opencode:  {}", settings.get("opencode").and_then(Value::as_str).map(PathBuf::from).or_else(|| browsers::on_path("opencode")).map_or("not found".into(), |p| p.display().to_string()));
     let configured = configured_agents();
     println!(
         "Agents:    {}",
         if configured.is_empty() {
-            "none has browse. Run `browse install`.".to_owned()
+            "none has rowser. Run `rowser install`.".to_owned()
         } else {
             configured.iter().map(|(name, file)| format!("{} ({})", crate::agents::label(name), tilde(file))).collect::<Vec<_>>().join(", ")
         }
@@ -534,9 +534,9 @@ pub fn status(args: &[String]) -> anyhow::Result<i32> {
     println!("Updates:   {}", update::describe());
     println!("Files:     {}", relay_api::browse_files().iter().map(|p| tilde(p)).collect::<Vec<_>>().join(", "));
     println!("Logs:      {}", tilde(&relay_api::paths().state.join("logs")));
-    if browsers::on_path("browse").is_none() {
+    if browsers::on_path("rowser").is_none() {
         let dir = entry.map(PathBuf::from).and_then(|e| e.parent().map(Path::to_path_buf)).unwrap_or_else(bin_root);
-        println!("Warning:   browse isn't on PATH; add {} to it (agents run it by its full path, so they work either way)", tilde(&dir));
+        println!("Warning:   rowser isn't on PATH; add {} to it (agents run it by its full path, so they work either way)", tilde(&dir));
     }
     println!();
     match running {
@@ -556,7 +556,7 @@ pub fn status(args: &[String]) -> anyhow::Result<i32> {
                 "refused" => "refused: its pairing isn't valid here",
                 "paired-offline" if status.get("reconnecting").and_then(Value::as_bool) == Some(true) => "paired, reconnecting",
                 "paired-offline" => "paired, but the browser isn't connected",
-                "incompatible" => "doesn't match this browse version",
+                "incompatible" => "doesn't match this rowser version",
                 _ => "unknown",
             };
             println!("Extension: {state}");
@@ -573,7 +573,7 @@ pub fn status(args: &[String]) -> anyhow::Result<i32> {
                 }
             }
             let tabs = status.get("targets").and_then(Value::as_array);
-            println!("Tabs:      {} (`browse status --json` or `browse tabs` for details)", tabs.map_or(0, Vec::len));
+            println!("Tabs:      {} (`rowser status --json` or `rowser tabs` for details)", tabs.map_or(0, Vec::len));
             for target in tabs.into_iter().flatten() {
                 let Some(handoff) = target.get("handoff") else { continue };
                 let tab = target.get("tab").and_then(Value::as_i64).unwrap_or_default();
@@ -582,7 +582,7 @@ pub fn status(args: &[String]) -> anyhow::Result<i32> {
                 println!("Waiting:   tab {tab} ({url}) waiting on you: {message}");
             }
         }
-        None => println!("Relay:     not running at {} (it starts when an agent uses browse)", relay_api::endpoint()),
+        None => println!("Relay:     not running at {} (it starts when an agent uses rowser)", relay_api::endpoint()),
     }
     Ok(0)
 }

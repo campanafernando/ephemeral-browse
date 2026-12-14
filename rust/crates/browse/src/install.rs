@@ -1,10 +1,10 @@
-//! `browse install` and `browse uninstall` (cli/src/setup.ts, setup/commands.ts): put browse where it keeps itself
+//! `rowser install` and `rowser uninstall` (cli/src/setup.ts, setup/commands.ts): put rowser where it keeps itself
 //! up to date, add its MCP server to the agents the user picks, and connect the extension; or take all of that out.
 //!
-//! Where browse lives depends on how it got here (method.rs), so there is always exactly one browse that updates:
-//!   install script   ~/.local/bin/browse is this executable already, and updates itself from the release service
+//! Where rowser lives depends on how it got here (method.rs), so there is always exactly one rowser that updates:
+//!   install script   ~/.local/bin/rowser is this executable already, and updates itself from the release service
 //!   npm/bun/pnpm/yarn/volta global   the package manager's own `browse` shim, which that manager updates; nothing
-//!                    is copied (a copy would be a second browse that forks the updates)
+//!                    is copied (a copy would be a second rowser that forks the updates)
 //!   npx/bunx/dlx, or a binary run from anywhere else   copied to ~/.local/bin, which then updates itself
 //!   checkout build   used where it is; it doesn't update
 
@@ -60,7 +60,7 @@ fn parse(args: &[String]) -> anyhow::Result<Flags> {
                             Some(agent) if !flags.requested.contains(&agent) => flags.requested.push(agent),
                             Some(_) => {}
                             None => bail!(
-                                "Unknown agent {name:?}. Choose from {}, or `none` to add browse to another agent yourself.",
+                                "Unknown agent {name:?}. Choose from {}, or `none` to add rowser to another agent yourself.",
                                 AGENTS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", ")
                             ),
                         },
@@ -82,7 +82,7 @@ fn parse(args: &[String]) -> anyhow::Result<Flags> {
                 flags.wait_seconds = Some(seconds);
             }
             "--opencode" => flags.opencode = Some(PathBuf::from(value(arg)?)),
-            other => bail!("Unknown option {other} for install. Run `browse --help`."),
+            other => bail!("Unknown option {other} for install. Run `rowser --help`."),
         }
     }
     if flags.none && (flags.all || !flags.requested.is_empty()) {
@@ -129,17 +129,17 @@ fn plan(locations: &[Location], flags: &Flags, tty: bool, caller: Option<&'stati
 /// The shim the package manager put on PATH for this global install, which it keeps pointing at the installed
 /// version. Agents run this, so the package manager's updates reach them.
 fn global_shim(global: &Global) -> Option<PathBuf> {
-    let unix = |dir: &Path| dir.join("browse");
+    let unix = |dir: &Path| dir.join("rowser");
     let candidates: Vec<PathBuf> = match &global.manager {
-        Manager::Npm { prefix } => vec![if cfg!(windows) { prefix.join("browse.cmd") } else { unix(&prefix.join("bin")) }],
+        Manager::Npm { prefix } => vec![if cfg!(windows) { prefix.join("rowser.cmd") } else { unix(&prefix.join("bin")) }],
         Manager::Bun { root } => vec![root.join("bin").join(method::EXECUTABLE)],
         Manager::Pnpm { home } => {
-            let name = if cfg!(windows) { "browse.cmd" } else { "browse" };
+            let name = if cfg!(windows) { "rowser.cmd" } else { "rowser" };
             vec![home.join(name), home.join("bin").join(name)]
         }
         Manager::Yarn { folder } => {
-            let on_path = browsers::on_path("browse").filter(|p| std::fs::canonicalize(p).is_ok_and(|c| c.starts_with(folder)));
-            on_path.into_iter().chain([folder.join("node_modules/.bin").join(if cfg!(windows) { "browse.cmd" } else { "browse" })]).collect()
+            let on_path = browsers::on_path("rowser").filter(|p| std::fs::canonicalize(p).is_ok_and(|c| c.starts_with(folder)));
+            on_path.into_iter().chain([folder.join("node_modules/.bin").join(if cfg!(windows) { "rowser.cmd" } else { "rowser" })]).collect()
         }
         Manager::Volta { home } => vec![home.join("bin").join(method::EXECUTABLE)],
     };
@@ -155,7 +155,7 @@ fn needs_node(file: &Path) -> bool {
     target.extension().is_some_and(|e| e == "mjs" || e == "js")
 }
 
-/// Whether `file` is a browse executable: it answers `--version` with a version.
+/// Whether `file` is a rowser executable: it answers `--version` with a version.
 fn is_browse(file: &Path) -> bool {
     let output = std::process::Command::new(file).arg("--version").env("OPENCODE_BROWSER_AUTOSTART", "0").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
     output.is_ok_and(|o| {
@@ -165,20 +165,20 @@ fn is_browse(file: &Path) -> bool {
     })
 }
 
-/// How to remove another browse found at `file`, as its path suggests it was installed.
+/// How to remove another rowser found at `file`, as its path suggests it was installed.
 fn removal(file: &Path) -> String {
     let target = std::fs::canonicalize(file).unwrap_or_else(|_| file.to_path_buf()).to_string_lossy().replace('\\', "/");
     let text = format!("{}|{target}", file.to_string_lossy().replace('\\', "/"));
     if text.contains("/.bun/") {
-        "`bun remove -g @opencode/browse`".into()
+        "`bun remove -g @ephemeral/rowser`".into()
     } else if text.contains("pnpm") {
-        "`pnpm remove -g @opencode/browse`".into()
+        "`pnpm remove -g @ephemeral/rowser`".into()
     } else if text.contains("/.volta/") {
-        "`volta uninstall @opencode/browse`".into()
+        "`volta uninstall @ephemeral/rowser`".into()
     } else if text.contains("yarn") {
-        "`yarn global remove @opencode/browse`".into()
-    } else if target.contains("@opencode/browse") || target.ends_with(".mjs") {
-        "`npm rm -g @opencode/browse`".into()
+        "`yarn global remove @ephemeral/rowser`".into()
+    } else if target.contains("@ephemeral/rowser") || target.ends_with(".mjs") {
+        "`npm rm -g @ephemeral/rowser`".into()
     } else {
         format!("delete {}", file.display())
     }
@@ -188,7 +188,7 @@ fn removal(file: &Path) -> String {
 fn other_browses(entry: &Path) -> Vec<(PathBuf, bool)> {
     let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let mine = canonical(entry);
-    let names: &[&str] = if cfg!(windows) { &["browse.exe", "browse.cmd"] } else { &["browse"] };
+    let names: &[&str] = if cfg!(windows) { &["rowser.exe", "rowser.cmd", "ephemeral-browse.exe", "ephemeral-browse.cmd"] } else { &["rowser", "ephemeral-browse"] };
     let mut seen_mine = false;
     let mut found: Vec<(PathBuf, bool)> = Vec::new();
     for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
@@ -212,11 +212,11 @@ fn other_browses(entry: &Path) -> Vec<(PathBuf, bool)> {
 fn warn_other_browses(entry: &Path) {
     for (file, first) in other_browses(entry) {
         let order = if first { ", ahead of this one on PATH" } else { "" };
-        println!("! Another browse is installed at {}{order}. Remove it ({}) so your terminal and your agents run the same browse.", tilde(&file), removal(&file));
+        println!("! Another rowser is installed at {}{order}. Remove it ({}) so your terminal and your agents run the same rowser.", tilde(&file), removal(&file));
     }
 }
 
-/// Copies this executable to ~/.local/bin/browse (or $XDG_BIN_HOME), where updates replace it in place.
+/// Copies this executable to ~/.local/bin/rowser (or $XDG_BIN_HOME), where updates replace it in place.
 fn copy_binary() -> anyhow::Result<PathBuf> {
     let target = bin_root().join(method::EXECUTABLE);
     let running = relay::current_exe()?;
@@ -226,21 +226,21 @@ fn copy_binary() -> anyhow::Result<PathBuf> {
     let dir = target.parent().context("no bin folder")?;
     std::fs::create_dir_all(dir)?;
     let staged = dir.join(format!(".browse.{}.new", std::process::id()));
-    std::fs::copy(&running, &staged).with_context(|| format!("could not install browse to {}", target.display()))?;
+    std::fs::copy(&running, &staged).with_context(|| format!("could not install rowser to {}", target.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
     }
     if cfg!(windows) && target.exists() {
-        std::fs::rename(&target, dir.join(format!("browse.exe.old-{}", session::random_u64() as u32)))?;
+        std::fs::rename(&target, dir.join(format!("rowser.exe.old-{}", session::random_u64() as u32)))?;
     }
     std::fs::rename(&staged, &target)?;
     Ok(target)
 }
 
 fn self_updating(binary: &Path, flags: &Flags) {
-    println!("✓ browse {VERSION} installed ({}). It updates itself from the {} channel.", tilde(binary), update::channel());
+    println!("✓ rowser {VERSION} installed ({}). It updates itself from the {} channel.", tilde(binary), update::channel());
     if !flags.no_modify_path
         && let Some(file) = binary.parent().and_then(setup::add_to_path)
     {
@@ -249,7 +249,7 @@ fn self_updating(binary: &Path, flags: &Flags) {
     warn_other_browses(binary);
 }
 
-/// Puts browse where it stays up to date (see the module comment) and returns the command agents run.
+/// Puts rowser where it stays up to date (see the module comment) and returns the command agents run.
 fn place(flags: &Flags) -> anyhow::Result<PathBuf> {
     let exe = relay::current_exe()?;
     match method::install() {
@@ -265,13 +265,13 @@ fn place(flags: &Flags) -> anyhow::Result<PathBuf> {
                 Some(shim) => shim,
                 None => global.binary().unwrap_or(exe),
             };
-            println!("✓ browse {VERSION} is installed with {manager} ({}). {manager} keeps it up to date; nothing else is installed.", tilde(&entry));
+            println!("✓ rowser {VERSION} is installed with {manager} ({}). {manager} keeps it up to date; nothing else is installed.", tilde(&entry));
             let copy = bin_root().join(method::EXECUTABLE);
             let separate = copy.is_file() && std::fs::canonicalize(&copy).ok() != std::fs::canonicalize(&entry).ok();
             if separate && is_browse(&copy) {
                 match std::fs::remove_file(&copy) {
-                    Ok(()) => println!("✓ Removed the separate browse at {}, so only the {manager} install runs and updates", tilde(&copy)),
-                    Err(error) => println!("! Couldn't remove the separate browse at {} ({error}); delete it so only the {manager} install runs.", tilde(&copy)),
+                    Ok(()) => println!("✓ Removed the separate rowser at {}, so only the {manager} install runs and updates", tilde(&copy)),
+                    Err(error) => println!("! Couldn't remove the separate rowser at {} ({error}); delete it so only the {manager} install runs.", tilde(&copy)),
                 }
             }
             warn_other_browses(&entry);
@@ -298,12 +298,12 @@ fn restart_outdated_relay() {
     let running = version.get("version").and_then(Value::as_str).unwrap_or("an older version").to_owned();
     let busy = relay::extension_status(false).and_then(|s| s.get("targets").cloned()).and_then(|t| t.as_array().cloned()).is_some_and(|t| t.iter().any(|t| t["busy"] == true));
     if busy {
-        println!("! The relay still runs browse {running} while an agent uses the browser; it switches once you run install again when it's idle.");
+        println!("! The relay still runs rowser {running} while an agent uses the browser; it switches once you run install again when it's idle.");
         return;
     }
     match relay::stop() {
-        Ok(_) => println!("✓ Stopped the relay running browse {running}; the next agent call starts {VERSION}"),
-        Err(error) => println!("! The relay still runs browse {running}: {error:#}"),
+        Ok(_) => println!("✓ Stopped the relay running rowser {running}; the next agent call starts {VERSION}"),
+        Err(error) => println!("! The relay still runs rowser {running}: {error:#}"),
     }
 }
 
@@ -316,7 +316,7 @@ pub fn install(args: &[String]) -> anyhow::Result<i32> {
     let tty = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
     let caller = agents::calling_agent();
     if let Some(caller) = caller.filter(|_| flags.requested.is_empty() && !flags.all && !flags.none) {
-        println!("{} is running this, so browse is set up for {}.", agents::label(caller), agents::label(caller));
+        println!("{} is running this, so rowser is set up for {}.", agents::label(caller), agents::label(caller));
     }
     let entry = place(&flags)?;
     let command = vec![entry.to_string_lossy().into_owned(), "mcp".to_owned()];
@@ -344,7 +344,7 @@ pub fn install(args: &[String]) -> anyhow::Result<i32> {
                 selected
             }
             None => {
-                println!("Cancelled; nothing was set up. Run `browse install` again when you're ready.");
+                println!("Cancelled; nothing was set up. Run `rowser install` again when you're ready.");
                 return Ok(130);
             }
         }
@@ -360,15 +360,15 @@ pub fn install(args: &[String]) -> anyhow::Result<i32> {
         let file = tilde(&location.file);
         if location.name == "opencode" {
             match setup::configure_opencode(&location.file, &entry, port) {
-                Ok(McpEdit::Added) => println!("✓ Added browse to {label} ({file})"),
-                Ok(McpEdit::Updated) => println!("✓ Updated browse in {label} ({file})"),
+                Ok(McpEdit::Added) => println!("✓ Added rowser to {label} ({file})"),
+                Ok(McpEdit::Updated) => println!("✓ Updated rowser in {label} ({file})"),
                 Ok(McpEdit::UpToDate) => println!("✓ {label} already has browse"),
                 Ok(McpEdit::Conflict) => {
-                    println!("! {label} already has a different server named browse in {file}; left it unchanged.");
+                    println!("! {label} already has a different server named rowser in {file}; left it unchanged.");
                     status = 1;
                 }
                 Err(error) => {
-                    println!("! Couldn't add browse to {label}: {error:#}");
+                    println!("! Couldn't add rowser to {label}: {error:#}");
                     status = 1;
                 }
             }
@@ -378,15 +378,15 @@ pub fn install(args: &[String]) -> anyhow::Result<i32> {
             continue;
         }
         match agents::edit(location, &command, false, port) {
-            Ok(Edit::Added) => println!("✓ Added browse to {label} ({file})"),
-            Ok(Edit::Updated) => println!("✓ Updated browse in {label} ({file})"),
+            Ok(Edit::Added) => println!("✓ Added rowser to {label} ({file})"),
+            Ok(Edit::Updated) => println!("✓ Updated rowser in {label} ({file})"),
             Ok(Edit::Unchanged | Edit::Removed) => println!("✓ {label} already has browse"),
             Ok(Edit::Conflict) => {
-                println!("! {label} already has a different server named browse in {file}; left it unchanged.");
+                println!("! {label} already has a different server named rowser in {file}; left it unchanged.");
                 status = 1;
             }
             Err(error) => {
-                println!("! Couldn't add browse to {label}: {error:#}. Fix the file, then run `browse install --agent {}`.", location.name);
+                println!("! Couldn't add rowser to {label}: {error:#}. Fix the file, then run `rowser install --agent {}`.", location.name);
                 status = 1;
             }
         }
@@ -394,19 +394,19 @@ pub fn install(args: &[String]) -> anyhow::Result<i32> {
         receipts.push(json!({ "name": location.name, "file": location.file, "entry": entry }));
     }
     if selected.is_empty() {
-        let intro = if flags.none || ask { "Add browse to your agent as an MCP server (stdio):" } else { "No agent was set up: couldn't tell which agent is running this, and OpenCode isn't installed. Add browse to your agent as an MCP server (stdio):" };
+        let intro = if flags.none || ask { "Add rowser to your agent as an MCP server (stdio):" } else { "No agent was set up: couldn't tell which agent is running this, and OpenCode isn't installed. Add rowser to your agent as an MCP server (stdio):" };
         println!("\n{intro}");
         for line in agents::manual_entry(&command, port).lines() {
             println!("  {line}");
         }
         if !flags.none && !ask {
-            println!("or rerun with `browse install --agent <name>` ({}).", AGENTS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", "));
+            println!("or rerun with `rowser install --agent <name>` ({}).", AGENTS.iter().map(|(n, _)| *n).collect::<Vec<_>>().join(", "));
         }
         println!();
     } else if !ask && flags.requested.is_empty() && !flags.all {
         let others: Vec<&str> = locations.iter().filter(|l| l.installed && !selected.contains(&l.name)).map(|l| l.name).collect();
         if !others.is_empty() {
-            println!("Also found {}. To add browse there too: browse install --agent {}", names(&others), others.join(" "));
+            println!("Also found {}. To add rowser there too: rowser install --agent {}", names(&others), others.join(" "));
         }
     }
 
@@ -422,7 +422,7 @@ pub fn install(args: &[String]) -> anyhow::Result<i32> {
 
     let agent = !std::io::stdout().is_terminal();
     if agent && let Some(caller) = caller {
-        println!("Agent: browse's tools appear in {} once it reloads its MCP servers; if they don't show up, ask the user to restart {}.", agents::label(caller), agents::label(caller));
+        println!("Agent: Rowser's tools appear in {} once it reloads its MCP servers; if they don't show up, ask the user to restart {}.", agents::label(caller), agents::label(caller));
     }
     if flags.remote {
         return Ok(status.max(remote::install(agent)?));
@@ -445,7 +445,7 @@ pub fn install(args: &[String]) -> anyhow::Result<i32> {
 }
 
 /// With no Chromium browser that has the extension and a Firefox-family browser installed, a person at a terminal
-/// picks which to connect; anyone else gets the Chrome flow and a pointer to `browse firefox`.
+/// picks which to connect; anyone else gets the Chrome flow and a pointer to `rowser firefox`.
 fn choose_browser(tty: bool) -> anyhow::Result<bool> {
     let apps = browse_relay::firefox::apps();
     if apps.is_empty() || relay::extension_status(false).is_some_and(|s| s["connected"] == true || s["pairingState"] == "paired-offline") {
@@ -456,21 +456,21 @@ fn choose_browser(tty: bool) -> anyhow::Result<bool> {
     }
     let names = crate::firefox::installed_names().join(", ");
     if !tty {
-        println!("{names} is installed too: `browse firefox` connects it instead of the Chrome extension.");
+        println!("{names} is installed too: `rowser firefox` connects it instead of the Chrome extension.");
         return Ok(false);
     }
-    print!("Connect which browser? [c]hrome-family browser with the browse extension / [f]irefox-family ({names}): ");
+    print!("Connect which browser? [c]hrome-family browser with the rowser extension / [f]irefox-family ({names}): ");
     std::io::Write::flush(&mut std::io::stdout())?;
     let mut line = String::new();
     std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut line)?;
     Ok(line.trim().to_lowercase().starts_with('f'))
 }
 
-/// `browse uninstall`: removes browse from every agent config where an install put it, stops the relay, and deletes
-/// the executable this install placed and browse's files. A package manager's install is left to that manager.
+/// `rowser uninstall`: removes rowser from every agent config where an install put it, stops the relay, and deletes
+/// the executable this install placed and Rowser's files. A package manager's install is left to that manager.
 pub fn uninstall(args: &[String]) -> anyhow::Result<i32> {
     if let Some(other) = args.first() {
-        bail!("Unknown option {other} for uninstall. Run `browse --help`.");
+        bail!("Unknown option {other} for uninstall. Run `rowser --help`.");
     }
     let paths = relay_api::paths();
     // Only a browser that was paired (or connected through the extension) has an extension to remove.
@@ -491,10 +491,10 @@ pub fn uninstall(args: &[String]) -> anyhow::Result<i32> {
     opencode_files.dedup();
     for file in opencode_files {
         match setup::remove_opencode(&file) {
-            Ok(true) => println!("✓ Removed browse from OpenCode ({})", tilde(&file)),
+            Ok(true) => println!("✓ Removed rowser from OpenCode ({})", tilde(&file)),
             Ok(false) => {}
             Err(error) => {
-                println!("! Couldn't remove browse from {}: {error:#}", tilde(&file));
+                println!("! Couldn't remove rowser from {}: {error:#}", tilde(&file));
                 status = 1;
             }
         }
@@ -510,11 +510,11 @@ pub fn uninstall(args: &[String]) -> anyhow::Result<i32> {
     for location in &locations {
         let label = agents::label(location.name);
         match agents::edit(location, &placeholder, true, None) {
-            Ok(Edit::Removed) => println!("✓ Removed browse from {label} ({})", tilde(&location.file)),
-            Ok(Edit::Conflict) => println!("! {} has a server named browse that browse didn't write; left it unchanged.", tilde(&location.file)),
+            Ok(Edit::Removed) => println!("✓ Removed rowser from {label} ({})", tilde(&location.file)),
+            Ok(Edit::Conflict) => println!("! {} has a server named rowser that rowser didn't write; left it unchanged.", tilde(&location.file)),
             Ok(_) => {}
             Err(error) => {
-                println!("! Couldn't remove browse from {label}: {error:#}");
+                println!("! Couldn't remove rowser from {label}: {error:#}");
                 status = 1;
             }
         }
@@ -551,16 +551,16 @@ pub fn uninstall(args: &[String]) -> anyhow::Result<i32> {
     }
     if let Install::Global(global) = &install {
         let words = match global.manager {
-            Manager::Npm { .. } => "npm rm -g @opencode/browse",
-            Manager::Bun { .. } => "bun remove -g @opencode/browse",
-            Manager::Pnpm { .. } => "pnpm remove -g @opencode/browse",
-            Manager::Yarn { .. } => "yarn global remove @opencode/browse",
-            Manager::Volta { .. } => "volta uninstall @opencode/browse",
+            Manager::Npm { .. } => "npm rm -g @ephemeral/rowser",
+            Manager::Bun { .. } => "bun remove -g @ephemeral/rowser",
+            Manager::Pnpm { .. } => "pnpm remove -g @ephemeral/rowser",
+            Manager::Yarn { .. } => "yarn global remove @ephemeral/rowser",
+            Manager::Volta { .. } => "volta uninstall @ephemeral/rowser",
         };
-        println!("browse itself is still installed with {}: run `{words}` to remove it.", global.manager.name());
+        println!("rowser itself is still installed with {}: run `{words}` to remove it.", global.manager.name());
     }
     if paired {
-        println!("Remove the browse extension from your browser to finish (chrome://extensions).");
+        println!("Remove the rowser extension from your browser to finish (chrome://extensions).");
     }
     Ok(status)
 }

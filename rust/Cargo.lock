@@ -86,30 +86,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "browse"
-version = "0.4.0"
-dependencies = [
- "anyhow",
- "base64 0.22.1",
- "browse-capture",
- "browse-core",
- "browse-page",
- "browse-relay",
- "browse-script",
- "crossterm",
- "futures-util",
- "libc",
- "rustls",
- "serde_json",
- "serde_yaml",
- "sha2",
- "tokio",
- "tokio-tungstenite 0.27.0",
- "toml_edit",
- "ureq",
-]
-
-[[package]]
 name = "browse-bidi"
 version = "0.4.0"
 dependencies = [
@@ -1251,6 +1227,30 @@ dependencies = [
  "libc",
  "untrusted",
  "windows-sys 0.52.0",
+]
+
+[[package]]
+name = "rowser"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "browse-capture",
+ "browse-core",
+ "browse-page",
+ "browse-relay",
+ "browse-script",
+ "crossterm",
+ "futures-util",
+ "libc",
+ "rustls",
+ "serde_json",
+ "serde_yaml",
+ "sha2",
+ "tokio",
+ "tokio-tungstenite 0.27.0",
+ "toml_edit",
+ "ureq",
 ]
 
 [[package]]

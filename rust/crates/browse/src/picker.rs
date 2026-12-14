@@ -1,4 +1,4 @@
-//! The agent picker `browse install` shows in a terminal (cli/src/setup/agent-picker.ts): OpenCode first, then the
+//! The agent picker `rowser install` shows in a terminal (cli/src/setup/agent-picker.ts): OpenCode first, then the
 //! agents found on this computer, ticked as the last install left them; typing searches every agent install knows.
 
 use std::io::Write;
@@ -18,7 +18,7 @@ const GREEN: &str = "\x1b[32m";
 const YELLOW: &str = "\x1b[33m";
 const RESET: &str = "\x1b[0m";
 const ROWS: usize = 10;
-const QUESTION: &str = "Set browse up in these agents?";
+const QUESTION: &str = "Set rowser up in these agents?";
 
 /// Whether every letter of `query` appears in `text` in order.
 fn fuzzy(query: &str, text: &str) -> bool {

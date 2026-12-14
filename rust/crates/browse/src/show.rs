@@ -1,4 +1,4 @@
-//! `browse show [tab] [--json]`: brings a tab waiting on you (a handoff) to the front, as clicking browse's handoff
+//! `rowser show [tab] [--json]`: brings a tab waiting on you (a handoff) to the front, as clicking Rowser's handoff
 //! notification does, for a tool outside the browser (a notification of its own) to take you there.
 
 use anyhow::bail;
@@ -41,7 +41,7 @@ fn parse(args: &[String]) -> anyhow::Result<(Option<String>, bool)> {
                 None => bail!("--tab needs a tab id"),
             },
             other if other.starts_with("--tab=") => other["--tab=".len()..].to_string(),
-            other if other.starts_with('-') => bail!("Unknown option {other} for show. Run `browse --help`."),
+            other if other.starts_with('-') => bail!("Unknown option {other} for show. Run `rowser --help`."),
             other => other.to_string(),
         };
         if tab.replace(value).is_some() {

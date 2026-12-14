@@ -1,7 +1,7 @@
-//! How this browse was installed, which decides how it updates (cli/src/update/auto-update.ts `InstallKind`):
-//!   binary   the install script's (or `browse install`'s) executable in the bin folder
-//!   global   @opencode/browse installed globally by npm, bun, pnpm, yarn classic or volta: the npm launcher
-//!            (npm/browse.mjs) runs its platform package's binary, which is this one
+//! How this Rowser was installed, which decides how it updates (cli/src/update/auto-update.ts `InstallKind`):
+//!   binary   the install script's (or `rowser install`'s) executable in the bin folder
+//!   global   @ephemeral/rowser installed globally by npm, bun, pnpm, yarn classic or volta: the npm launcher
+//!            (npm/rowser.mjs) runs its platform package's binary, which is this one
 //!   runner   a one-off run that npx, bunx, pnpm dlx or yarn dlx resolves itself
 //!   checkout a build in a checkout's cargo target folder
 //!   other    anything else
@@ -13,8 +13,8 @@ use std::process::Command;
 
 use serde_json::Value;
 
-pub const PACKAGE: &str = "@opencode/browse";
-pub const EXECUTABLE: &str = if cfg!(windows) { "browse.exe" } else { "browse" };
+pub const PACKAGE: &str = "@ephemeral/rowser";
+pub const EXECUTABLE: &str = if cfg!(windows) { "rowser.exe" } else { "rowser" };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Install {
@@ -25,7 +25,7 @@ pub enum Install {
     Other,
 }
 
-/// A package runner that resolves @opencode/browse itself on every run.
+/// A package runner that resolves @ephemeral/rowser itself on every run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Runner {
     Npx,
@@ -34,13 +34,13 @@ pub enum Runner {
     YarnDlx,
 }
 
-/// A global install of @opencode/browse.
+/// A global install of @ephemeral/rowser.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Global {
     /// The package folder, as a path that keeps naming the installed package after an update (pnpm's link to it,
     /// not the versioned folder it points at).
     pub package: PathBuf,
-    /// The platform package this binary came from (`browse-linux-x64`), preferred after an update.
+    /// The platform package this binary came from (`rowser-linux-x64`), preferred after an update.
     pub platform: String,
     pub manager: Manager,
     pub launcher: Launcher,
@@ -61,7 +61,7 @@ pub enum Manager {
     Volta { home: PathBuf },
 }
 
-/// What the npm launcher (npm/browse.mjs) says about itself: its file, the node or bun running it, and the package
+/// What the npm launcher (npm/rowser.mjs) says about itself: its file, the node or bun running it, and the package
 /// manager that ran it when one did (npm_config_user_agent, npm_execpath).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Launcher {
@@ -102,7 +102,7 @@ pub fn dist_tag(version: &str) -> &'static str {
     }
 }
 
-/// `@opencode/browse@<tag>`, or just the package for `latest`.
+/// `@ephemeral/rowser@<tag>`, or just the package for `latest`.
 fn spec(tag: &str) -> String {
     if tag == "latest" { PACKAGE.into() } else { format!("{PACKAGE}@{tag}") }
 }
@@ -120,7 +120,7 @@ impl Install {
     }
 
     /// The closest install kind extensions before the method field know (binary, npm, npx, checkout, other). Their
-    /// update command for `binary` is `browse update`, which updates every global install, so bun, pnpm, yarn and
+    /// update command for `binary` is `rowser update`, which updates every global install, so bun, pnpm, yarn and
     /// volta read as that; their npm command would install a second copy with npm.
     pub fn compatible_name(&self) -> &'static str {
         match self {
@@ -150,7 +150,7 @@ impl Install {
     pub fn update_command(&self, version: &str, exe: &Path) -> String {
         let tag = dist_tag(version);
         match self {
-            Install::Binary(_) => "browse update".into(),
+            Install::Binary(_) => "rowser update".into(),
             Install::Global(global) => global.manager.words(tag),
             Install::Runner(runner) => format!("{} install", runner.run(tag)),
             Install::Checkout => format!("{} update", exe.display()),
@@ -169,7 +169,7 @@ impl Runner {
         }
     }
 
-    /// The command that runs the CLI this way: `npx @opencode/browse@dev`.
+    /// The command that runs the CLI this way: `npx @ephemeral/rowser@dev`.
     pub fn run(self, tag: &str) -> String {
         let runner = match self {
             Runner::Npx => "npx",
@@ -202,7 +202,7 @@ impl Manager {
         }
     }
 
-    /// How its install command reads in messages: `bun add -g @opencode/browse@<version>`.
+    /// How its install command reads in messages: `bun add -g @ephemeral/rowser@<version>`.
     pub fn words(&self, version: &str) -> String {
         let spec = format!("{PACKAGE}@{version}");
         match self {
@@ -243,7 +243,7 @@ impl Global {
         platform_binary(&self.current_package()?, &self.platform)
     }
 
-    /// The version of @opencode/browse installed now.
+    /// The version of @ephemeral/rowser installed now.
     pub fn version(&self) -> Option<String> {
         let manifest: Value = serde_json::from_slice(&std::fs::read(self.current_package()?.join("package.json")).ok()?).ok()?;
         manifest["version"].as_str().map(str::to_owned)
@@ -259,7 +259,7 @@ impl Global {
                 let mut command = npm_command(launcher.node.as_deref());
                 command.args(["install", "--global", "--prefix"]).arg(prefix).args(["--no-fund", "--no-audit", "--no-update-notifier", &spec]);
                 if let Some(registry) = registry {
-                    command.arg(format!("--registry={registry}")).arg(format!("--@opencode:registry={registry}"));
+                    command.arg(format!("--registry={registry}")).arg(format!("--@ephemeral:registry={registry}"));
                 }
                 command
             }
@@ -375,19 +375,19 @@ fn has_component(path: &Path, test: impl Fn(&str) -> bool) -> bool {
 }
 
 /// The binary of `platform` (or the other libc's, as the launcher falls back) that Node resolves from `package`:
-/// `node_modules/@opencode/<platform>` in the package or any folder above it (nested by npm, hoisted beside it by
+/// `node_modules/@ephemeral/<platform>` in the package or any folder above it (nested by npm, hoisted beside it by
 /// npm, bun and yarn, a sibling link in pnpm's store).
 pub fn platform_binary(package: &Path, platform: &str) -> Option<PathBuf> {
     let mut names = vec![platform.to_owned()];
     if cfg!(target_os = "linux") {
         names.push(platform.strip_suffix("-musl").map_or_else(|| format!("{platform}-musl"), str::to_owned));
     }
-    names.iter().find_map(|name| package.ancestors().map(|dir| dir.join("node_modules").join("@opencode").join(name).join("bin").join(EXECUTABLE)).find(|file| file.is_file()))
+    names.iter().find_map(|name| package.ancestors().map(|dir| dir.join("node_modules").join("@ephemeral").join(name).join("bin").join(EXECUTABLE)).find(|file| file.is_file()))
 }
 
-/// Whether `package` is an @opencode/browse package folder with the launcher.
+/// Whether `package` is an @ephemeral/rowser package folder with the launcher.
 fn is_package(package: &Path) -> bool {
-    named(Some(package), "browse") && named(package.parent(), "@opencode") && package.join("dist").join("cli.mjs").is_file()
+    named(Some(package), "rowser") && named(package.parent(), "@ephemeral") && package.join("dist").join("cli.mjs").is_file()
 }
 
 /// What kind of install the executable `exe` belongs to; `installed` is the bin folder's executable.
@@ -403,22 +403,22 @@ pub fn detect(exe: &Path, launcher: &Launcher, installed: &Path) -> Install {
     if checkout { Install::Checkout } else { Install::Other }
 }
 
-/// An install of @opencode/browse whose platform package (`node_modules/@opencode/browse-<target>/bin/`) holds `exe`.
+/// An install of @ephemeral/rowser whose platform package (`node_modules/@ephemeral/rowser-<target>/bin/`) holds `exe`.
 fn package_install(exe: &Path, launcher: &Launcher) -> Option<Install> {
     let bin = exe.parent().filter(|b| named(Some(b), "bin"))?;
     let platform_dir = bin.parent()?;
-    let platform = platform_dir.file_name()?.to_str().filter(|n| n.starts_with("browse-"))?.to_owned();
-    let scope = platform_dir.parent().filter(|s| named(Some(s), "@opencode"))?;
+    let platform = platform_dir.file_name()?.to_str().filter(|n| n.starts_with("rowser-"))?.to_owned();
+    let scope = platform_dir.parent().filter(|s| named(Some(s), "@ephemeral"))?;
     let modules = scope.parent().filter(|m| named(Some(m), "node_modules"))?;
     let runs_this = |package: &Path| is_package(package) && platform_binary(package, &platform).is_some_and(|b| canonical(&b) == exe);
     // The launcher that ran this (its dist/cli.mjs), else the package an older launcher, which doesn't say, runs from:
     // the one this platform package is nested in, the one beside it, or (pnpm before 11) the link to it beside the
     // .pnpm store.
     let given = launcher.file.as_deref().and_then(|l| canonical(l).parent()?.parent().map(Path::to_path_buf));
-    let mut candidates = vec![given, modules.parent().map(Path::to_path_buf), Some(scope.join("browse"))];
+    let mut candidates = vec![given, modules.parent().map(Path::to_path_buf), Some(scope.join("rowser"))];
     if let Some(store) = ancestor(modules, ".pnpm").and_then(Path::parent) {
-        candidates.push(Some(canonical(&store.join("node_modules").join("@opencode").join("browse"))));
-        candidates.push(Some(canonical(&store.parent()?.join("node_modules").join("@opencode").join("browse"))));
+        candidates.push(Some(canonical(&store.join("node_modules").join("@ephemeral").join("rowser"))));
+        candidates.push(Some(canonical(&store.parent()?.join("node_modules").join("@ephemeral").join("rowser"))));
     }
     match candidates.into_iter().flatten().find(|package| runs_this(package)) {
         Some(package) => Some(classify(&package, platform, launcher)),
@@ -445,19 +445,19 @@ fn classify(package: &Path, platform: String, launcher: &Launcher) -> Install {
     if has_component(package, |c| c.starts_with("xfs-")) {
         return Install::Runner(Runner::YarnDlx);
     }
-    // volta install: <VOLTA_HOME>/tools/image/packages/@opencode/browse/[lib/]node_modules/@opencode/browse.
+    // volta install: <VOLTA_HOME>/tools/image/packages/@ephemeral/rowser/[lib/]node_modules/@ephemeral/rowser.
     if let Some(packages) = ancestor(package, "packages").filter(|p| named(p.parent(), "image") && named(p.parent().and_then(Path::parent), "tools")) {
         let home = packages.ancestors().nth(3).map(Path::to_path_buf);
         return home.map_or(Install::Other, |home| global(package.to_path_buf(), Manager::Volta { home }));
     }
-    // pnpm 11's global virtual store: <PNPM_HOME>/store/v11/links/@opencode/browse/<version>/<hash>/node_modules/@opencode/browse,
-    // linked from <PNPM_HOME>/global/v11/<install>/node_modules/@opencode/browse. pnpm dlx links the same store from its cache.
+    // pnpm 11's global virtual store: <PNPM_HOME>/store/v11/links/@ephemeral/rowser/<version>/<hash>/node_modules/@ephemeral/rowser,
+    // linked from <PNPM_HOME>/global/v11/<install>/node_modules/@ephemeral/rowser. pnpm dlx links the same store from its cache.
     if let Some(homes) = pnpm_store_home(package) {
         let found = homes.into_iter().find_map(|home| Some((pnpm_globals(&home).into_iter().find(|entry| canonical(entry) == package)?, home)));
         return found.map_or(Install::Runner(Runner::PnpmDlx), |(entry, home)| global(entry, Manager::Pnpm { home }));
     }
-    // pnpm before 11: <PNPM_HOME>/global/5/[node_modules/].pnpm/@opencode+browse@<version>/node_modules/@opencode/browse,
-    // linked from <PNPM_HOME>/global/5/node_modules/@opencode/browse; pnpm dlx's under <cache>/pnpm/dlx/.
+    // pnpm before 11: <PNPM_HOME>/global/5/[node_modules/].pnpm/@ephemeral+rowser@<version>/node_modules/@ephemeral/rowser,
+    // linked from <PNPM_HOME>/global/5/node_modules/@ephemeral/rowser; pnpm dlx's under <cache>/pnpm/dlx/.
     if let Some(store) = ancestor(package, ".pnpm").and_then(Path::parent) {
         if has_component(store, |c| c == "dlx") {
             return Install::Runner(Runner::PnpmDlx);
@@ -465,7 +465,7 @@ fn classify(package: &Path, platform: String, launcher: &Launcher) -> Install {
         let root = if named(Some(store), "node_modules") { store.parent() } else { Some(store) };
         let Some(root) = root.filter(|r| named(r.parent(), "global")) else { return Install::Other };
         let home = root.parent().and_then(Path::parent).map(Path::to_path_buf);
-        return home.map_or(Install::Other, |home| global(root.join("node_modules").join("@opencode").join("browse"), Manager::Pnpm { home }));
+        return home.map_or(Install::Other, |home| global(root.join("node_modules").join("@ephemeral").join("rowser"), Manager::Pnpm { home }));
     }
     let Some(modules) = package.parent().and_then(Path::parent).filter(|m| named(Some(m), "node_modules")) else { return Install::Other };
     let Some(folder) = modules.parent() else { return Install::Other };
@@ -488,7 +488,7 @@ fn classify(package: &Path, platform: String, launcher: &Launcher) -> Install {
     // node_modules has no global prefix to update.
     let prefix = if cfg!(windows) { Some(folder) } else { Some(folder).filter(|lib| named(Some(lib), "lib")).and_then(Path::parent) };
     let Some(prefix) = prefix else { return Install::Other };
-    let linked = ["browse", "opencode-browser"].iter().any(|name| {
+    let linked = ["rowser", "ephemeral-browse", "opencode-browser"].iter().any(|name| {
         if cfg!(windows) { prefix.join(format!("{name}.cmd")).is_file() } else { std::fs::symlink_metadata(prefix.join("bin").join(name)).is_ok() }
     });
     if linked { global(package.to_path_buf(), Manager::Npm { prefix: prefix.to_path_buf() }) } else { Install::Other }
@@ -515,10 +515,10 @@ fn pnpm_store_home(path: &Path) -> Option<Vec<PathBuf>> {
     Some(homes)
 }
 
-/// The @opencode/browse links of pnpm's global installs under `home`: `global/<layout>/node_modules/...` before
+/// The @ephemeral/rowser links of pnpm's global installs under `home`: `global/<layout>/node_modules/...` before
 /// pnpm 11, `global/v11/<install>/node_modules/...` since, the stable alias links to an install folder first.
 fn pnpm_globals(home: &Path) -> Vec<PathBuf> {
-    let link = |dir: &Path| dir.join("node_modules").join("@opencode").join("browse");
+    let link = |dir: &Path| dir.join("node_modules").join("@ephemeral").join("rowser");
     let mut found: Vec<(bool, PathBuf)> = Vec::new();
     let Ok(layouts) = std::fs::read_dir(home.join("global")) else { return Vec::new() };
     for layout in layouts.flatten().map(|e| e.path()) {
@@ -558,7 +558,7 @@ mod tests {
 
     impl Tree {
         fn new(name: &str) -> Tree {
-            let dir = std::env::temp_dir().join(format!("browse-method-test-{name}-{}", crate::session::random_u64()));
+            let dir = std::env::temp_dir().join(format!("rowser-method-test-{name}-{}", crate::session::random_u64()));
             std::fs::create_dir_all(&dir).unwrap();
             Tree(std::fs::canonicalize(dir).unwrap())
         }
@@ -571,12 +571,12 @@ mod tests {
             std::fs::write(&file, text).unwrap();
             file
         }
-        /// @opencode/browse at `rel`: its launcher (returned) and package.json.
+        /// @ephemeral/rowser at `rel`: its launcher (returned) and package.json.
         fn package(&self, rel: &str) -> PathBuf {
-            self.file(&format!("{rel}/package.json"), &format!("{{\"name\":\"@opencode/browse\",\"version\":\"{V}\"}}"));
+            self.file(&format!("{rel}/package.json"), &format!("{{\"name\":\"@ephemeral/rowser\",\"version\":\"{V}\"}}"));
             self.file(&format!("{rel}/dist/cli.mjs"), "")
         }
-        /// The platform package at `rel` (a `.../@opencode/browse-linux-x64` folder): its binary.
+        /// The platform package at `rel` (a `.../@ephemeral/rowser-linux-x64` folder): its binary.
         fn platform(&self, rel: &str) -> PathBuf {
             self.file(&format!("{rel}/bin/{EXECUTABLE}"), "")
         }
@@ -594,7 +594,7 @@ mod tests {
         }
     }
 
-    const P: &str = "browse-linux-x64";
+    const P: &str = "rowser-linux-x64";
 
     /// (case, launcher, binary, method, manager folder, package path).
     type Case = (&'static str, PathBuf, PathBuf, &'static str, Option<String>, Option<String>);
@@ -614,11 +614,11 @@ mod tests {
     /// An npm global install under `prefix`, its platform package nested (npm 7+) or hoisted, with npm's bin link.
     #[cfg(unix)]
     fn npm(tree: &Tree, prefix: &str, hoisted: bool) -> (PathBuf, PathBuf, &'static str) {
-        let package = format!("{prefix}/lib/node_modules/@opencode/browse");
+        let package = format!("{prefix}/lib/node_modules/@ephemeral/rowser");
         let launcher = tree.package(&package);
-        let platform = if hoisted { format!("{prefix}/lib/node_modules/@opencode/{P}") } else { format!("{package}/node_modules/@opencode/{P}") };
+        let platform = if hoisted { format!("{prefix}/lib/node_modules/@ephemeral/{P}") } else { format!("{package}/node_modules/@ephemeral/{P}") };
         let binary = tree.platform(&platform);
-        tree.link(&format!("{prefix}/bin/browse"), "../lib/node_modules/@opencode/browse/dist/cli.mjs");
+        tree.link(&format!("{prefix}/bin/rowser"), "../lib/node_modules/@ephemeral/rowser/dist/cli.mjs");
         (launcher, binary, "npm")
     }
 
@@ -626,11 +626,11 @@ mod tests {
     #[test]
     fn detects_every_install_layout() {
         let tree = Tree::new("layouts");
-        let installed = tree.path("home/.local/bin/browse");
+        let installed = tree.path("home/.local/bin/rowser");
         let mut cases: Vec<Case> = Vec::new();
         let npm_case = |cases: &mut Vec<Case>, case: &'static str, prefix: &str, hoisted: bool| {
             let (launcher, binary, method) = npm(&tree, prefix, hoisted);
-            cases.push((case, launcher, binary, method, Some(prefix.to_owned()), Some(format!("{prefix}/lib/node_modules/@opencode/browse"))));
+            cases.push((case, launcher, binary, method, Some(prefix.to_owned()), Some(format!("{prefix}/lib/node_modules/@ephemeral/rowser"))));
         };
         npm_case(&mut cases, "npm, node's own prefix", "usr", false);
         npm_case(&mut cases, "npm, hoisted platform package", "usr-local", true);
@@ -642,82 +642,82 @@ mod tests {
         npm_case(&mut cases, "npm with Linuxbrew's node", "home/linuxbrew/.linuxbrew", false);
         npm_case(&mut cases, "npm with NPM_CONFIG_PREFIX", "home/.npm-global", false);
 
-        // volta install @opencode/browse (also what `npm i -g` does under volta).
-        let image = "home/.volta/tools/image/packages/@opencode/browse/lib/node_modules/@opencode/browse";
+        // volta install @ephemeral/rowser (also what `npm i -g` does under volta).
+        let image = "home/.volta/tools/image/packages/@ephemeral/rowser/lib/node_modules/@ephemeral/rowser";
         let launcher = tree.package(image);
-        let binary = tree.platform(&format!("{image}/node_modules/@opencode/{P}"));
-        tree.link("home/.volta/tools/image/packages/@opencode/browse/bin/browse", "../lib/node_modules/@opencode/browse/dist/cli.mjs");
+        let binary = tree.platform(&format!("{image}/node_modules/@ephemeral/{P}"));
+        tree.link("home/.volta/tools/image/packages/@ephemeral/rowser/bin/rowser", "../lib/node_modules/@ephemeral/rowser/dist/cli.mjs");
         cases.push(("volta", launcher, binary, "volta", Some("home/.volta".into()), Some(image.into())));
 
         // bun add -g: $BUN_INSTALL/install/global, platform package hoisted.
         let global = "home/.bun/install/global";
         tree.file(&format!("{global}/package.json"), "{}");
         tree.file(&format!("{global}/bun.lock"), "{}");
-        let launcher = tree.package(&format!("{global}/node_modules/@opencode/browse"));
-        let binary = tree.platform(&format!("{global}/node_modules/@opencode/{P}"));
-        cases.push(("bun", launcher, binary, "bun", Some("home/.bun".into()), Some(format!("{global}/node_modules/@opencode/browse"))));
+        let launcher = tree.package(&format!("{global}/node_modules/@ephemeral/rowser"));
+        let binary = tree.platform(&format!("{global}/node_modules/@ephemeral/{P}"));
+        cases.push(("bun", launcher, binary, "bun", Some("home/.bun".into()), Some(format!("{global}/node_modules/@ephemeral/rowser"))));
 
         // yarn global add (classic): its global folder with package.json and yarn.lock, hoisted.
         for (case, folder) in [("yarn, XDG data", "home/.local/share/yarn/global"), ("yarn, ~/.config", "home/.config/yarn/global"), ("yarn, Windows", "home/AppData/Local/Yarn/Data/global")] {
             tree.file(&format!("{folder}/package.json"), "{}");
             tree.file(&format!("{folder}/yarn.lock"), "");
-            let launcher = tree.package(&format!("{folder}/node_modules/@opencode/browse"));
-            let binary = tree.platform(&format!("{folder}/node_modules/@opencode/{P}"));
-            cases.push((case, launcher, binary, "yarn", Some(folder.into()), Some(format!("{folder}/node_modules/@opencode/browse"))));
+            let launcher = tree.package(&format!("{folder}/node_modules/@ephemeral/rowser"));
+            let binary = tree.platform(&format!("{folder}/node_modules/@ephemeral/{P}"));
+            cases.push((case, launcher, binary, "yarn", Some(folder.into()), Some(format!("{folder}/node_modules/@ephemeral/rowser"))));
         }
 
         // pnpm 10: $PNPM_HOME/global/5/.pnpm, linked from global/5/node_modules.
         let store = "pnpm10/global/5/.pnpm";
-        let launcher = tree.package(&format!("{store}/@opencode+browse@{V}/node_modules/@opencode/browse"));
-        let binary = tree.platform(&format!("{store}/@opencode+{P}@{V}/node_modules/@opencode/{P}"));
-        tree.link(&format!("{store}/@opencode+browse@{V}/node_modules/@opencode/{P}"), &format!("../../../@opencode+{P}@{V}/node_modules/@opencode/{P}"));
-        tree.link("pnpm10/global/5/node_modules/@opencode/browse", &format!("../../.pnpm/@opencode+browse@{V}/node_modules/@opencode/browse"));
-        cases.push(("pnpm 10", launcher, binary.clone(), "pnpm", Some("pnpm10".into()), Some("pnpm10/global/5/node_modules/@opencode/browse".into())));
-        cases.push(("pnpm 10, older launcher", PathBuf::new(), binary, "pnpm", Some("pnpm10".into()), Some("pnpm10/global/5/node_modules/@opencode/browse".into())));
+        let launcher = tree.package(&format!("{store}/@ephemeral+rowser@{V}/node_modules/@ephemeral/rowser"));
+        let binary = tree.platform(&format!("{store}/@ephemeral+{P}@{V}/node_modules/@ephemeral/{P}"));
+        tree.link(&format!("{store}/@ephemeral+rowser@{V}/node_modules/@ephemeral/{P}"), &format!("../../../@ephemeral+{P}@{V}/node_modules/@ephemeral/{P}"));
+        tree.link("pnpm10/global/5/node_modules/@ephemeral/rowser", &format!("../../.pnpm/@ephemeral+rowser@{V}/node_modules/@ephemeral/rowser"));
+        cases.push(("pnpm 10", launcher, binary.clone(), "pnpm", Some("pnpm10".into()), Some("pnpm10/global/5/node_modules/@ephemeral/rowser".into())));
+        cases.push(("pnpm 10, older launcher", PathBuf::new(), binary, "pnpm", Some("pnpm10".into()), Some("pnpm10/global/5/node_modules/@ephemeral/rowser".into())));
 
         // pnpm 9 and earlier: global/5/node_modules/.pnpm.
         let store = "pnpm9/global/5/node_modules/.pnpm";
-        let launcher = tree.package(&format!("{store}/@opencode+browse@{V}/node_modules/@opencode/browse"));
-        let binary = tree.platform(&format!("{store}/@opencode+{P}@{V}/node_modules/@opencode/{P}"));
-        tree.link(&format!("{store}/@opencode+browse@{V}/node_modules/@opencode/{P}"), &format!("../../../@opencode+{P}@{V}/node_modules/@opencode/{P}"));
-        tree.link("pnpm9/global/5/node_modules/@opencode/browse", &format!("../.pnpm/@opencode+browse@{V}/node_modules/@opencode/browse"));
-        cases.push(("pnpm 9", launcher, binary.clone(), "pnpm", Some("pnpm9".into()), Some("pnpm9/global/5/node_modules/@opencode/browse".into())));
-        cases.push(("pnpm 9, older launcher", PathBuf::new(), binary, "pnpm", Some("pnpm9".into()), Some("pnpm9/global/5/node_modules/@opencode/browse".into())));
+        let launcher = tree.package(&format!("{store}/@ephemeral+rowser@{V}/node_modules/@ephemeral/rowser"));
+        let binary = tree.platform(&format!("{store}/@ephemeral+{P}@{V}/node_modules/@ephemeral/{P}"));
+        tree.link(&format!("{store}/@ephemeral+rowser@{V}/node_modules/@ephemeral/{P}"), &format!("../../../@ephemeral+{P}@{V}/node_modules/@ephemeral/{P}"));
+        tree.link("pnpm9/global/5/node_modules/@ephemeral/rowser", &format!("../.pnpm/@ephemeral+rowser@{V}/node_modules/@ephemeral/rowser"));
+        cases.push(("pnpm 9", launcher, binary.clone(), "pnpm", Some("pnpm9".into()), Some("pnpm9/global/5/node_modules/@ephemeral/rowser".into())));
+        cases.push(("pnpm 9, older launcher", PathBuf::new(), binary, "pnpm", Some("pnpm9".into()), Some("pnpm9/global/5/node_modules/@ephemeral/rowser".into())));
 
         // pnpm 11: the global virtual store in $PNPM_HOME/store/v11/links, linked from global/v11/<install>, which a
         // stable alias names; the platform package is a sibling link to its own store folder.
-        let links = "pnpm11/store/v11/links/@opencode";
-        let package = format!("{links}/browse/{V}/aaa/node_modules/@opencode/browse");
+        let links = "pnpm11/store/v11/links/@ephemeral";
+        let package = format!("{links}/rowser/{V}/aaa/node_modules/@ephemeral/rowser");
         let launcher = tree.package(&package);
-        let binary = tree.platform(&format!("{links}/{P}/{V}/bbb/node_modules/@opencode/{P}"));
-        tree.link(&format!("{links}/browse/{V}/aaa/node_modules/@opencode/{P}"), &format!("../../../../../{P}/{V}/bbb/node_modules/@opencode/{P}"));
-        tree.link("pnpm11/global/v11/3ee71c-1a1dd/node_modules/@opencode/browse", &format!("../../../../../store/v11/links/@opencode/browse/{V}/aaa/node_modules/@opencode/browse"));
+        let binary = tree.platform(&format!("{links}/{P}/{V}/bbb/node_modules/@ephemeral/{P}"));
+        tree.link(&format!("{links}/rowser/{V}/aaa/node_modules/@ephemeral/{P}"), &format!("../../../../../{P}/{V}/bbb/node_modules/@ephemeral/{P}"));
+        tree.link("pnpm11/global/v11/3ee71c-1a1dd/node_modules/@ephemeral/rowser", &format!("../../../../../store/v11/links/@ephemeral/rowser/{V}/aaa/node_modules/@ephemeral/rowser"));
         tree.link("pnpm11/global/v11/770e7348", "3ee71c-1a1dd");
-        let alias = "pnpm11/global/v11/770e7348/node_modules/@opencode/browse";
+        let alias = "pnpm11/global/v11/770e7348/node_modules/@ephemeral/rowser";
         cases.push(("pnpm 11", launcher, binary.clone(), "pnpm", Some("pnpm11".into()), Some(alias.into())));
         cases.push(("pnpm 11, older launcher", PathBuf::new(), binary.clone(), "pnpm", Some("pnpm11".into()), Some(alias.into())));
-        // pnpm dlx links the same store (its own browse folder, the same platform package) from its cache.
-        let dlx = format!("{links}/browse/{V}/ccc/node_modules/@opencode/browse");
+        // pnpm dlx links the same store (its own rowser folder, the same platform package) from its cache.
+        let dlx = format!("{links}/rowser/{V}/ccc/node_modules/@ephemeral/rowser");
         let launcher = tree.package(&dlx);
-        tree.link(&format!("{links}/browse/{V}/ccc/node_modules/@opencode/{P}"), &format!("../../../../../{P}/{V}/bbb/node_modules/@opencode/{P}"));
+        tree.link(&format!("{links}/rowser/{V}/ccc/node_modules/@ephemeral/{P}"), &format!("../../../../../{P}/{V}/bbb/node_modules/@ephemeral/{P}"));
         cases.push(("pnpm 11 dlx", launcher, binary, "pnpm-dlx", None, None));
 
         // pnpm 10 dlx: <cache>/pnpm/dlx/<hash>/<id>/node_modules/.pnpm.
         let store = "home/.cache/pnpm/dlx/e432/1a1d-3f05/node_modules/.pnpm";
-        let launcher = tree.package(&format!("{store}/@opencode+browse@{V}/node_modules/@opencode/browse"));
-        let binary = tree.platform(&format!("{store}/@opencode+{P}@{V}/node_modules/@opencode/{P}"));
-        tree.link(&format!("{store}/@opencode+browse@{V}/node_modules/@opencode/{P}"), &format!("../../../@opencode+{P}@{V}/node_modules/@opencode/{P}"));
+        let launcher = tree.package(&format!("{store}/@ephemeral+rowser@{V}/node_modules/@ephemeral/rowser"));
+        let binary = tree.platform(&format!("{store}/@ephemeral+{P}@{V}/node_modules/@ephemeral/{P}"));
+        tree.link(&format!("{store}/@ephemeral+rowser@{V}/node_modules/@ephemeral/{P}"), &format!("../../../@ephemeral+{P}@{V}/node_modules/@ephemeral/{P}"));
         cases.push(("pnpm 10 dlx", launcher, binary, "pnpm-dlx", None, None));
 
         // npx, bunx and yarn dlx: their temporary installs.
         for (case, modules, method) in [
             ("npx", "home/.npm/_npx/4d2a/node_modules", "npx"),
-            ("bunx", "tmp/bunx-1000-@opencode/browse@dev/node_modules", "bunx"),
+            ("bunx", "tmp/bunx-1000-@ephemeral/rowser@dev/node_modules", "bunx"),
             ("yarn dlx", "tmp/xfs-1a2b3c/dlx-4242/node_modules", "yarn-dlx"),
             ("a project's node_modules", "project/node_modules", "other"),
         ] {
-            let launcher = tree.package(&format!("{modules}/@opencode/browse"));
-            let binary = tree.platform(&format!("{modules}/@opencode/{P}"));
+            let launcher = tree.package(&format!("{modules}/@ephemeral/rowser"));
+            let binary = tree.platform(&format!("{modules}/@ephemeral/{P}"));
             cases.push((case, launcher, binary, method, None, None));
         }
 
@@ -737,18 +737,18 @@ mod tests {
     #[test]
     fn detects_the_binary_a_checkout_and_anything_else() {
         let tree = Tree::new("kinds");
-        let installed = tree.file("home/.local/bin/browse", "");
+        let installed = tree.file("home/.local/bin/rowser", "");
         assert_eq!(detect(&installed, &Launcher::default(), &installed), Install::Binary(installed.clone()));
         tree.file("checkout/rust/Cargo.toml", "");
-        assert_eq!(detect(&tree.file("checkout/rust/target/debug/browse", ""), &Launcher::default(), &installed), Install::Checkout);
-        assert_eq!(detect(&tree.file("checkout/rust/target/x86_64-unknown-linux-musl/release/browse", ""), &Launcher::default(), &installed), Install::Checkout);
-        assert_eq!(detect(&tree.file("Downloads/browse", ""), &Launcher::default(), &installed), Install::Other);
+        assert_eq!(detect(&tree.file("checkout/rust/target/debug/rowser", ""), &Launcher::default(), &installed), Install::Checkout);
+        assert_eq!(detect(&tree.file("checkout/rust/target/x86_64-unknown-linux-musl/release/rowser", ""), &Launcher::default(), &installed), Install::Checkout);
+        assert_eq!(detect(&tree.file("Downloads/rowser", ""), &Launcher::default(), &installed), Install::Other);
         // A launcher that isn't the one running this binary (an inherited variable) doesn't make it a package's.
-        let launcher = tree.package("usr/lib/node_modules/@opencode/browse");
-        assert_eq!(detect(&tree.file("elsewhere/browse", ""), &launched(&launcher), &installed), Install::Other);
+        let launcher = tree.package("usr/lib/node_modules/@ephemeral/rowser");
+        assert_eq!(detect(&tree.file("elsewhere/rowser", ""), &launched(&launcher), &installed), Install::Other);
         // bun's folder layout without bun's package.json isn't bun's.
-        let launcher = tree.package("somewhere/install/global/node_modules/@opencode/browse");
-        let binary = tree.platform(&format!("somewhere/install/global/node_modules/@opencode/{P}"));
+        let launcher = tree.package("somewhere/install/global/node_modules/@ephemeral/rowser");
+        let binary = tree.platform(&format!("somewhere/install/global/node_modules/@ephemeral/{P}"));
         assert_eq!(detect(&binary, &launched(&launcher), &installed), Install::Other);
     }
 
@@ -757,11 +757,11 @@ mod tests {
     fn a_platform_package_after_an_update() {
         let tree = Tree::new("moved");
         let (launcher, binary, _) = npm(&tree, "prefix", false);
-        let Install::Global(npm) = detect(&binary, &launched(&launcher), Path::new("/nonexistent/browse")) else { panic!("not npm") };
+        let Install::Global(npm) = detect(&binary, &launched(&launcher), Path::new("/nonexistent/rowser")) else { panic!("not npm") };
         // npm picked the other libc's package this time.
         std::fs::remove_dir_all(binary.parent().unwrap().parent().unwrap()).unwrap();
         assert_eq!(npm.binary(), None);
-        let musl = tree.platform(&format!("prefix/lib/node_modules/@opencode/browse/node_modules/@opencode/{P}-musl"));
+        let musl = tree.platform(&format!("prefix/lib/node_modules/@ephemeral/rowser/node_modules/@ephemeral/{P}-musl"));
         assert_eq!(npm.binary(), cfg!(target_os = "linux").then_some(musl));
     }
 
@@ -774,7 +774,7 @@ mod tests {
     }
 
     fn global(manager: Manager, launcher: Launcher) -> Global {
-        Global { package: PathBuf::from("/x/@opencode/browse"), platform: P.into(), manager, launcher }
+        Global { package: PathBuf::from("/x/@ephemeral/rowser"), platform: P.into(), manager, launcher }
     }
 
     #[test]
@@ -786,14 +786,14 @@ mod tests {
         let npm = global(Manager::Npm { prefix: "/p".into() }, Launcher::default());
         let command = npm.command("0.2.0", Some("http://r"));
         assert_eq!(command.get_program(), shim("npm").as_str());
-        assert_eq!(args(&command), ["install", "--global", "--prefix", "/p", "--no-fund", "--no-audit", "--no-update-notifier", "@opencode/browse@0.2.0", "--registry=http://r", "--@opencode:registry=http://r"]);
+        assert_eq!(args(&command), ["install", "--global", "--prefix", "/p", "--no-fund", "--no-audit", "--no-update-notifier", "@ephemeral/rowser@0.2.0", "--registry=http://r", "--@ephemeral:registry=http://r"]);
 
         // bun: the bun that ran the launcher, else the bun folder's own, else PATH; always into that folder.
         let root = tree.path(".bun");
         let bun = |ran: Option<PathBuf>| global(Manager::Bun { root: root.clone() }, Launcher { bun: ran, ..Launcher::default() });
         let command = bun(None).command("0.2.0", None);
         assert_eq!(command.get_program(), exe("bun").as_str());
-        assert_eq!(args(&command), ["add", "--global", "--no-progress", "@opencode/browse@0.2.0"]);
+        assert_eq!(args(&command), ["add", "--global", "--no-progress", "@ephemeral/rowser@0.2.0"]);
         assert_eq!(env(&command, "BUN_INSTALL"), Some(root.clone()));
         let own = tree.file(&format!(".bun/bin/{}", exe("bun")), "");
         assert_eq!(bun(None).command("0.2.0", Some("http://r")).get_program(), own.as_os_str());
@@ -809,7 +809,7 @@ mod tests {
         let pnpm = |launcher: Launcher| global(Manager::Pnpm { home: home.clone() }, launcher);
         let command = pnpm(Launcher::default()).command("0.2.0", Some("http://r"));
         assert_eq!(command.get_program(), shim("pnpm").as_str());
-        assert_eq!(args(&command), ["add", "--global", "@opencode/browse@0.2.0", "--registry=http://r"]);
+        assert_eq!(args(&command), ["add", "--global", "@ephemeral/rowser@0.2.0", "--registry=http://r"]);
         assert_eq!(env(&command, "PNPM_HOME"), Some(home.clone()));
         let path = env(&command, "PATH").unwrap();
         assert_eq!(std::env::split_paths(&path).take(2).collect::<Vec<_>>(), [home.join("bin"), home.clone()]);
@@ -831,12 +831,12 @@ mod tests {
         let yarn = global(Manager::Yarn { folder: folder.clone() }, Launcher::default());
         let command = yarn.command("0.2.0", Some("http://r"));
         assert_eq!(command.get_program(), shim("yarn").as_str());
-        assert_eq!(args(&command), ["global", "add", "@opencode/browse@0.2.0", "--global-folder", folder.to_str().unwrap(), "--non-interactive", "--no-progress", "--registry", "http://r"]);
+        assert_eq!(args(&command), ["global", "add", "@ephemeral/rowser@0.2.0", "--global-folder", folder.to_str().unwrap(), "--non-interactive", "--no-progress", "--registry", "http://r"]);
 
         // volta: VOLTA_HOME's volta.
         let home = tree.path(".volta");
         let volta = global(Manager::Volta { home: home.clone() }, Launcher::default());
-        assert_eq!(args(&volta.command("0.2.0", None)), ["install", "@opencode/browse@0.2.0"]);
+        assert_eq!(args(&volta.command("0.2.0", None)), ["install", "@ephemeral/rowser@0.2.0"]);
         assert_eq!(volta.command("0.2.0", None).get_program(), exe("volta").as_str());
         let own = tree.file(&format!(".volta/bin/{}", exe("volta")), "");
         assert_eq!(volta.command("0.2.0", None).get_program(), own.as_os_str());
@@ -845,26 +845,26 @@ mod tests {
 
     #[test]
     fn every_method_names_its_update_command_and_an_old_extension_s_kind() {
-        let exe = Path::new("/somewhere/browse");
+        let exe = Path::new("/somewhere/rowser");
         let global = |manager| Install::Global(global(manager, Launcher::default()));
         let table = [
-            (Install::Binary("/b".into()), "binary", "binary", "browse update"),
-            (global(Manager::Npm { prefix: "/p".into() }), "npm", "npm", "npm install -g @opencode/browse@dev"),
-            (global(Manager::Bun { root: "/b".into() }), "bun", "binary", "bun add -g @opencode/browse@dev"),
-            (global(Manager::Pnpm { home: "/p".into() }), "pnpm", "binary", "pnpm add -g @opencode/browse@dev"),
-            (global(Manager::Yarn { folder: "/y".into() }), "yarn", "binary", "yarn global add @opencode/browse@dev"),
-            (global(Manager::Volta { home: "/v".into() }), "volta", "binary", "volta install @opencode/browse@dev"),
-            (Install::Runner(Runner::Npx), "npx", "npx", "npx @opencode/browse@dev install"),
-            (Install::Runner(Runner::Bunx), "bunx", "npx", "bunx @opencode/browse@dev install"),
-            (Install::Runner(Runner::PnpmDlx), "pnpm-dlx", "npx", "pnpm dlx @opencode/browse@dev install"),
-            (Install::Runner(Runner::YarnDlx), "yarn-dlx", "npx", "yarn dlx @opencode/browse@dev install"),
-            (Install::Checkout, "checkout", "checkout", "/somewhere/browse update"),
-            (Install::Other, "other", "other", "/somewhere/browse install"),
+            (Install::Binary("/b".into()), "binary", "binary", "rowser update"),
+            (global(Manager::Npm { prefix: "/p".into() }), "npm", "npm", "npm install -g @ephemeral/rowser@dev"),
+            (global(Manager::Bun { root: "/b".into() }), "bun", "binary", "bun add -g @ephemeral/rowser@dev"),
+            (global(Manager::Pnpm { home: "/p".into() }), "pnpm", "binary", "pnpm add -g @ephemeral/rowser@dev"),
+            (global(Manager::Yarn { folder: "/y".into() }), "yarn", "binary", "yarn global add @ephemeral/rowser@dev"),
+            (global(Manager::Volta { home: "/v".into() }), "volta", "binary", "volta install @ephemeral/rowser@dev"),
+            (Install::Runner(Runner::Npx), "npx", "npx", "npx @ephemeral/rowser@dev install"),
+            (Install::Runner(Runner::Bunx), "bunx", "npx", "bunx @ephemeral/rowser@dev install"),
+            (Install::Runner(Runner::PnpmDlx), "pnpm-dlx", "npx", "pnpm dlx @ephemeral/rowser@dev install"),
+            (Install::Runner(Runner::YarnDlx), "yarn-dlx", "npx", "yarn dlx @ephemeral/rowser@dev install"),
+            (Install::Checkout, "checkout", "checkout", "/somewhere/rowser update"),
+            (Install::Other, "other", "other", "/somewhere/rowser install"),
         ];
         for (install, method, compatible, command) in table {
             assert_eq!((install.name(), install.compatible_name(), install.update_command("0.2.0-dev.4", exe).as_str()), (method, compatible, command));
         }
-        assert_eq!(Install::Runner(Runner::Npx).update_command("0.2.0", exe), "npx @opencode/browse install");
-        assert_eq!(Runner::Bunx.global_words("dev"), "bun add -g @opencode/browse@dev");
+        assert_eq!(Install::Runner(Runner::Npx).update_command("0.2.0", exe), "npx @ephemeral/rowser install");
+        assert_eq!(Runner::Bunx.global_words("dev"), "bun add -g @ephemeral/rowser@dev");
     }
 }

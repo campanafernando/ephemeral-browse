@@ -312,7 +312,7 @@ pub fn owned(server: &Value) -> bool {
     let program = &line[..line.len() - flags.len() - 1];
     !program.is_empty() && program.iter().any(|part| {
         let name = Path::new(part).file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        ["browse", "browse.exe", "browse.cmd", "cli.mjs", "opencode-browser.mjs", "opencode-browser"].contains(&name) || part.starts_with("@opencode/browse")
+        ["rowser", "rowser.exe", "rowser.cmd", "ephemeral-browse", "ephemeral-browse.exe", "ephemeral-browse.cmd", "browse", "browse.exe", "browse.cmd", "cli.mjs", "opencode-browser.mjs", "opencode-browser"].contains(&name) || part.starts_with("@ephemeral/rowser") || part.starts_with("@opencode/browse")
     })
 }
 
@@ -322,11 +322,11 @@ pub enum Edit {
     Updated,
     Unchanged,
     Removed,
-    /// A server named browse that isn't one browse wrote: left as it is.
+    /// A server named browse that isn't one Rowser wrote: left as it is.
     Conflict,
 }
 
-/// Adds browse (running `command`) to the agent's config, updates an entry an earlier install wrote, or with `remove`
+/// Adds Rowser (running `command`) to the agent's config, updates an entry an earlier install wrote, or with `remove`
 /// takes it out again. Settings the user added to the entry stay; a pinned `port` is written to its environment.
 pub fn edit(location: &Location, command: &[String], remove: bool, port: Option<u16>) -> anyhow::Result<Edit> {
     let file = &location.file;
@@ -347,7 +347,7 @@ pub fn edit(location: &Location, command: &[String], remove: bool, port: Option<
     };
     if let Some(after) = after {
         if exists && std::fs::read_to_string(file).ok().as_deref() != Some(before.as_str()) {
-            bail!("{} changed while browse was editing it; try again", file.display());
+            bail!("{} changed while Rowser was editing it; try again", file.display());
         }
         if location.name == "dsh" && after.is_empty() {
             if file.is_symlink() {
@@ -593,7 +593,7 @@ pub(crate) fn block_end(lines: &[&str], start: usize, indent: usize) -> usize {
 /// Adds, replaces or removes `<key>.browse` in a YAML file by editing its lines, so comments, anchors and formatting
 /// elsewhere stay; then checks that the result parses to exactly the old document with that one change.
 fn edit_yaml(before: &str, key: &str, expected: &Value, remove: bool) -> anyhow::Result<(Option<String>, Edit)> {
-    let invalid = || anyhow::anyhow!("isn't valid YAML, or browse can't edit it safely; add the browse entry by hand");
+    let invalid = || anyhow::anyhow!("isn't valid YAML, or Rowser can't edit it safely; add the rowser entry by hand");
     let doc = yaml_value(before).map_err(|_| invalid())?;
     let serde_yaml::Value::Mapping(map) = &doc else { return Err(invalid()) };
     let container = map.get(key);

@@ -1,12 +1,16 @@
 [package]
-name = "browse"
+name = "rowser"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "browse"
+name = "rowser"
 path = "src/main.rs"
+
+[[bin]]
+name = "ephemeral-browse"
+path = "src/bin/ephemeral-browse.rs"
 
 [dependencies]
 anyhow.workspace = true

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds the browse binary for every platform the install script picks from, into rust/dist/<target>/browse[.exe]
+# Builds the rowser binary for every platform the install script picks from, into rust/dist/<target>/rowser[.exe]
 # (the layout `bun scripts/npm-package.ts platforms --binaries rust/dist` packs), and prints each file's size and SHA-256.
 #   BROWSE_VERSION=0.1.0 script/release.sh [target...]     e.g. linux-x64 darwin-arm64; no target: all
 # Linux targets build with cargo-zigbuild (the gnu ones against glibc 2.17, as the release does), macOS ones too unless
@@ -37,8 +37,8 @@ for name in $all; do
             export CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS="-C target-feature=+crt-static" ;;
         *) if [ "$target" = "$host" ] || [ "$(uname -s)" = Darwin ]; then build="cargo build"; else build="cargo zigbuild"; fi ;;
     esac
-    $build --release --locked -p browse --target "$build_target"
-    exe=browse; [ "$name" = windows-x64 ] && exe=browse.exe
+    $build --release --locked -p rowser --target "$build_target"
+    exe=rowser; [ "$name" = windows-x64 ] && exe=rowser.exe
     mkdir -p "dist/$name"
     cp "target/$target/release/$exe" "dist/$name/$exe"
     file="dist/$name/$exe"

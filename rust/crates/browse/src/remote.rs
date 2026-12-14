@@ -1,5 +1,5 @@
 //! A browser on another computer (cli/src/setup/remote.ts, `set hostname`): the relay listens on every network, and the
-//! user enters this computer's address and a one-time pairing code in browse there.
+//! user enters this computer's address and a one-time pairing code in rowser there.
 
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
@@ -107,7 +107,7 @@ fn addresses() -> (Vec<String>, bool) {
     (hosts, !tail.is_empty())
 }
 
-/// Prints what to enter in browse on the other computer: this relay's address and a fresh pairing code.
+/// Prints what to enter in rowser on the other computer: this relay's address and a fresh pairing code.
 fn print_pairing(agent: bool) -> anyhow::Result<()> {
     relay::ensure()?;
     let (hosts, on_tailnet) = addresses();
@@ -120,17 +120,17 @@ fn print_pairing(agent: bool) -> anyhow::Result<()> {
     }
     println!("  Pairing code   {}", pairing::format_pairing_code(&code));
     println!();
-    println!("The code works once, within {} minutes. For a new one, run: browse pair", pairing::PAIRING_CODE_TTL_MS / 60_000);
+    println!("The code works once, within {} minutes. For a new one, run: rowser pair", pairing::PAIRING_CODE_TTL_MS / 60_000);
     if !on_tailnet {
-        println!("! browse doesn't encrypt this connection: use it on a network you trust, or over Tailscale, not the open internet.");
+        println!("! rowser doesn't encrypt this connection: use it on a network you trust, or over Tailscale, not the open internet.");
     }
     if agent {
-        println!("Agent: give the user the relay address and pairing code above to enter in browse in their browser. The code works once and expires; `browse pair` prints a new one.");
+        println!("Agent: give the user the relay address and pairing code above to enter in rowser in their browser. The code works once and expires; `rowser pair` prints a new one.");
     }
     Ok(())
 }
 
-/// The rest of `browse install --remote`: opens the relay to other computers and prints the address and a code.
+/// The rest of `rowser install --remote`: opens the relay to other computers and prints the address and a code.
 pub fn install(agent: bool) -> anyhow::Result<i32> {
     let mut status = 0;
     if hostname() == "0.0.0.0" {
@@ -138,14 +138,14 @@ pub fn install(agent: bool) -> anyhow::Result<i32> {
     } else if set("0.0.0.0")? {
         println!("✓ Opened the relay to other computers");
     } else {
-        println!("! The relay is still only reachable from this computer: it's busy. Run `browse set hostname 0.0.0.0` again once no agent is using the browser.");
+        println!("! The relay is still only reachable from this computer: it's busy. Run `rowser set hostname 0.0.0.0` again once no agent is using the browser.");
         status = 1;
     }
     print_pairing(agent)?;
     Ok(status)
 }
 
-/// `browse set hostname <127.0.0.1|0.0.0.0>`.
+/// `rowser set hostname <127.0.0.1|0.0.0.0>`.
 pub fn command(args: &[String]) -> anyhow::Result<i32> {
     let value = match args {
         [key, value] if key == "hostname" => match value.trim() {
@@ -156,7 +156,7 @@ pub fn command(args: &[String]) -> anyhow::Result<i32> {
         _ => None,
     };
     let Some(value) = value else {
-        eprintln!("Usage: browse set hostname <127.0.0.1|0.0.0.0>");
+        eprintln!("Usage: rowser set hostname <127.0.0.1|0.0.0.0>");
         eprintln!("  127.0.0.1  only browsers on this computer can connect (the default)");
         eprintln!("  0.0.0.0    browsers on other computers can connect too, after pairing");
         return Ok(2);

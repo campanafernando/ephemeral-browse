@@ -29,7 +29,7 @@ fn a_playwriter_relay_on_the_pinned_port_is_another_program() {
     let home = std::env::temp_dir().join(format!("browse-foreign-relay-{}-{unique}", std::process::id()));
     std::fs::create_dir_all(&home).unwrap();
     // Pinned, so the relay may not move to a fallback port and the command stops at the probe's verdict.
-    let output = Command::new(env!("CARGO_BIN_EXE_browse"))
+    let output = Command::new(env!("CARGO_BIN_EXE_rowser"))
         .env("HOME", &home)
         .env("USERPROFILE", &home)
         .env("XDG_CONFIG_HOME", home.join("config"))

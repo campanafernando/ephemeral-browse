@@ -1,4 +1,4 @@
-//! `browse <tool> [positional]... [--arg value | --json '{...}']`: call any relay tool from a terminal and print its
+//! `rowser <tool> [positional]... [--arg value | --json '{...}']`: call any relay tool from a terminal and print its
 //! result.
 
 use std::path::PathBuf;
@@ -67,7 +67,7 @@ fn slot(spec: &ToolSpec, arguments: &Map<String, Value>, value: &str) -> Option<
     if looks_like_ref(value) && open("ref") {
         return Some("ref".into());
     }
-    // A word naming one of an enum option's values (`browse tabs close`) fills that option.
+    // A word naming one of an enum option's values (`rowser tabs close`) fills that option.
     if let Some(key) = properties.iter().find(|(key, schema)| open(key) && schema["enum"].as_array().is_some_and(|values| values.iter().any(|v| v == value))).map(|(key, _)| key.clone()) {
         return Some(key);
     }
@@ -77,7 +77,7 @@ fn slot(spec: &ToolSpec, arguments: &Map<String, Value>, value: &str) -> Option<
     required(spec).into_iter().find(|key| open(key)).or_else(|| PRIMARY.iter().find(|key| plain(key)).map(|key| (*key).to_owned()))
 }
 
-/// What `browse <tool> --help` shows as the positional form.
+/// What `rowser <tool> --help` shows as the positional form.
 fn usage(spec: &ToolSpec) -> String {
     let properties = properties(spec);
     let mut slots: Vec<String> = required(spec).into_iter().map(|key| format!("<{key}>")).collect();
@@ -94,7 +94,7 @@ fn usage(spec: &ToolSpec) -> String {
 
 fn help(spec: &ToolSpec) {
     let usage = usage(spec);
-    println!("browse {}{}{} [options]\n\n{}\n", spec.name, if usage.is_empty() { "" } else { " " }, usage, spec.description);
+    println!("rowser {}{}{} [options]\n\n{}\n", spec.name, if usage.is_empty() { "" } else { " " }, usage, spec.description);
     let required = required(spec);
     let mut boolean = false;
     for (name, schema) in properties(spec) {
@@ -169,7 +169,7 @@ fn matches(schema: &Value, value: &Value) -> bool {
 /// A `--tab` value: a numeric tab id stays a number, anything else is a chosen id like `work-mail`.
 fn tab_id(value: &str) -> anyhow::Result<Value> {
     if value.is_empty() {
-        bail!("--tab takes a tab id (a number from `browse navigate` or `browse tabs`) or a chosen id like `work-mail`, not {value:?}");
+        bail!("--tab takes a tab id (a number from `rowser navigate` or `rowser tabs`) or a chosen id like `work-mail`, not {value:?}");
     }
     Ok(match browse_core::tab_argument(&Value::String(value.to_owned()))? {
         browse_core::TabArg::Id(tab) => Value::from(tab),
@@ -202,13 +202,13 @@ fn check(name: &str, properties: &Map<String, Value>, arguments: &Map<String, Va
         if let Some(schema) = properties.get(key)
             && !matches(schema, value)
         {
-            bail!("{name}: {key} takes {}, not {value}; see `browse {name} --help`", kinds(schema).join(" or "));
+            bail!("{name}: {key} takes {}, not {value}; see `rowser {name} --help`", kinds(schema).join(" or "));
         }
     }
     Ok(())
 }
 
-/// Moves global flags given before the tool name (`browse --tab 12 snapshot`) after it.
+/// Moves global flags given before the tool name (`rowser --tab 12 snapshot`) after it.
 pub fn split_globals(args: &[String]) -> (Vec<String>, Vec<String>) {
     let mut globals = Vec::new();
     let mut i = 0;
@@ -248,7 +248,7 @@ fn parse(spec: &ToolSpec, args: &[String]) -> anyhow::Result<ParseResult> {
         [flag.to_owned(), flag.replace('-', "_"), camel(flag)]
             .into_iter()
             .find(|c| properties.contains_key(c))
-            .with_context(|| format!("{name} has no option --{flag}; see `browse {name} --help`"))
+            .with_context(|| format!("{name} has no option --{flag}; see `rowser {name} --help`"))
     };
     let mut arguments = Map::new();
     let (mut tab, mut output, mut positional) = (None, None, Vec::new());
@@ -276,7 +276,7 @@ fn parse(spec: &ToolSpec, args: &[String]) -> anyhow::Result<ParseResult> {
             "help" | "h" => {
                 return Ok(ParseResult::Help);
             }
-            // `browse execute --file script.js` (or `-` for stdin).
+            // `rowser execute --file script.js` (or `-` for stdin).
             "file" if name == "execute" && !properties.contains_key("file") => {
                 let path = inline.or_else(|| take(&mut i)).context("--file needs a path")?;
                 let code = if path == "-" {
@@ -328,7 +328,7 @@ fn parse(spec: &ToolSpec, args: &[String]) -> anyhow::Result<ParseResult> {
                     // another option (`--url --readOnly`), which leaves the value missing as it was before.
                     None => match take(&mut i) {
                         Some(raw) => coerce(flag, schema, raw)?,
-                        None => bail!("--{flag} needs a value; see `browse {name} --help`"),
+                        None => bail!("--{flag} needs a value; see `rowser {name} --help`"),
                     },
                 };
                 arguments.insert(key, value);
@@ -343,7 +343,7 @@ fn parse(spec: &ToolSpec, args: &[String]) -> anyhow::Result<ParseResult> {
         arguments.insert("tab".into(), tab);
     }
     for value in positional {
-        let key = slot(spec, &arguments, &value).with_context(|| format!("unexpected argument {value:?}; see `browse {name} --help`"))?;
+        let key = slot(spec, &arguments, &value).with_context(|| format!("unexpected argument {value:?}; see `rowser {name} --help`"))?;
         let parsed = coerce(&key, &properties[&key], value)?;
         arguments.insert(key, parsed);
     }
@@ -353,7 +353,7 @@ fn parse(spec: &ToolSpec, args: &[String]) -> anyhow::Result<ParseResult> {
 pub fn call(name: &str, args: &[String]) -> anyhow::Result<i32> {
     let specs = relay::cli_specs();
     let Some(spec) = specs.iter().find(|s| s.name == name).or_else(|| specs.iter().find(|s| s.name == name.replace('-', "_"))) else {
-        eprintln!("Unknown command or tool: {name}. Run `browse --help`.");
+        eprintln!("Unknown command or tool: {name}. Run `rowser --help`.");
         return Ok(2);
     };
     let name = spec.name.as_str();
@@ -372,7 +372,7 @@ pub fn call(name: &str, args: &[String]) -> anyhow::Result<i32> {
     let result = match relay::call(&request, None) {
         Ok(result) => result,
         Err(error) => {
-            eprintln!("browse: {error:#}");
+            eprintln!("rowser: {error:#}");
             return Ok(4);
         }
     };

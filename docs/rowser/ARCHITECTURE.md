@@ -1,0 +1,142 @@
+# Rowser — Arquitetura (Fase 0 e desenho das fases 1–6)
+
+> Estado medido: fork `ephemeral-browse` @ `5d70108` (upstream `anomalyco/browse` v0.4.0 mergeado),
+> branch de trabalho `rowser-phase0`, versão `0.4.0`. Documento em PT-BR; identificadores e código
+> em inglês. Fonte de verdade do código atual: `rust/crates/*`.
+
+## 1. O que existe hoje (não inventar beyond código)
+
+`rowser` é um **control plane Rust** (~66k LOC, 9 crates, 733 atributos de teste estáticos) que
+dirige navegadores:
+
+| Crate | Papel |
+|---|---|
+| `browse-core` | Contratos puros: traits `BrowserDriver`/`TabDriver`/`CaptureDriver`, segredos + zeroize, origin/sha256, registry por aba. |
+| `browse-cdp` | Cliente CDP: frames/OOPIF, eval, input, network, screencast, screenshot/PDF. |
+| `browse-bidi` | WebDriver BiDi (Firefox/Zen). |
+| `browse-page` | 18 tools de página: snapshot, ações, emulate, challenge, hitl, fill_secret. |
+| `browse-capture` | 11 tools: screenshot/diff, PDF, network/HAR, console, recording, extract, download/jobs. |
+| `browse-relay` | Relay: WS da extensão (protocolo v3), tabs, handoff, lease, settings, guardrails, resolver de segredo. |
+| `browse-script` | `execute` (QuickJS estilo Playwright). |
+| `browse-conformance` | Sweep cross-driver CDP × BiDi. |
+| `browse` (pacote `rowser`) | Binário CLI/MCP `rowser` (alias `ephemeral-browse`), setup, update, `mcp serve`/`serve`. |
+
+Topologia atual:
+
+```text
+agent (MCP stdio) ──► rowser mcp (stdio) ──HTTP──► rowser serve (relay :19988)
+                                                      │
+                                   ┌──────────────────┴─────────────────┐
+                                   ▼                                    ▼
+                         extensão Chrome (protocol v3)          WebDriver BiDi
+                         chrome.debugger por aba                  (Firefox/Zen)
+                         (perfil único do usuário)                (processo por perfil)
+```
+
+- A extensão viva (0.3.1 no Chromium remoto) fala protocolo v3; pairing
+  `opencode-browser-pairing-v3`, env `OPENCODE_BROWSER_*`, portas `19988` + fallback
+  `19990–19997` e diretórios de estado permanecem intactos na Fase 0.
+- **Não existe** `//rowser` C++, `cxx::bridge`, `BrowserContext` nativo, `RaptorSession`/`Pack`/
+  `Hunt`/`Flank`/`Imprint`/`Flare` como tipos de produção, pool de Chromium, proxy, snapshot de
+  storage, TOTP, Chromium build, K8s/Terraform. A taxonomia Swarm é alvo e camada semântica; só
+  `Flare` e o embrião de `Pack`/`Raptor` têm correspondência parcial hoje.
+- Segurança cega já existe e é preservada: `fill_secret` com capability HMAC v1, bind
+  `ref/origin/tab/fh`, replay cache, lease opt-in, guardas de egresso e guarda de senha revelada
+  (detalhes em [`SECURITY.md`](SECURITY.md)).
+
+## 2. Gap honesto vs spec Gemini (6 pilares)
+
+| Pilar Gemini | Existe hoje | Gap real | Fechar sem `//content` (fases 1–5) | Exige `//content` (fase 6) |
+|---|---|---|---|---|
+| 1 Process topology | Relay tokio + MCP; extensão no Chrome do usuário; BiDi direto (≤8 drivers) | Sem pool próprio, sem BrowserContext/StoragePartition, sem K8s/Terraform | Lançar pool Chromium headless via `browse-cdp` (`--user-data-dir` por identidade já testado) | Embedder `//content`, `NetworkContext`, UI thread própria |
+| 2 Raptor isolation & Imprint | Abas no mesmo perfil via `chrome.debugger`; sem isolamento de cookie/storage | Sem Raptor isolado, sem snapshot/restore de estado | `Target.createBrowserContext` (ou processo por identidade), `Storage.*` + localStorage JS; IndexedDB dump custom/perfil | `StoragePartition`, CoW serialize/hydrate nativo |
+| 3 Ponte C++↔Rust | Extensão protocolo v3 + WS; `browse-cdp`; `backendNodeId` só interno | Sem `cxx::bridge`/callbacks lock-free | Adaptadores CDP/BiDi; expor `backendNodeId` como ref estável no AX snapshot | Bridge bidirecional + callbacks nativos |
+| 4 Percepção | `snapshot` DOM/aria compacto; `Accessibility.getFullAXTree` permitido mas não usado | Sem AXTree filtrada com bounds/IDs, sem SoM, sem medir tokens | Implementar `ax_snapshot` no `browse-page` via CDP AXTree + `DOM.getBoxModel` | `ui::AXTreeUpdate` filtrado em Rust in-process |
+| 5 Vault zero-trust | `fill_secret`, capability HMAC, resolver HTTP/OpenBao, lease, zeroize no core | TOTP/OTP ausentes; capability default off; injeção via CDP/JS | Resolver/capability atuais + `rowser-vault` com TOTP RFC 6238/OTP IMAP/webhook | `RenderWidgetHost` canal nativo |
+| 6 Flare | `handoff` por aba, `hitl` (rect/crop/click), `demonstrate`, stream + token single-use | Sem WebRTC/QUIC, sem `PausedForHuman`, sem túnel por Raptor | Pausa por aba/Raptor + transport atual; evoluir stream | Framebuffer/input E2E nativo |
+
+## 3. Decisões já tomadas (não reabrir)
+
+1. Fases 0–5 na base **CDP/extensão**; `//content` só na fase 6 com gatilho objetivo e 1,5–2 FTE C++.
+2. Fase 0 = rename mínimo do CLI/pacote para `rowser` (crates `browse-*`, env, dirs, protocolo v3 e
+   superfície MCP preservados), alias `ephemeral-browse`, updater isolado do upstream.
+3. Fase 1 = `Target.createBrowserContext` + Flank (proxy por contexto; aceite obrigatório: egress IP
+   distinto + auth 407; fallback = processo por identidade). Trilha 1a processo-por-identidade e 1b
+   contextos densos no mesmo processo.
+4. Imprint = cookies via `Storage.*` + localStorage via JS; IndexedDB via dump custom (ou
+   user-data-dir dedicado). Não prometer CoW de partition sem fork.
+5. Hospedagem futura: Hetzner CAX11 + CPX42 ≈ US$ 81/mês (control na CAX11, Rowser no CPX42);
+   fallback exe.dev US$ 35–75 ou Netcup ≈ US$ 38. Railway será abandonado; nada novo no Railway.
+6. Telegram sai de prioridade: `bot-gateway` congelado; não evoluir.
+7. Relay vivo (`/root/.local/bin/ephemeral-browse`, porta 19988) e extensão não são tocados na Fase 0.
+
+## 4. Fases com critérios de aceite
+
+Cada fase é shippable isoladamente e não quebra a produção anterior.
+
+| Fase | Entrega | Base técnica | Critérios de aceite objetivos |
+|---|---|---|---|
+| **0** (feita nesta sessão) | `rowser` CLI/pacote; alias `ephemeral-browse`; marca/docs; updater isolado; contrato das 9 tools | Fork @ `5d70108` | `cargo test --workspace --locked -- --test-threads=1` verde com Chrome real; `cargo clippy --workspace --all-targets --locked -- -D warnings` = 0; `rowser --version` = `0.4.0`; `mcp`/`mcp serve`/`serve` inalterados; 35 tools MCP (pdf off) iguais; `rowser update` sem `OPENCODE_BROWSER_RELEASE_SERVICE` não faz rede; relay vivo mesmo pid/config; docs `ARCHITECTURE/MCP/SECURITY/BRAND/TOOLS`. |
+| **1** | **Raptor** isolado + **Flank**: N contextos isolados via CDP `Target.createBrowserContext` e/ou processo Chromium headless por identidade; proxy/timezone/locale/viewport por Raptor | `browse-cdp` + pool de Chromium headless | 2 Raptors não compartilham cookies/localStorage/storage (teste real: cookie em A ausente em B); `proxyServer` por contexto (ou `--proxy-server` por processo no fallback 1a) com egress IP/IP distinto provado e auth 407 documentada; `spawn_raptor` e `hunt` (barreira) funcionando; nenhum teste toca relay vivo. |
+| **2** | **Imprint**: snapshot/restore cifrado (age/NaCl) de cookies/localStorage/IndexedDB; clone entre Raptors | CDP `Storage.*`, JS por origem, dump custom/perfil | `imprint_save` grava só ciphertext + sha256; `imprint_clone` produz ≥2 Raptors logados e isolados entre si; nenhum segredo/token em texto claro no disco/log; `imprint_save`/`imprint_clone` com teste real. |
+| **3** | **Perception**: `ax_snapshot` via `Accessibility.getFullAXTree` + `backendNodeId` + bounds; SoM sob demanda; medição de tokens | `browse-page` atual | redução ≥80% de tokens vs HTML cru no corpus de teste; refs `eN` estáveis enquanto o elemento existir; snapshot atual preservado byte-a-byte; OOPIF coberto ou limitação documentada. |
+| **4** | **Flare**: HITL por Raptor (`PausedForHuman`), pausa só do tab/Raptor bloqueado; túnel efêmero single-use TTL (stream atual → WebRTC/QUIC depois) | `handoff` + `hitl` + `browser-stream` | irmãos do Pack continuam executando enquanto um Raptor está em Flare; túnel morre ao resolver/timeout; token single-use provado; `request_flare` entrega `{outcome}`; log sem segredo/código. |
+| **5** | **Vault**: `rowser-vault` (resolver OpenBao + capability atuais), TOTP RFC 6238 e OTP IMAP/webhook antes do Flare; `zeroize` no Rust | resolver/capability atuais, OpenBao KV v2 | fill cego continua com capability/replay/lease; TOTP auto-resolve provado com vetor RFC 6238; segredo só em memória e zeroizado; nenhum valor em log/snapshot. |
+| **6** (gatilho) | **Engine**: embedder `//content` + `cxx::bridge` só se necessário | Chromium fonte (+ CEF avaliado primeiro) | **Todos** os gatilhos: (1) requisito de produção impossível via CDP/headless após ≥1 ciclo tentado com evidência; (2) impacto medido (>30% sessões bloqueadas por tells CDP/headless ou >100 Raptors/host inatingível no orçamento); (3) ≥1 senior C++/Chromium + build/QA por ≥2 trimestres aprovados. Decisão operador. |
+
+## 5. Detalhamento das fases 1–5 (desenho)
+
+### Fase 1 — Raptor + Flank
+- **Trilha 1b (densa):** um Chromium headless pinado por host, `Target.createBrowserContext`
+  (`proxyServer`, `proxyBypassList`) por Raptor, `Target.createTarget{browserContextId}` para abas,
+  `Emulation.setTimezoneOverride/setLocaleOverride/setUserAgentOverride/setGeolocationOverride` por
+  sessão. Risco: processo browser/net/renderer compartilhado (blast radius) — aceitável para
+  isolamento lógico de cookies/storage.
+- **Trilha 1a (forte):** um processo Chromium por identidade com `--user-data-dir` dedicado e
+  `--proxy-server` global; destrava Imprint por cópia de perfil e isolamento real de processo.
+- **Aceite obrigatório do proxy por contexto:** medir egress IP de dois contextos diferentes via
+  endpoint público/local e provar auth 407 (proxy exige credencial; Chrome recusa credencial na
+  URL — usar `Fetch`/`handleAuthRequests` ou proxy local). Bug histórico de `proxyServer` ignorado
+  exige teste pinado na versão do Chrome. Fallback documentado: processo por identidade.
+- **Porta CDP:** bind loopback/UDS + auth local obrigatórios; nunca exposta em rede.
+
+### Fase 2 — Imprint
+- Cookies: `Storage.getCookies({browserContextId})` / `Storage.setCookies`.
+- localStorage/sessionStorage: dump/restore por origem via página/isolated world escopada.
+- IndexedDB: não há snapshot transacional CDP; trilha 1a copia perfil parado; trilha 1b usa dump
+  custom por origem (Iterar objectStores) ou aceita limitação documentada.
+- Cifra antes de persistir (age ou NaCl/libsodium), chave fora do snapshot; incluir `sha256` do
+  ciphertext e metadados mínimos (`entries`, `bytes`, `origins`) — nunca plaintext.
+- Clone só a partir de `imprint_id` explícito (agente não herda Raptor de outra tarefa sem pedido).
+
+### Fase 3 — Perception
+- `Accessibility.getFullAXTree` + `DOM.describeNode`/`DOM.getBoxModel{backendNodeId}` para
+  `backendNodeId`, role, name, value, state, bounds.
+- Filtrar em Rust (ignorar nós invisíveis/genéricos/duplicados), mapear refs estáveis `eN`, SoM
+  sob demanda (overlay/screenshot anotado só quando pedido). Medir tokens contra HTML cru e contra
+  o snapshot atual; meta ≥80% de redução sem perda de ação.
+
+### Fase 4 — Flare
+- Estado `PausedForHuman` por Raptor, não por Pack; barreira/irmãos seguem.
+- Reusar `handoff`/`hitl`/stream atual na primeira entrega; token single-use com TTL curto e
+  destruição do túnel ao resolver/timeout; WebRTC/QUIC é evolução de transporte, não pré-requisito.
+- Guardas: nunca capturar senha revelada; nunca logar código/captcha; output só `{outcome}`.
+
+### Fase 5 — Vault
+- Manter `vault://browser/<mídia>/<campo>`, capability HMAC v1 e paths OpenBao (`browser/*`,
+  `pii/*`); `rowser-vault` encapsula resolver + capability + `zeroize`.
+- TOTP RFC 6238 e OTP IMAP/webhook resolvidos **antes** de abrir Flare quando o site aceitar;
+  segredo nunca sai do processo resolvedor.
+
+## 6. Operação, repositórios e gates
+
+- **Repos:** `rowser` (engine/control plane/docs, público), `rowser-mcp` (fork renomeado),
+  `ephemeral` (brand/docs). Gate G0: confirmar handle/visibilidade da org.
+- **Deploy:** troca de binário em `/root/.local/bin/rowser` + `opencode.json` só em janela gated
+  (G1/G2); não fazer na Fase 0. Automações (`browse-health-5m`, `browse-cleanup-15m`,
+  `browse-relay-guard-5m`) continuam apontando para o binário vivo até o swap.
+- **Observabilidade:** adicionar `raptor_id/session_id/hunt_id/imprint_id` às linhas de auditoria
+  (nunca valor). Relay loga `tool.error|outcome|slow` sem ref por fill.
+- **Infra futura:** Hetzner CAX11 + CPX42 (K3s/control + nó Rowser), migração em fases F0–F5 com
+  rollback; nada novo em Railway. Detalhes em
+  `ephemeral-opencode/docs/infra-hosting-research-2026-12-15.md`.

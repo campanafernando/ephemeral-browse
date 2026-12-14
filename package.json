@@ -1,6 +1,6 @@
 {
   "$schema": "https://json.schemastore.org/package.json",
-  "name": "browse",
+  "name": "rowser",
   "version": "0.4.0",
   "private": true,
   "type": "module",
@@ -29,5 +29,7 @@
     "@opencode/ui": "2.4.3",
     "@solidjs/meta": "^0.29.8",
     "solid-js": "^1.9.18"
-  }
+  },
+  "description": "Rowser \u2014 parallel agentic browser (ephemeral.co). Rust control plane, zero-trust vault, HITL Flare.",
+  "homepage": "https://rowser.ephemeral.co"
 }
