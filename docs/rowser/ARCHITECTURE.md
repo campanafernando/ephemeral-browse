@@ -189,6 +189,25 @@ Crate novo `rust/crates/rowser-vault` (787 linhas, 12 unit + 6 integration tests
 - Limites: sem cliente OpenBao/relay ainda; replay cache não durável; HMAC/digests zeroizados, mas
   estado interno da crate hmac é library-owned; timing leak de step index no verify antecipado.
 
+### Protótipo da fase 4 (branch `rowser-phase4`, commit `15fed49`)
+
+Crate novo `rust/crates/rowser-flare` (1712 linhas; 25 testes passando, clippy 0, fmt 0):
+
+- Token `flr1.<payload-b64url>.<mac-b64url>` com HMAC-SHA256 domain-separated; bind
+  `(raptor_id, tab_id, origin, exp_unix, jti)`; TTL 1–300s (default 60s); verificação rejeita
+  malformado/assinatura/bind/expirado/replay/cache cheio (fail-closed); bind errado não gasta jti;
+  `FlareKey`/token com `zeroize`/Debug redigido; replay cache em memória com purge; RFC 4231
+  vetores unitários.
+- Ator Tokio por Raptor (`mpsc` limitado + `oneshot`; `watch` shutdown/exit) com estados
+  `Ready/Busy/PausedForHuman/Failed/Closed`; `request_flare` devolve `FlareRequest` + `FlareAwait`;
+  `resume`/`cancel`/timeout/drop resolvem; `Tunnel` RAII fecha em qualquer saída.
+- Teste 3 Raptors (tempo virtual): A pausa em Flare, B/C completam 6 unidades antes do `Resumed`
+  de A; A volta `Ready` só após resume; token de A verifica 1× e replay rejeita; cancelar A não
+  cancela B/C.
+- Limites: transporte WebRTC/QUIC/stream não implementado (guard RAII apenas); integração MCP/
+  relay não wired; chave/rotação/OpenBao ficam para fase 5; TTL token × timeout humano
+  independentes; replay cache em memória.
+
 ## 6. Operação, repositórios e gates
 
 - **Repos:** `rowser` (engine/control plane/docs, público), `rowser-mcp` (fork renomeado),
