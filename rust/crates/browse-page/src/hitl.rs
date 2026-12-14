@@ -297,6 +297,8 @@ async fn start(ctx: &ToolContext, args: &Value) -> Result<ToolOutput> {
 async fn frame(ctx: &ToolContext, args: &Value) -> Result<ToolOutput> {
     let c = open(ctx, args).await?;
     let tab = c.page.tab();
+    // B10: a revealed filled password refuses the frame before any capture: the crop could carry its pixels.
+    crate::secret::refuse_if_password_revealed(ctx, &c.page, &c.tab_state).await?;
     let wanted = session_id_arg(args)?;
     let session = match check_session(ctx, &c.tab_state, tab, wanted.as_deref()).await {
         SessionCheck::Live(session) => session,

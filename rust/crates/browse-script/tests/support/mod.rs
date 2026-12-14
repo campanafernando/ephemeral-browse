@@ -76,7 +76,7 @@ impl Drop for Chrome {
 pub async fn launch() -> Option<Chrome> {
     let binary = chrome_binary()?;
     let profile = TempDir::new("profile");
-    let mut child = tokio::process::Command::new(binary)
+    let spawn = tokio::process::Command::new(binary)
         .args([
             "--headless",
             "--remote-debugging-port=0",
@@ -91,8 +91,14 @@ pub async fn launch() -> Option<Chrome> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .spawn()
-        .ok()?;
+        .spawn();
+    let mut child = match spawn {
+        Ok(child) => child,
+        Err(error) => {
+            assert!(std::env::var_os("BROWSE_TEST_CHROME").is_none(), "BROWSE_TEST_CHROME is set but Chromium did not launch: {error}");
+            return None;
+        }
+    };
     let stderr = child.stderr.take()?;
     let mut lines = BufReader::new(stderr).lines();
     let ws = tokio::time::timeout(std::time::Duration::from_secs(20), async {
@@ -103,8 +109,14 @@ pub async fn launch() -> Option<Chrome> {
         }
         None
     })
-    .await
-    .ok()??;
+    .await;
+    let ws = match ws {
+        Ok(Some(ws)) => ws,
+        _ => {
+            assert!(std::env::var_os("BROWSE_TEST_CHROME").is_none(), "BROWSE_TEST_CHROME is set but Chromium printed no DevTools line within 20 s");
+            return None;
+        }
+    };
     tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
     Some(Chrome { child, ws, _profile: profile })
 }
@@ -229,12 +241,32 @@ impl Cdp for TabCdp {
 /// A tab of the fake browser: its id, CDP, driver, and state.
 type FakeTab = (TabId, Arc<TabCdp>, Arc<dyn TabDriver>, Arc<TabState>);
 
+/// The value `fill_secret` fills in tests: a query must never be able to read it back.
+pub const SECRET_CANARY: &str = "query-canary-pass-7";
+
+struct StaticSecretResolver;
+
+#[async_trait]
+impl browse_core::secrets::SecretResolver for StaticSecretResolver {
+    async fn resolve(&self, _reference: &browse_core::secrets::SecretRef) -> anyhow::Result<browse_core::secrets::ResolvedSecret> {
+        browse_core::secrets::ResolvedSecret::new(browse_core::secrets::SecretValue::new(SECRET_CANARY.to_string())?, vec!["http://127.0.0.1".to_string()])
+    }
+}
+
 /// Several tabs over one Chromium, as the relay's agent tabs; `tabs` is the fake of the relay's tabs tool.
 pub struct FakeBrowser {
     pub connection: Arc<Connection>,
     pub tabs: Mutex<Vec<FakeTab>>,
     pub next: AtomicI64,
     pub human: bool,
+    pub lease: Arc<LeaseState>,
+}
+
+/// The relay's opt-in lease enforcement, faked: `None` is enforcement off; `Some(tabs)` is enforcement on
+/// with only those tabs held by the caller, so an inner call on any other tab must be refused.
+#[derive(Default)]
+pub struct LeaseState {
+    pub held: Mutex<Option<Vec<TabId>>>,
 }
 
 impl FakeBrowser {
@@ -297,6 +329,22 @@ impl Browser for FakeBrowser {
     async fn read_only(&self, _tab: TabId) -> bool {
         false
     }
+    fn secret_resolver(&self) -> Option<Arc<dyn browse_core::secrets::SecretResolver>> {
+        Some(Arc::new(StaticSecretResolver))
+    }
+    async fn check_secret_target(&self, _tab: TabId, frame_url: &str, _origins: &[String]) -> anyhow::Result<()> {
+        if frame_url.starts_with("http://127.0.0.1:") || frame_url.starts_with("http://localhost:") {
+            Ok(())
+        } else {
+            anyhow::bail!("this test browser only fills loopback origins")
+        }
+    }
+    async fn check_lease(&self, tool: &str, tab: TabId) -> anyhow::Result<()> {
+        match &*self.lease.held.lock().unwrap() {
+            Some(held) if !held.contains(&tab) => anyhow::bail!("{tool} on tab {tab} refused: tab is leased by another session. Acquire it with lease acquire on tab {tab}, then retry."),
+            _ => Ok(()),
+        }
+    }
     async fn human_input(&self, _tab: TabId) -> bool {
         self.human
     }
@@ -332,6 +380,7 @@ pub struct Harness {
     pub tools: Vec<Arc<dyn browse_core::Tool>>,
     pub server: Server,
     pub files: TempDir,
+    pub lease: Arc<LeaseState>,
     /// The tab executes continue in: the one the last execute said it ended in.
     pub current: Mutex<Option<TabId>>,
 }
@@ -348,7 +397,8 @@ impl Harness {
             std::fs::set_permissions(&files.0, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let driver: Arc<dyn TabDriver> = browse_cdp::CdpTabDriver::new(tab.clone());
-        let browser = FakeBrowser { connection: connection.clone(), tabs: Mutex::new(vec![(1, tab.clone(), driver, Arc::new(TabState::default()))]), next: AtomicI64::new(2), human };
+        let lease = Arc::new(LeaseState::default());
+        let browser = FakeBrowser { connection: connection.clone(), tabs: Mutex::new(vec![(1, tab.clone(), driver, Arc::new(TabState::default()))]), next: AtomicI64::new(2), human, lease: lease.clone() };
         let ctx = ToolContext { browser: Arc::new(browser), file_roots: vec![std::fs::canonicalize(&files.0).unwrap()] };
         let server = Server::start().await;
         let mut tools: Vec<Arc<dyn browse_core::Tool>> = browse_page::tools();
@@ -356,7 +406,7 @@ impl Harness {
         tools.push(Arc::new(TabsTool));
         let execute = browse_script::tools(&tools);
         tools.extend(execute);
-        Some(Harness { chrome, tab, ctx, tools, server, files, current: Mutex::new(None) })
+        Some(Harness { chrome, tab, ctx, tools, server, files, lease, current: Mutex::new(None) })
     }
 
     pub async fn call(&self, name: &str, args: Value) -> ToolOutput {

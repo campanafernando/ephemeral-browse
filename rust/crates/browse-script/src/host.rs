@@ -348,7 +348,15 @@ async fn run_async(ctx: ToolContext, tools: Arc<HashMap<String, Arc<dyn Tool>>>,
                     }
                 }
             }
-            let output = tool.call(ctx, args).await.map_err(|e| format!("{e:#}"))?;
+            let output = {
+                // Opt-in relay lease enforcement: a gated inner call on a tab the caller does not hold is
+                // refused here, exactly as the same call would be at dispatch. `execute` is gated too, but
+                // only for the tab it names, so without this a script could reach any other tab.
+                if let Some(tab) = args.get("tab").and_then(Value::as_i64) {
+                    ctx.browser.check_lease(name, tab).await.map_err(|e| format!("{e:#}"))?;
+                }
+                tool.call(ctx, args).await.map_err(|e| format!("{e:#}"))?
+            };
             let text = output.content.iter().filter_map(|c| if let Content::Text { text } = c { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join("\n");
             if output.is_error {
                 return Err(if text.is_empty() { format!("{name} failed") } else { text });

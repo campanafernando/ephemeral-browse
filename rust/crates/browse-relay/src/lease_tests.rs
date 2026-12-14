@@ -1191,6 +1191,44 @@ async fn lease_enforcement_gates_write_tools_at_dispatch() {
     assert!(!read.is_error && snapshot_calls.load(Ordering::SeqCst) == snapshot_before + 1, "{}", tool_text(&read));
 }
 
+/// The inner-call lease check (`RelayBrowser::check_lease`, which `execute`'s host runs before every tool a
+/// script calls in-process): tab A/B. The caller holds A only, so a call on B is refused with the same
+/// message dispatch gives, whatever tool it names -- and `execute` without a tab gets no free pass.
+#[tokio::test]
+async fn lease_enforcement_covers_tools_called_inside_execute() {
+    use browse_core::Browser;
+    use crate::browser::RelayBrowser;
+    use crate::tools::LEASE_ENFORCE_OVERRIDE;
+
+    async fn check(browser: &RelayBrowser, mode: LeaseEnforce, tool: &'static str, tab: i64, session: Option<&str>) -> anyhow::Result<()> {
+        let claim = session.map(|session| SessionClaim::Valid(session.into())).unwrap_or_default();
+        LEASE_ENFORCE_OVERRIDE.scope(mode, crate::serve::SESSION.scope(claim, browser.check_lease(tool, tab))).await
+    }
+
+    let (h, _seen, _events) = connected("profile-lease-inner", 1201).await;
+    let relay = h.handle.relay.clone();
+    let (alpha, beta) = ("ses_inner_alpha", "ses_inner_beta");
+    let tab_a = opened_tab(&relay, json!({})).await;
+    let tab_b = opened_tab(&relay, json!({})).await;
+    for (tab, session) in [(tab_a, alpha), (tab_b, beta)] {
+        let acquired = tool_session(&relay, "lease", json!({ "action": "acquire", "tab": tab }), Some(session)).await;
+        assert!(!acquired.is_error, "{}", tool_text(&acquired));
+    }
+    let browser = h.handle.browser();
+    assert!(check(&browser, LeaseEnforce::Write, "fill", tab_a, Some(alpha)).await.is_ok(), "the holder may act on its own tab");
+    let refused = check(&browser, LeaseEnforce::Write, "fill", tab_b, Some(alpha)).await.unwrap_err().to_string();
+    assert!(refused.contains(&format!("leased by {beta}")) && refused.contains("lease acquire"), "{refused}");
+    for tool in ["fill_secret", "eval", "execute", "hitl"] {
+        assert!(check(&browser, LeaseEnforce::Write, tool, tab_b, Some(alpha)).await.is_err(), "{tool} must be gated inside execute");
+    }
+    assert!(check(&browser, LeaseEnforce::Write, "navigate", tab_b, Some(alpha)).await.is_ok(), "write mode leaves navigate alone");
+    assert!(check(&browser, LeaseEnforce::All, "navigate", tab_b, Some(alpha)).await.is_err(), "all mode gates navigate inside execute too");
+    assert!(check(&browser, LeaseEnforce::Write, "snapshot", tab_b, Some(alpha)).await.is_ok(), "read-only tools stay free");
+    let no_session = check(&browser, LeaseEnforce::Write, "fill", tab_a, None).await.unwrap_err().to_string();
+    assert!(no_session.contains("no session or valid owner"), "{no_session}");
+    assert!(check(&browser, LeaseEnforce::Off, "fill", tab_b, Some(alpha)).await.is_ok(), "off mode preserves the advisory lease");
+}
+
 /// Counts `resolve` calls, so a lease refusal can be proven to stop before the secret resolver.
 struct CountingResolver {
     calls: Arc<AtomicUsize>,

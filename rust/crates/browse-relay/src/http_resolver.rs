@@ -27,20 +27,14 @@ use std::time::Duration;
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use crate::rlog;
-use browse_core::secrets::{ResolvedSecret, SecretRef, SecretResolveContext, SecretResolver, SecretValue};
+use browse_core::secrets::{CAPABILITY_ENV, ResolvedSecret, SecretRef, SecretResolveContext, SecretResolver, SecretValue, capability_flag_on};
 use serde_json::{Value, json};
 use url::Url;
 
 pub const URL_ENV: &str = "OPENCODE_BROWSER_SECRET_RESOLVER_URL";
 pub const TOKEN_ENV: &str = "OPENCODE_BROWSER_SECRET_RESOLVER_TOKEN";
-pub const CAPABILITY_ENV: &str = "OPENCODE_BROWSER_CAPABILITY";
 pub const CAPABILITY_MINT_URL_ENV: &str = "OPENCODE_BROWSER_CAPABILITY_MINT_URL";
 pub const CAPABILITY_MINT_TOKEN_ENV: &str = "OPENCODE_BROWSER_CAPABILITY_MINT_TOKEN";
-
-/// `1|true|yes` (trimmed, case-insensitive) enables; everything else is off.
-fn capability_flag_on(value: Option<&str>) -> bool {
-    matches!(value.map(str::trim).map(str::to_ascii_lowercase).as_deref(), Some("1" | "true" | "yes"))
-}
 
 /// Panel-mint carriage config. Off by default; `context` holds a `(tab, fh)`
 /// preset for direct `resolve_in_context` callers (tests, builders). The
@@ -170,6 +164,7 @@ impl HttpSecretResolver {
             }
             Ok(None) => false,
             Err(error) => {
+                crate::serve::set_secret_resolver_error(error.to_string());
                 rlog!("secret_resolver.invalid_url", error = error.to_string());
                 false
             }
@@ -580,6 +575,21 @@ mod tests {
         set(URL_ENV, Some("ftp://127.0.0.1/resolve"));
         assert!(!HttpSecretResolver::install_from_env(), "an invalid URL installs nothing");
         assert!(crate::serve::current_secret_resolver().is_none(), "fills keep failing closed");
+
+        // A set but incomplete capability config is recorded, so a fill refusal can name the real cause
+        // (the mint URL) instead of saying no resolver was configured (CAP-MINT-MSG).
+        set(URL_ENV, Some("http://127.0.0.1:9000/resolve"));
+        set(CAPABILITY_ENV, Some("1"));
+        set(CAPABILITY_MINT_URL_ENV, None);
+        assert!(!HttpSecretResolver::install_from_env(), "capability on without a mint URL installs nothing");
+        assert!(crate::serve::current_secret_resolver().is_none());
+        let error = crate::serve::secret_resolver_error().unwrap();
+        assert!(error.contains("capability mint URL is not configured"), "{error}");
+        set(CAPABILITY_MINT_URL_ENV, Some("http://127.0.0.1:9001/mint"));
+        assert!(HttpSecretResolver::install_from_env(), "with the mint URL the resolver installs");
+        assert!(crate::serve::secret_resolver_error().is_none(), "a successful install clears the recorded error");
+        set(CAPABILITY_ENV, None);
+        set(CAPABILITY_MINT_URL_ENV, None);
 
         set(URL_ENV, Some("http://127.0.0.1:9000/resolve"));
         set(TOKEN_ENV, Some("test-bearer-env"));

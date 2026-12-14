@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow, bail};
-use browse_core::secrets::{PasswordTarget, ResolvedSecret, SecretRef, SecretRegistry, SecretResolveContext, SecretResolver, tab_registry};
+use browse_core::secrets::{CAPABILITY_ENV, PasswordTarget, ResolvedSecret, SecretRef, SecretRegistry, SecretResolveContext, SecretResolver, capability_flag_on, tab_registry};
 use browse_core::{TabId, ToolContext, ToolOutput};
 use serde_json::{Value, json};
 
@@ -31,13 +31,8 @@ const RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
 /// live from the resolved element (after the tab-allowlist check) and passes
 /// `{tab, field_hash}` through the resolver trait's capability context; a
 /// resolver without capability support refuses fail-closed before any
-/// resolve instead of silently going headerless.
-pub(crate) const CAPABILITY_ENV: &str = "OPENCODE_BROWSER_CAPABILITY";
-
-fn capability_flag_on(value: Option<&str>) -> bool {
-    matches!(value.map(str::trim).map(str::to_ascii_lowercase).as_deref(), Some("1" | "true" | "yes"))
-}
-
+/// resolve instead of silently going headerless. The variable and its
+/// truthiness live in `browse_core::secrets` (shared with the relay resolver).
 fn capability_enabled() -> bool {
     capability_flag_on(std::env::var(CAPABILITY_ENV).ok().as_deref())
 }
@@ -215,7 +210,10 @@ pub(crate) async fn fill_secret(ctx: ToolContext, args: Value) -> Result<ToolOut
     let resolver = ctx
         .browser
         .secret_resolver()
-        .ok_or_else(|| anyhow!("no secret resolver is configured, so {reference} cannot be filled; nothing was filled"))?;
+        .ok_or_else(|| {
+            let cause = ctx.browser.secret_resolver_error().map(|error| format!(": {error}")).unwrap_or_default();
+            anyhow!("no secret resolver is configured{cause}, so {reference} cannot be filled; nothing was filled")
+        })?;
     let c = open_input(&ctx, &args, "fill_secret").await?;
     let timeout = timeout_arg(&args, crate::tools::ACTION_TIMEOUT_MS);
     let force = bool_arg(&args, "force");
@@ -432,9 +430,9 @@ pub(crate) async fn registry_non_empty(ctx: &ToolContext, tab: TabId) -> bool {
 
 /// B10: refuse a capture while a remembered password field is visible with a live `type` other than `password`.
 /// Element handles do not survive a tool call, so each remembered field is re-resolved by its spec and checked
-/// in its remembered frame generation; a field that no longer resolves there is gone and forgotten. Runs before
-/// any capture call; a re-masked or hidden field does not refuse. A live read that fails for a transient reason
-/// fails closed with the same generic refusal.
+/// in its remembered frame generation; only a field whose frame is gone or whose document changed is forgotten.
+/// Runs before any capture call; a re-masked or hidden field does not refuse. A live read that fails for a
+/// transient reason (a timeout included) fails closed with the same generic refusal, keeping the guard.
 pub(crate) async fn refuse_if_password_revealed(ctx: &ToolContext, page: &Arc<TabPage>, tab_state: &crate::state::PageTab) -> Result<()> {
     let Ok(registry) = tab_registry(ctx, page.tab()).await else { return Ok(()) };
     for target in registry.password_targets() {
@@ -448,9 +446,18 @@ pub(crate) async fn refuse_if_password_revealed(ctx: &ToolContext, page: &Arc<Ta
         };
         let resolved = match target::resolve(page, tab_state, &spec, ResolveOptions { timeout: Duration::from_secs(2), act: false }).await {
             Ok(resolved) => resolved,
-            Err(_) => {
-                registry.forget_password_target(&target);
-                continue;
+            Err(error) => {
+                // Identity miss only: the remembered frame is detached or its document changed, so the field
+                // cannot be the one that was filled any more. A timeout or any other live-read error proves
+                // nothing about the field, so the guard stays and the call fails closed (same generic refusal
+                // as the inputState branch below) instead of silently forgetting it.
+                let frame_gone = error.downcast_ref::<crate::target::TargetGone>().is_some_and(|gone| matches!(gone, crate::target::TargetGone::DetachedFrame(_)));
+                let document_changed = page.frame(&target.frame).map(|frame| frame.generation) != Some(target.generation);
+                if frame_gone || document_changed {
+                    registry.forget_password_target(&target);
+                    continue;
+                }
+                bail!("{REVEALED_PASSWORD_REFUSAL}");
             }
         };
         // Identity, not just resolvability: the same frame at the same generation as when it was filled. A
@@ -667,6 +674,8 @@ mod tests {
         capture_calls: AtomicUsize,
         /// Driver `evaluate` calls (eval runs), for "refused before eval ran".
         eval_calls: AtomicUsize,
+        /// When set, the next `query` helper calls answer with a driver timeout (a transient live-read failure).
+        query_timeout: Mutex<bool>,
     }
 
     impl FakeState_ {
@@ -763,7 +772,13 @@ mod tests {
             };
             let arg = |index: usize| spec_values.get(index).and_then(|entry| entry.get("v")).cloned().unwrap_or(Value::Null);
             match method.as_str() {
-                "query" => eval_ok(Evaluated::Node(self.element_ref(&frame))),
+                "query" => {
+                    if *self.state.query_timeout.lock().unwrap() {
+                        Err(DriverError::Timeout(Duration::from_secs(2)))
+                    } else {
+                        eval_ok(Evaluated::Node(self.element_ref(&frame)))
+                    }
+                }
                 "describe" => eval_ok(Evaluated::Json(json!("textbox \"Password\""))),
                 "kind" => {
                     self.state.flip_at_kind_once().await;
@@ -874,6 +889,8 @@ mod tests {
         states: Mutex<HashMap<TabId, Arc<TabState>>>,
         read_only: bool,
         resolver: Option<Arc<dyn SecretResolver>>,
+        /// What the host knows about a resolver that could not be installed (CAP-MINT-MSG tests).
+        resolver_error: Mutex<Option<String>>,
         allowed_origins: Vec<String>,
         checks: Mutex<Vec<(String, Vec<String>)>>,
         pair_checks: AtomicUsize,
@@ -913,6 +930,9 @@ mod tests {
         }
         fn secret_resolver(&self) -> Option<Arc<dyn SecretResolver>> {
             self.resolver.clone()
+        }
+        fn secret_resolver_error(&self) -> Option<String> {
+            self.resolver_error.lock().unwrap().clone()
         }
         async fn check_secret_target(&self, _: TabId, frame_url: &str, origins: &[String]) -> anyhow::Result<()> {
             self.checks.lock().unwrap().push((frame_url.to_string(), origins.to_vec()));
@@ -976,6 +996,7 @@ mod tests {
             input_autocomplete: Mutex::new(String::new()),
             capture_calls: AtomicUsize::new(0),
             eval_calls: AtomicUsize::new(0),
+            query_timeout: Mutex::new(false),
         });
         let driver = Arc::new(FakeDriver { state: driver_state.clone() });
         let browser = Arc::new(FakeBrowser {
@@ -983,6 +1004,7 @@ mod tests {
             states: Mutex::new(HashMap::new()),
             read_only,
             resolver,
+            resolver_error: Mutex::new(None),
             allowed_origins: allowed.iter().map(|origin| origin.to_string()).collect(),
             checks: Mutex::new(Vec::new()),
             pair_checks: AtomicUsize::new(0),
@@ -1367,6 +1389,37 @@ mod tests {
         *harness.driver_state.live_type.lock().unwrap() = "password".to_string();
         let remasked = call_tool(&harness, "snapshot", json!({ "tab": 1 })).await;
         assert!(!output_text(&remasked).contains("re-mask"), "{}", output_text(&remasked));
+    }
+
+    #[tokio::test]
+    async fn a_misconfigured_resolver_environment_is_named_in_the_fill_refusal() {
+        // CAP-MINT-MSG: the host could not install the resolver (capability flag on, mint URL missing). The
+        // refusal names that cause instead of claiming no resolver was configured at all.
+        let harness = setup("https://app.example/", None, &["https://app.example"], None, "password", "ok", false, None, false);
+        *harness.browser.resolver_error.lock().unwrap() = Some("OPENCODE_BROWSER_CAPABILITY is on but the capability mint URL is not configured".to_string());
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        let text = output_text(&output);
+        assert!(output.is_error && text.contains("no secret resolver is configured: OPENCODE_BROWSER_CAPABILITY is on but the capability mint URL is not configured"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_transient_resolve_timeout_refuses_and_keeps_the_guard() {
+        // B10-FORGET: a resolve timeout cannot prove the field is masked, so the capture is refused with the
+        // generic error and the remembered target is kept; the kept guard still refuses once the page answers.
+        let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver), "password", "ok", false, None, false);
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(!output.is_error, "{}", output_text(&output));
+        let registry = tab_registry(&harness.ctx, 1).await.unwrap();
+        assert_eq!(registry.password_targets().len(), 1);
+        *harness.driver_state.query_timeout.lock().unwrap() = true;
+        let snapshot = call_tool(&harness, "snapshot", json!({ "tab": 1 })).await;
+        assert!(snapshot.is_error && output_text(&snapshot).contains("re-mask the password field before capturing"), "{}", output_text(&snapshot));
+        assert_eq!(registry.password_targets().len(), 1, "a timeout must not forget the guard");
+        *harness.driver_state.query_timeout.lock().unwrap() = false;
+        *harness.driver_state.live_type.lock().unwrap() = "text".to_string();
+        let revealed = call_tool(&harness, "snapshot", json!({ "tab": 1 })).await;
+        assert!(revealed.is_error && output_text(&revealed).contains("re-mask"), "{}", output_text(&revealed));
     }
 
     #[tokio::test]

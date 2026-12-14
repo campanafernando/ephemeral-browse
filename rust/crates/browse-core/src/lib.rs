@@ -43,6 +43,16 @@ pub mod secrets {
     pub const REDACTED: &str = "[redacted]";
     const MAX_REF_CHARS: usize = 256;
 
+    /// Capability gating: `OPENCODE_BROWSER_CAPABILITY=1|true|yes` enables the capability path; anything else
+    /// (including unset) is off. The page fill path and the relay resolver must read the same variable with the
+    /// same truthiness, so both use these.
+    pub const CAPABILITY_ENV: &str = "OPENCODE_BROWSER_CAPABILITY";
+
+    /// `1|true|yes` (trimmed, case-insensitive) enables; everything else is off.
+    pub fn capability_flag_on(value: Option<&str>) -> bool {
+        matches!(value.map(str::trim).map(str::to_ascii_lowercase).as_deref(), Some("1" | "true" | "yes"))
+    }
+
     /// A logical secret reference: `vault://<path>`. The path is what a resolver maps to a value; it never carries a
     /// field selector, query or fragment.
     #[derive(Debug, Clone, PartialEq, Eq)]
@@ -355,7 +365,9 @@ pub mod secrets {
         forms
     }
 
-    fn encode_uri_component(text: &str) -> String {
+    /// Percent-encodes like JS `encodeURIComponent` (the unreserved set plus `!'()*`): one copy for the
+    /// secret redactor and the capture redaction.
+    pub fn encode_uri_component(text: &str) -> String {
         let mut out = String::with_capacity(text.len());
         for byte in text.bytes() {
             if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')') {
@@ -630,8 +642,20 @@ pub trait Browser: Send + Sync {
     async fn check_input(&self, _tab: TabId, _action: &str) -> Result<(), String> {
         Ok(())
     }
+    /// Whether an inner tool call a script host (`execute`) is about to make may act on `tab` under the
+    /// relay's lease enforcement: the relay checks the same lease here that it checks for a dispatched call,
+    /// so a script cannot reach a tab its caller does not hold. Browsers without leases (tests, the CLI) allow.
+    async fn check_lease(&self, _tool: &str, _tab: TabId) -> anyhow::Result<()> {
+        Ok(())
+    }
     /// The resolver for `vault://` refs; None when none is configured and secret fills must fail closed.
     fn secret_resolver(&self) -> Option<Arc<dyn secrets::SecretResolver>> {
+        None
+    }
+    /// Why no resolver is available, when the host knows: a misconfigured environment (for example the
+    /// capability flag on with no mint URL) that stopped the resolver from being installed. The fill
+    /// refusal names it instead of claiming nothing was configured.
+    fn secret_resolver_error(&self) -> Option<String> {
         None
     }
     /// Whether a secret bound to `origins` may be filled into `frame_url` in this tab. The relay checks the tab's

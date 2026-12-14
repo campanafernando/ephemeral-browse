@@ -119,7 +119,13 @@ pub async fn launch_with(extra: &[&str]) -> Option<(Chrome, Arc<WsCdp>)> {
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
-    let mut child = command.spawn().ok()?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            assert!(std::env::var_os("BROWSE_TEST_CHROME").is_none(), "BROWSE_TEST_CHROME is set but Chromium did not launch: {error}");
+            return None;
+        }
+    };
     let stderr = child.stderr.take()?;
     let mut lines = tokio::io::BufReader::new(stderr).lines();
     let url = tokio::time::timeout(Duration::from_secs(20), async {
@@ -130,8 +136,14 @@ pub async fn launch_with(extra: &[&str]) -> Option<(Chrome, Arc<WsCdp>)> {
         }
         None
     })
-    .await
-    .ok()??;
+    .await;
+    let url = match url {
+        Ok(Some(url)) => url,
+        _ => {
+            assert!(std::env::var_os("BROWSE_TEST_CHROME").is_none(), "BROWSE_TEST_CHROME is set but Chromium printed no DevTools line within 20 s");
+            return None;
+        }
+    };
     tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
     let chrome = Chrome { child, profile };
     let (socket, _) = tokio_tungstenite::connect_async(url).await.ok()?;

@@ -51,22 +51,22 @@ this repo.
 | Value | Mode |
 |---|---|
 | unset, `0`, `false`, `off`, empty, unknown | off (advisory lease, unchanged) |
-| `write` (also `1`/`true`/`on`) | gates `fill`, `fill_secret`, `click`, `type`, `press`, `select`, `upload`, `eval`, `execute` |
+| `write` (also `1`/`true`/`on`) | gates `fill`, `fill_secret`, `click`, `type`, `press`, `select`, `upload`, `eval`, `execute`, `hitl` |
 | `all` | `write` + `navigate`, `hover`, `drag`, `scroll`, `dialog`, `emulate`, `webmcp` |
 
 The check runs at dispatch after tab resolution, before busy marking or page
-work, and refuses unless the caller (MCP session, else explicit allowlisted
-`owner`) holds the tab's live lease. Read-only (`snapshot`, `wait_for`) and
-bookkeeping/operator tools (`status`, `tabs`, `lease`, `settings`, `handoff`,
-`demonstrate`) are exempt, as are lent user tabs and calls without a numeric
-`tab`. Refusals are actionable and name the holder/fencing; the relay log only
-records `lease refused`.
+work, and again for every tool `execute` calls in-process, on the tab that
+call names; it refuses unless the caller (MCP session, else explicit
+allowlisted `owner`) holds the tab's live lease. Read-only (`snapshot`,
+`wait_for`) and bookkeeping/operator tools (`status`, `tabs`, `lease`,
+`settings`, `handoff`, `demonstrate`) are exempt, as are lent user tabs and
+dispatch calls without a numeric `tab`. Refusals are actionable and name the
+holder/fencing; the relay log only records `lease refused`.
 
-Limits: no mid-call re-check; `hitl` is not in the gated sets (a `hitl click`
-is not lease-gated; `execute` wrapping it is); session-less CLI callers may
-need an `owner` argument their schema does not pass yet; the variable is not
-in `settings::SECURITY_VARIABLES`; and the session header is forgeable by a
-relay-token holder — this is policy, not authentication.
+Limits: no mid-call re-check; session-less CLI callers may need an `owner`
+argument their schema does not pass yet; and the session header is forgeable
+by a relay-token holder — this is policy, not authentication. The variable is
+listed in `settings::SECURITY_VARIABLES`.
 
 ## Generic HTTP secret resolver
 
@@ -102,24 +102,25 @@ production deployment.
 
 ## Gates
 
-Per-lane evidence on the close-out base (not re-summed as one integrated run):
+Integrated run on this branch with a real headless Chromium
+(`BROWSE_TEST_CHROME`, `--test-threads=1`):
 
 | Gate | Result |
 |---|---|
-| `browse-page` lib + chromium (real Chrome, skips=0) | 88 + **41** |
-| `browse-relay` lib | **193** (lease lane) / **197** (resolver lane), +1 ignored |
-| `browse --test mcp_protocol` | **5** |
-| HTTP-resolver units | **7** |
-| `openbao_it` with private adapter + lab + Chrome | **8** |
-| OpenBao 5/3 drill | **110/110** |
-| `cargo check --workspace --all-targets` | clean |
+| `cargo test --workspace` | green (every test binary + doc-tests) |
+| `browse-page` lib + chromium (real Chrome, skips=0) | **105** + **52** |
+| `browse-relay` lib | **213**, +1 ignored |
+| `browse-script` lib + chromium | **11** + **6** |
+| `browse-capture` lib + `blind_guards` + `live` | **66** + **7** + **6** |
+| `browse-core` lib | **20** |
+| `browse --test mcp_protocol` | **7** |
+| `openbao_it` | 9 (no private adapter/lab configured here: the lab rows stay unverified) |
+| OpenBao 5/3 drill | **110/110** (earlier drill, not rerun here) |
+| `cargo clippy --workspace --all-targets -- -D warnings` | clean |
+| `cargo fmt --check` | not a gate: the tree is not rustfmt-formatted (~4.6k hunks) |
 
-The final integrated gate (whole workspace + clippy `-D warnings` + no-skip
-browser/lab/live runs on the merged tree) is the integrating session's step.
-One pre-existing failure must be triaged, not chased as a regression:
-`browse-capture` `recording::tests::stop_reports_what_the_file_holds`
-(ffmpeg ≤6 drops the final CFR slot; the fix is `tpad` + a frame cap in
-`finalize_output`, not weakening the assertion).
+The relay binary was not rebuilt, installed or restarted: the fork's `rust/`
+tree carries the fixes and the orchestrator deploys them.
 
 ## Remaining limits
 

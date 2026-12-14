@@ -39,14 +39,31 @@ use crate::secrets::secrets_equal;
 /// [set_secret_resolver]; the relay is a singleton per process, so one slot is the whole surface.
 static SECRET_RESOLVER: Mutex<Option<Arc<dyn SecretResolver>>> = Mutex::new(None);
 
+/// Why the env-named resolver was not installed, when the environment was set but misconfigured (for example
+/// `OPENCODE_BROWSER_CAPABILITY=1` with no mint URL). Cleared whenever the slot is set or cleared, so it never
+/// outlives the configuration it describes. Surfaced through `Browser::secret_resolver_error` into the fill
+/// refusal, which otherwise would say no resolver was configured at all.
+static SECRET_RESOLVER_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
 /// Wires the resolver `fill_secret` resolves through. Replaces any previous one.
 pub fn set_secret_resolver(resolver: Arc<dyn SecretResolver>) {
     *SECRET_RESOLVER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(resolver);
+    *SECRET_RESOLVER_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 }
 
 /// Removes the resolver again (secret fills fail closed afterwards).
 pub fn clear_secret_resolver() {
     *SECRET_RESOLVER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    *SECRET_RESOLVER_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// Records why the resolver could not be installed from a set-but-invalid environment.
+pub(crate) fn set_secret_resolver_error(error: String) {
+    *SECRET_RESOLVER_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error);
+}
+
+pub(crate) fn secret_resolver_error() -> Option<String> {
+    SECRET_RESOLVER_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
 }
 
 pub(crate) fn current_secret_resolver() -> Option<Arc<dyn SecretResolver>> {

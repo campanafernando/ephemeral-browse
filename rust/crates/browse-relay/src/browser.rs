@@ -673,6 +673,17 @@ impl Browser for RelayBrowser {
         tab_read_only(&self.0.st(), tab).unwrap_or(false)
     }
 
+    /// The lease check for a tool call made inside `execute`: the same refusal a dispatched call gets (the
+    /// session claim of the running call, no explicit owner), so an inner call cannot reach a tab leased by
+    /// another session. The outer `execute` check only covers the tab named on `execute` itself.
+    async fn check_lease(&self, tool: &str, tab: TabId) -> anyhow::Result<()> {
+        let session = crate::serve::SESSION.try_with(|session| session.clone()).unwrap_or_default();
+        match crate::tools::lease_call_refusal(&self.0, tool, tab, &session, None) {
+            Some(message) => anyhow::bail!(message),
+            None => Ok(()),
+        }
+    }
+
     async fn check_input(&self, tab: TabId, action: &str) -> Result<(), String> {
         if self.0.st().handoffs.contains_key(&tab) {
             return Err(format!("browse blocked {action}: a handoff is waiting on the user in this tab"));
@@ -682,6 +693,10 @@ impl Browser for RelayBrowser {
 
     fn secret_resolver(&self) -> Option<Arc<dyn browse_core::secrets::SecretResolver>> {
         crate::serve::current_secret_resolver()
+    }
+
+    fn secret_resolver_error(&self) -> Option<String> {
+        crate::serve::secret_resolver_error()
     }
 
     async fn check_secret_target(&self, tab: TabId, frame_url: &str, origins: &[String]) -> anyhow::Result<()> {

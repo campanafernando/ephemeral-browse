@@ -70,6 +70,18 @@ pub async fn refuse_if_password_revealed(ctx: &ToolContext, tab: TabId) -> anyho
     run.await.map_err(|_| anyhow::anyhow!("{}", secret::REVEALED_PASSWORD_REFUSAL))
 }
 
+/// B9/G02 guard for caller-script tools outside this crate (query): refuses before any caller function runs
+/// while a secret filled on this tab is registered. Caller script in either world can transform the filled
+/// value (btoa, split/join) past the exact-form redactor, so scrubbing the result cannot make the read safe.
+pub async fn refuse_if_secret_registered(ctx: &ToolContext, tab: TabId, tool: &str) -> anyhow::Result<()> {
+    if secret::registry_non_empty(ctx, tab).await {
+        anyhow::bail!(
+            "{tool} is refused on a tab where fill_secret filled a secret: {tool} script could transform the filled value past redaction. Use a tab without a filled secret for {tool}."
+        );
+    }
+    Ok(())
+}
+
 /// The refs of the tab's latest compact snapshot: id, role and accessible name.
 pub async fn snapshot_refs(ctx: &ToolContext, tab: TabId) -> anyhow::Result<Vec<(String, String, Option<String>)>> {
     let tab_state = state::tab(ctx, tab).await?;

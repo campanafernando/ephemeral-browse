@@ -9,6 +9,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use browse_core::secrets::encode_uri_component;
+
 /// What a scrubbed credential is replaced with.
 pub const REDACTED: &str = "[redacted]";
 /// A URL-safe stand-in while a captured value is being rebuilt, so URL encoding leaves it intact.
@@ -573,18 +575,6 @@ pub(crate) fn serialize_form(pairs: &[(String, String)]) -> String {
         form_encode(name, &mut out);
         out.push('=');
         form_encode(value, &mut out);
-    }
-    out
-}
-
-pub(crate) fn encode_uri_component(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
     }
     out
 }

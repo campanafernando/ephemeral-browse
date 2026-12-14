@@ -40,6 +40,11 @@ pub async fn run(ctx: &ToolContext, payload: &Value) -> Result<Value> {
     let timeout = Duration::from_millis(payload["timeout"].as_u64().unwrap_or(5_000));
     let tab = crate::host::tab_argument(ctx, payload)?;
     let page = browse_page::state::tab(ctx, tab).await?.page(ctx).await?;
+    // GAP-QUERY: the same guards eval has, before the caller's function runs. A revealed filled password
+    // refuses first (B10); then any filled secret refuses (G02): the function could read the field and
+    // transform its value past the exact-form redactor, so scrubbing the result is not a fix.
+    browse_page::refuse_if_password_revealed(ctx, tab).await?;
+    browse_page::refuse_if_secret_registered(ctx, tab, "query").await?;
     let (frame, rest) = browse_page::target::selector_frame(&page, selector, timeout).await?;
     let rest = browse_page::target::normalize_selector(if rest.trim().is_empty() { ":root" } else { rest.trim() });
     let declaration = format!(

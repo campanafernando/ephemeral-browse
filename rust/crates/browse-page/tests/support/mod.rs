@@ -92,7 +92,7 @@ impl Drop for Chrome {
 pub async fn launch() -> Option<Chrome> {
     let binary = chrome_binary()?;
     let profile = TempDir::new("profile");
-    let mut child = tokio::process::Command::new(binary)
+    let spawn = tokio::process::Command::new(binary)
         .args([
             "--headless",
             "--remote-debugging-port=0",
@@ -107,8 +107,14 @@ pub async fn launch() -> Option<Chrome> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .spawn()
-        .ok()?;
+        .spawn();
+    let mut child = match spawn {
+        Ok(child) => child,
+        Err(error) => {
+            assert!(std::env::var_os("BROWSE_TEST_CHROME").is_none(), "BROWSE_TEST_CHROME is set but Chromium did not launch: {error}");
+            return None;
+        }
+    };
     let stderr = child.stderr.take()?;
     let mut lines = BufReader::new(stderr).lines();
     let ws = tokio::time::timeout(std::time::Duration::from_secs(20), async {
@@ -119,8 +125,14 @@ pub async fn launch() -> Option<Chrome> {
         }
         None
     })
-    .await
-    .ok()??;
+    .await;
+    let ws = match ws {
+        Ok(Some(ws)) => ws,
+        _ => {
+            assert!(std::env::var_os("BROWSE_TEST_CHROME").is_none(), "BROWSE_TEST_CHROME is set but Chromium printed no DevTools line within 20 s");
+            return None;
+        }
+    };
     tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
     Some(Chrome { child, ws, _profile: profile })
 }

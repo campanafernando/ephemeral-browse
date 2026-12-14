@@ -57,21 +57,23 @@ rebuild/replace the binary to ship.
 still **advisory**: no other tool checks it, so a worker that ignores `lease`
 can write to the tab. `OPENCODE_BROWSER_LEASE_ENFORCE` on the relay changes
 that, read per call: `write` (also `1`/`true`/`on`) refuses the write tools
-`fill`, `fill_secret`, `click`, `type`, `press`, `select`, `upload`, `eval` and
-`execute` on a tab unless the caller holds its live lease; `all` adds
+`fill`, `fill_secret`, `click`, `type`, `press`, `select`, `upload`, `eval`,
+`execute` and `hitl` on a tab unless the caller holds its live lease; `all` adds
 `navigate`, `hover`, `drag`, `scroll`, `dialog`, `emulate` and `webmcp`. Any
 other value is off. The refusal happens at dispatch, before busy marking or
-page work. Read-only (`snapshot`, `wait_for`) and bookkeeping/operator tools
-(`status`, `tabs`, `lease`, `settings`, `handoff`, `demonstrate`) are never
-gated, lent user tabs are exempt, and a call with no `tab` argument is not
-checked (e.g. `navigate` opening a new tab). The caller is the MCP session when
-present; session-less callers pass an explicit allowlisted `owner`. Enforcement
-does not make the session authentication (a relay-token holder can still forge
-a valid header), does not re-check mid-call (a lease expiring during a long call
-does not abort it), and does not cover `hitl`'s click (the tool name is not in
-the gated sets; `execute` itself is gated). `OPENCODE_BROWSER_LEASE_ENFORCE`
-must be set on the relay process and is not yet listed in
-`settings::SECURITY_VARIABLES`.
+page work. `execute` is gated on the tab it names, and every tool a script
+calls inside it is checked again on the tab that call names, so a script
+cannot reach a tab the caller does not hold even when `execute` itself named
+another tab or none. Read-only (`snapshot`, `wait_for`) and
+bookkeeping/operator tools (`status`, `tabs`, `lease`, `settings`, `handoff`,
+`demonstrate`) are never gated, lent user tabs are exempt, and a dispatch call
+with no `tab` argument is not checked (e.g. `navigate` opening a new tab). The
+caller is the MCP session when present; session-less callers pass an explicit
+allowlisted `owner`. Enforcement does not make the session authentication (a
+relay-token holder can still forge a valid header) and does not re-check
+mid-call (a lease expiring during a long call does not abort it).
+`OPENCODE_BROWSER_LEASE_ENFORCE` must be set on the relay process and is listed
+in `settings::SECURITY_VARIABLES`.
 
 **Session identity (post-v1): bound owner, not authentication.** On every
 `tools/call` the MCP proxy reads `params._meta["ai.opencode/sessionID"]`
