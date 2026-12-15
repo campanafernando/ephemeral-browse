@@ -115,6 +115,9 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
   (`spawn_raptor`, `hunt`, `navigate`, `ax_snapshot`, `act`, `vault_fill`, `request_flare`,
   `imprint_save`, `imprint_clone`) + `destroy_raptor`, `vault_totp`, `human_control`.
 - [`docs/rowser/BRAND.md`](docs/rowser/BRAND.md) — marca, paleta, tom e glossário.
+- [`docs/rowser/PRODUCT-VISUAL.md`](docs/rowser/PRODUCT-VISUAL.md) — conceito visual e intenção
+  de produto (Intent Launch → Parallel Swarm → Automated Packs; wireframe em
+  `docs/rowser/assets/product-visual-wireframe.svg`; UI ainda não implementada).
 - [`docs/rowser/INTEGRATION.md`](docs/rowser/INTEGRATION.md) — integração atrás de flag:
   como habilitar, contratos das tools atrás da flag (`hunt`/`human_control` incluídas),
   arquitetura e pendências.
