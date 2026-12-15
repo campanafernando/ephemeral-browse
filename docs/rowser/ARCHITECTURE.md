@@ -30,6 +30,17 @@
 > Contrato de produto/UX em [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md), pesquisa/ADRs em
 > [`STREAM-RESEARCH.md`](STREAM-RESEARCH.md) e fase 7 em [`ROADMAP.md`](ROADMAP.md).
 
+> **Atualização Fase 3 (2026-12-15, @ `803902f`):** Perception medida de ponta a ponta no
+> relatório consolidado [`PERCEPTION.md`](PERCEPTION.md): corpus real de 12 páginas com
+> mediana **92,30%** de redução de tokens em `o200k_base` (alvo provisório; erro do `chars/4`
+> 42,88% no AX → LA-P1-03 disparado; [`PERCEPTION-TOKENS.md`](PERCEPTION-TOKENS.md)),
+> round-trip **58/58 = 100%**, p95 de 5k nós **375 ms O2 / 613 ms debug**, caps
+> `MAX_AX_NODES=20_000`/`MAX_AX_BYTES=2_000_000` com `ResourceExhausted`, `mode:"aria"`
+> byte-idêntico ao `snapshot`, OOPIF como limitação medida e SoM sob demanda
+> (`screenshot{som:true}`, B10 primeiro; [`SOM.md`](SOM.md)). Nada disso declara a Fase 3
+> fechada formalmente nem abre P6-03. Superfície de produto visual (norte, não UI
+> implementada): [`PRODUCT-VISUAL.md`](PRODUCT-VISUAL.md) e [`ROADMAP.md`](ROADMAP.md) §15.
+>
 > **Reaproveitamento das pesquisas (2026-12-15, @ `f70491e`):**
 > [`RESEARCH-REUSE.md`](RESEARCH-REUSE.md) mapeia cada pesquisa (stream,
 > style, engines, style-streaming, perf, LLM/agents) para Fase 1 residual,
@@ -45,7 +56,7 @@
 > [`RESEARCH-SYNTHESIS.md`](RESEARCH-SYNTHESIS.md) (§1A pesquisas 5–6) ·
 > [`RESEARCH-ACTIONS.md`](RESEARCH-ACTIONS.md). Decisão mantida: Chromium
 > processo-por-Raptor até o gate P6-03; engines Rust só em spikes isolados;
-> **@ `eee9661`:** LA-P0-01/02/04/05 aplicados/auditados/medidos (`c00ac0f`); PF-* nada aplicado; LA-P0-03 pendente.
+> **@ `eee9661`:** LA-P0-01/02/04/05 aplicados/auditados/medidos (`c00ac0f`); PF-* nada aplicado; LA-P0-03 pendente. *(Superado em 2026-12-15: LA-P0-03 medido na Fase 3 — ver [`PERCEPTION.md`](PERCEPTION.md) e [`PERCEPTION-TOKENS.md`](PERCEPTION-TOKENS.md).)*
 > **Backpressure do caminho CDP aplicado** (`f4312f1`): writer WS bounded
 > (`OUTBOUND_QUEUE_CAPACITY=64`, timeout tipado), `WS_MAX_MESSAGE_SIZE=128 MiB`,
 > screencast latest-only com fila bounded 2 + ack em task única (fila 64),
@@ -75,7 +86,7 @@ dirige navegadores:
 | `browse-script` | `execute` (QuickJS estilo Playwright). |
 | `browse-conformance` | Sweep cross-driver CDP × BiDi. |
 | `rowser-vault` | Lib offline: `SecretValue` (zeroize/redigido) + TOTP RFC 6238/4226 injetável; dependência do relay/página, usada por `vault_totp` atrás da flag. |
-| `rowser-flare` | Lib: token HMAC single-use + ator de pausa por Raptor; token interno usado no `request_flare`, ator/transporte não wired. |
+| `rowser-flare` | Lib: token HMAC single-use + ator de pausa por Raptor + `EventLog`/`PauseJournal`; o `request_flare` foi unificado ao `HumanControl` (`FlareActor`, `8304a9c`); transporte WebRTC/QUIC não wired. |
 | `rowser-raptor` | Lib (P1-06): ator por Raptor — estados, `mpsc` limitado + `oneshot`, token de cancelamento pai→filho próprio, sem `Mutex`, pause/resume e `Failed`→reposicao via `attach`. Executor injetável; adaptador de driver real é P1-07/P1-08. |
 | `rowser-pack` | Lib (P1-07/P1-13/P1-12): `PackLimits` + semáforos RAII, scheduler `JoinSet`, `Hunt` validate/barrier/`CollectAll`/`FailFast`/timeout/drain, telemetria metadata-only (só ids Swarm), failpoints/supervisor atrás da feature `fail`. A tool `hunt` (P1-09) está registrada atrás da flag sobre esta crate, com arg `supervise` (default `true`, só `CollectAll`; repõe ≤1× `driver_lost` — teste único `hunt_kill_supervisor`, `dd41727`). |
 | `rowser-stream` | **Mergeado na integração @ `3cc43c1`** (era protótipo P0 `1abf27f` + evolução P1 `86833c0`): `HumanControl`/`SessionLease` nativo, token `rstr1` single-use, WS binário JPEG com ack, input CDP completo, `GatedTab`, pixel-crop, `WebhookNotifier` e audit só de metadados. Tool `human_control` no relay atrás da flag Rowser (`659309c`). |
@@ -105,8 +116,9 @@ agent (MCP stdio) ──► rowser mcp (stdio) ──HTTP──► rowser serve 
   direct), 11 tools Rowser (10 do relay: `spawn_raptor`/`destroy_raptor`/`ax_snapshot`/`act`/
   `imprint_save`/`imprint_clone`/`request_flare`/`vault_fill`/`hunt`/`human_control`, +
   `vault_totp` da página), imprint cifrado (store atômico 0600 só com env key estável;
-  cookies + local/sessionStorage, `PartialCapture` sem IndexedDB), token interno
-  `rowser-flare` no flare e as libs `rowser-raptor`/`rowser-pack` (ator + scheduler/Hunt;
+  cookies + local/sessionStorage, `PartialCapture` sem IndexedDB), `request_flare`
+  unificado ao `HumanControl` (`FlareActor`, `8304a9c`) e as libs
+  `rowser-raptor`/`rowser-pack` (ator + scheduler/Hunt;
   `hunt` v1 registrada sem `steps`/JS). A taxonomia Swarm continua
   alvo/camada semântica fora dessas crates.
 - Segurança cega já existe e é preservada: `fill_secret` com capability HMAC v1, bind
@@ -301,8 +313,8 @@ Fonte de verdade: [`INTEGRATION.md`](INTEGRATION.md). Resumo do estado real:
 | Fase 0 | Feita: CLI/pacote `rowser`, updater isolado, docs; superfície default intacta (35 Labs off / 36 registradas) |
 | Fase 1 (protótipo + integração) | Protótipo `browser_context.rs` provou isolamento/proxy/407; **integrado = processo-por-Raptor** (`launch_raptor` tipado `isolated_context_not_available`, endpoint loopback, perfil `0700`), sem pool `createBrowserContext` (P1-11 mediu `Not allowed` pela extensão — [`CDP-LIMITS.md`](CDP-LIMITS.md)); crates `rowser-raptor` (ator) e `rowser-pack` (scheduler/Hunt/telemetria) entregues e tool `hunt` P1-09 registrada atrás da flag (v1 sem `steps`/JS); Flank hardening + geo por Raptor + egress/bypass/WebRTC via tool provados em Chrome real ([`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md), `4287ddc`; **407 autenticado via tool FECHADO** HTTP+CONNECT, `a373bc7`/`eee9661`; 100 browser-contexts browser-level dentro do Raptor em `browser_context_lifecycle`, `ace2d10`); `hunt` com arg `supervise` (kill+supervisor em teste único, `dd41727`); soak 300 s + **1 h medido** flat (P1-12; §12 Fase 1 atendido tecnicamente @ `9bef366`) |
 | Fase 2 (protótipo + integração) | Envelope ChaCha20-Poly1305/AAD/sha256 provado em protótipo; **integrado em memória**, cookies + local/sessionStorage, **sem IndexedDB** |
-| Fase 3 (protótipo + integração) | AXTree provada em protótipo (−90% na fixture); **`ax_snapshot` integrado** (`compact`/`aria`/`ax`, sem `value` nem descendentes textuais de valor) e **`act` integrado** por `ref`/`backendNodeId` com recheck `DOM.describeNode` (sem CSS de nome/id, sem JS/`secret_ref`, texto nunca ecoado); OOPIF fora da sessão principal; E2E real cobre canário e ação |
-| Fase 4 (protótipo + integração) | Crate `rowser-flare` provada (token + pausa 3-Raptors); **integrado = `handoff` atual por aba + token interno**; WebRTC/QUIC e ator não wired |
+| Fase 3 (protótipo + integração) | AXTree provada em protótipo (−90% na fixture, `ea7337c`); **`ax_snapshot` integrado** (`compact`/`aria`/`ax`, sem `value` nem descendentes textuais de valor) e **`act` integrado** por `ref`/`backendNodeId` com recheck `DOM.describeNode` (sem CSS de nome/id, sem JS/`secret_ref`, texto nunca ecoado); OOPIF fora da sessão principal; E2E real cobre canário e ação. **§12-3 medido (2026-12-15):** corpus 12 páginas mediana 92,30% o200k (`2a20502`), round-trip 58/58 (`67d0eb5`), p95 5k 375 ms O2/613 ms debug + caps (`a269f65`), `mode:"aria"` byte-idêntico, OOPIF limitação medida, SoM `screenshot{som:true}` com B10 (`30a189a`) — consolidado em [`PERCEPTION.md`](PERCEPTION.md) |
+| Fase 4 (protótipo + integração) | Crate `rowser-flare` provada (token + pausa 3-Raptors); **integrado @ `8304a9c`:** `request_flare` unificado ao `HumanControl` (`FlareActor`), auditoria integrada, reaper durável, B10 no stream e gate `protocol_send` no dispatch ([`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8); WebRTC/QUIC **não iniciado**; fase **não** declarada fechada |
 | Fase 5 (protótipo + integração) | Crate `rowser-vault` provada (vetores RFC 6238); integrada como lib; **`vault_fill` delega `fill_secret` (com `outputSchema` espelhado, LA-P0-01), `vault_totp` preenche código TOTP (6/30/SHA-1) e `flank.proxyRef` resolve credencial de proxy atrás da flag** |
 | Fase 6 | Não iniciada; gatilhos inalterados |
 
@@ -316,8 +328,9 @@ testes das crates `rowser-vault`/`rowser-flare`/`rowser-raptor`/`rowser-pack`
 pool multi-contexto (descartado pela medição P1-11), IndexedDB real (hoje
 `PartialCapture`), persistência de imprint **sem** env key, SOCKS5/Digest/NTLM auth
 não medidos e egress público/DNS formal pendentes (407 HTTP+CONNECT via tool fechado —
-[`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md)), OOPIF no Flank/AX, transporte de Flare (WebRTC/QUIC), RA-STREAM-05 restante (`browse-bidi/src/capture.rs` unbounded), gate `protocol_send`
-do `human_control` no dispatch do relay e corpus formal P6-01.
+[`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md)), OOPIF no Flank/AX, transporte de Flare (WebRTC/QUIC), RA-STREAM-05 restante (`browse-bidi/src/capture.rs` unbounded),
+`execute` aninhado fora do gate de pausa humana (o gate `protocol_send` do dispatch foi fechado em
+`8304a9c`; `GuardedTabDriver` do `browse-core` segue) e corpus formal P6-01.
 O gap **P0 do `execute` está fechado com qualificação** (P0-R3:
 `eval`/`page.evaluate`/`locator.evaluate`/`query`/`$$eval`/`evaluateAll` recusados
 em aba com segredo, antes do attach; ver [`SECURITY.md`](SECURITY.md)).
@@ -380,14 +393,17 @@ Raptor (TabDriver, Flank, lease)
   `Page.captureScreenshot{clip}` no servidor com o mapeamento do crop. O piso de ~46 ms por
   captura **[E]** limita o crop a ~10–15 fps (poll): é best-effort, não vídeo contínuo.
 - **Pausa:** `GatedTab` cobre a superfície semântica `TabDriver` (navigate/reload/pointer/key/
-  insert_text/drag/emulate…) e é provado nos testes do crate; leituras passam. No relay, as tools
-  usam o driver cru/`GuardedTabDriver`, então `protocol_send` e tools de escrita **não** são
-  bloqueadas pelo lease nesta entrega (limite honesto). `rowser-flare` não é usada aqui (bind sem
-  `challenge_id`); unificar é P1.
+  insert_text/drag/emulate…) e é provado nos testes do crate; leituras passam. **Atualização
+  p4-relay (`8304a9c`):** `GatedTab::protocol_send` agora checa o lease, o dispatch do relay
+  recusa tools de página durante a pausa (allowlist mínima) e `protocol_driver` recusa o CDP cru
+  de ax/act/imprint (`protocol_send_gate`); `destroy_raptor` cancela leases. **Limite restante:**
+  `execute` aninhado alcança page tools fora do dispatch e o `GuardedTabDriver::protocol_send` do
+  `browse-core` segue delegando. `request_flare` foi unificado ao `HumanControl` (`FlareActor`,
+  `8304a9c`), não é mais um token paralelo.
 - **Evidência:** 18 unit + 8 `human_control` + 2 `e2e_slider` (Chrome headless real: slider com 2
   Raptors e crop regional) + 1 CLI, clippy 0. Primeiro frame ≈44 ms; **p95 input→paint assertado
   ≤250 ms**, medidos 54–71 ms em 3 rodadas (antes do pump: 337 ms).
-- **P1 restante:** WebRTC só com gatilho, gravação opt-in, B10 no stream, detecção Arkose,
+- **P1 restante:** WebRTC só com gatilho, gravação opt-in, detecção Arkose,
   OOPIF/captcha em iframe, durabilidade de token/lease/audit, a11y/UI mobile, IME real do SO e
   touch em device real. Backlog em [`ROADMAP.md`](ROADMAP.md) §14.
 

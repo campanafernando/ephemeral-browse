@@ -98,7 +98,11 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
   upstream_status, uses_left`) — nunca valor. Painel audita `capability mint` e ações de segredo.
 - Relay registra `tool.error|outcome|slow` sem ref por fill. Gaps atuais: sem `session_id` no
   audit do adapter, mint sem `jti_hash`, registry perdido em restart; Rowser deve adicionar
-  `raptor_id/session_id/hunt_id/imprint_id` sem valor.
+  `raptor_id/session_id/hunt_id/imprint_id` sem valor. **Parcial @ `2f05c8d` (p5-vault):**
+  `rowser-vault` ganhou `ScopedSecretRegistry` por `(raptor,tab)` com zeroize/quotas e
+  `VaultAuditRecord` de campos fechados com `jti_hash`; **wiring pendente** (G1/G2) — o caminho
+  vivo ainda usa o `HashSet<String>` do `browse-core` e o fill ainda não emite o record
+  ([`VAULT-AUDIT.md`](VAULT-AUDIT.md)).
 
 ## 6. Gaps conhecidos (honestos)
 
@@ -114,8 +118,12 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
 | Imprints: persistência 0600 **só com env key estável**; sem ela, só memória do processo (restart perde) + **sem IndexedDB real** (`PartialCapture` explícito) | P2-06/P2-04 mergeados (`c7cd575`); sem env key o comportamento é memória — não afirmar persistência sem a chave (ver §7). |
 | Proxy do Flank com auth 407 via `Fetch`/`proxyRef` (sem PAC); `geolocation` concede permissão browser-level **só no processo dedicado** do Raptor (`grantPermissions`); processo confirmado loopback/`0700` | **407 autenticado via tool FECHADO** (`a373bc7`): `flank.proxyRef` resolvido via secret resolver (binding `https://proxy.invalid`), valor zeroizado/`Debug` redigido, nunca inline/argv/URL/log/`flank_public` (só `"configured"`); HTTP `proxied-ok`, HTTPS CONNECT túnel bytes>0; negativos zero-launch/canário ausente; userinfo → `ERR_NO_SUPPORTED_PROXIES`. Limites: capability-mint falha fechado, SOCKS5/Digest/NTLM não medidos, sessão filha best-effort. Egress público/STUN público/DNS intercept formal não medidos — [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md). Soak 1 h medido flat (7 passed EXIT:0) e workspace test8 EXIT 0 (1094/0/2) @ `9bef366` não alteram este contrato. |
 | `vault_totp` só atrás da flag Rowser; base32 estrito (maiúsculas, sem espaços) e sem skew/reuso além da janela de 30 s | implementado em `browse-page`; seed e código nunca no output, código registrado no registry (§7). |
-| Flare: token interno best-effort por chamada; sem WebRTC/QUIC; ator da crate não wired | pausa visível é o `handoff` atual por aba (§7). |
-| `human_control`: token só out-of-band; gate `GatedTab` **não** fecha `protocol_send` cru no dispatch do relay | token nunca no output/audit/erro/log (`take_pending_token`/webhook, §8); fechar o caminho cru no relay segue pendente (H7-09 parcial). |
+| Flare: `request_flare` unificado ao `HumanControl` (`FlareActor`, audit integrado) @ `8304a9c`; WebRTC/QUIC **não iniciado**; TTL token × pausa, chave/replay em memória e journal single-host seguem | pausa visível continua o card/`handoff` por aba; detalhe em [`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8. |
+| `human_control`: token só out-of-band; gate `protocol_send` **fechado no dispatch** @ `8304a9c` (allowlist mínima; `protocol_send_gate` Chrome real) | `execute` aninhado ainda alcança page tools fora do dispatch e o `GuardedTabDriver::protocol_send` do `browse-core` segue delegando (limite honesto, §8.4). |
+| B10 no stream: `FrameGate` recusa frame com senha revelada @ `8304a9c` (`stream_b10`) | a composição interna do Chrome não é impedida, só a publicação; custo por frame com alvo de senha registrado não tem contador. |
+| AX/OOPIF: `Accessibility.getFullAXTree` da sessão principal não inclui iframe/OOPIF (medido `ax_oopif_limitation`) | `snapshot`/`mode:"aria"` alcançam; `ax_snapshot`/`act`/SoM herdam a limitação — não prometer cobertura OOPIF (§7). |
+| AX token budget: `maxTokens` é heurística `chars/4` | erro medido 42,88% mediano no AX (`o200k`) → **LA-P1-03 disparado**; tokenizer real do alvo pendente de decisão ([`PERCEPTION-TOKENS.md`](PERCEPTION-TOKENS.md)). |
+| SoM latência: até 80 `DOM.getBoxModel` sequenciais por chamada | p95 não medido; só viewport PNG/main frame, cap 80 fixo ([`SOM.md`](SOM.md)). |
 | Backpressure (RA-STREAM): aplicado no CDP bounded/stats; RA-STREAM-05 **parcial** (`browse-cdp` network/console bounded + drop counters; `browse-bidi/src/capture.rs` ainda unbounded); RA-STREAM-07 **aplicado** (`StreamMetrics` com drop/coalesce counters, nunca silencioso) | RA-STREAM-01/02/03/04/06 em `f4312f1`; RA-STREAM-05/07 em `1f7f178` — não afirmar “sem unbounded de produção” enquanto `browse-bidi` seguir fora. |
 | P6-01 tells medidos, **mitigação não aplicada** | Baseline 1 host Chrome 159 (`e87932d`): `navigator.webdriver=true`, UA `HeadlessChrome`, `screen` 800×600, WebGL indisponível são tells; Flank mitiga só parte (UA/TZ/locale). Nenhum override/flag de mitigação foi aplicado — ver [`P6-01-HEADLESS-TELLS.md`](P6-01-HEADLESS-TELLS.md). |
 
@@ -140,7 +148,20 @@ headless próprio do teste (nunca o Chrome do operador) e não cobre MCP stdio.
   árvore via `protocol_send`, não pela tool `snapshot` (só `mode:"aria"`
   delega a ela). O scrub pós-chamada do relay (§2) continua valendo. O E2E real
   (`rowse_e2e.rs`) usa um canário em campo e asserta que ele não aparece no
-  output AX.
+  output AX. **Medições da Fase 3 (`a269f65`):** caps fail-closed `MAX_AX_NODES=20_000`
+  (árvore crua, antes de processar) e `MAX_AX_BYTES=2_000_000` (saída projetada antes
+  de serializar) → `ResourceExhausted` sem nó/valor; poda invariante focused/acionável
+  (proptest determinístico 300 árvores, `ax_props` 2 testes); `mode:"aria"` byte-idêntico
+  ao `snapshot` (Chrome real, canários); OOPIF/iframe **limitação medida**
+  (`ax_oopif_limitation`: iframe same-origin fora do AX principal; `snapshot`/`aria`
+  alcançam) — não prometer cobertura OOPIF. p95 5k nós: 375 ms O2 / 613 ms debug.
+  Detalhe em [`PERCEPTION.md`](PERCEPTION.md).
+- **SoM (`screenshot{som:true}`, P3-08, `30a189a`):** opção da tool `screenshot`
+  (default `false`), não tool nova; só viewport PNG; o mapa lê do AX apenas
+  `role`/`name`/`backendDOMNodeId` (nunca `value`/`valueText`) e `name` é truncado.
+  **B10 é a primeira chamada** antes de args/captura/AX: senha revelada → erro genérico,
+  sem imagem e sem mapa; re-mascarado volta. Testes: 6 `som` (5 Chrome real, canário
+  coberto) + 72 lib + 91 regressão.
 - **`imprint_save`/`imprint_clone` cifrados:** ChaCha20-Poly1305, nonce
   aleatório por save, AAD `{imprint_id}|{origin}|1`, `sha256` do ciphertext
   verificado antes de decifrar (chave errada ou adulteração de
@@ -163,12 +184,11 @@ headless próprio do teste (nunca o Chrome do operador) e não cobre MCP stdio.
   registrado no registry da aba para scrub. Saída `[hidden: 6 characters]`;
   erro de seed inválida é genérico, sem seed nem código. Flag OFF: a tool não
   é registrada (teste garante que `browse_page::tools()` não a contém).
-- **`request_flare`:** pausa visível é o `handoff` do relay por aba (irmãos
-  seguem). Um token single-use interno da `rowser-flare` é cunhado e verificado
-  na mesma chamada (chave process-local, bind raptor/tab/origin, TTL curto
-  clampado a 300 s) — **nunca retornado nem logado**, e é best-effort (falha de
-  mint não vaza nada nem derruba a chamada). Sem WebRTC/QUIC: transporte
-  deferido; ator de pausa da crate não wired.
+- **`request_flare` (`8304a9c`, p4-relay):** em aba Raptor usa o lease
+  `HumanControl` via `FlareActor` (card in-tab; irmãos seguem); o token fica
+  out-of-band e é descartado no fim — **nunca retornado nem logado**. Aba
+  não-Raptor/extensão usa o `handoff` legado. Sem WebRTC/QUIC: transporte
+  deferido; TTL token × pausa segue em aberto.
 - **`spawn_raptor`/`destroy_raptor`:** processo Chromium headless próprio por
   Raptor, DevTools em porta efêmera local (`--remote-debugging-port=0`, canal
   WS local sem TLS), perfil temporário único. Falha de launch ou da primeira
@@ -186,7 +206,11 @@ capability-mint falha fechado, SOCKS5/Digest/NTLM não medidos).
   sem JS arbitrário, sem CSS de nome/id da página; texto de `fill`/`type` nunca é
   ecoado em output/erro/log e não entra no secret registry da aba (segredo continua
   só em `vault_fill`/`fill_secret`/`vault_totp`). Lease gate inclui `act`,
-  `vault_fill` e `vault_totp` (`48805e8`).
+  `vault_fill` e `vault_totp` (`48805e8`). Round-trip medido `67d0eb5`:
+  **58/58 = 100%** dos nós acionáveis (16 roles, denominador contado, Chrome real
+  loopback) — fixture benigna, sem re-render; não promete a mesma taxa na web real.
+  Nenhum CSS/JS derivado da página: alvo por backend id e funções fixas em isolated
+  world.
 - **Telemetria do Pack sem segredo por construção (P1-13):** `rowser-pack` emite só
   ids Swarm (`hunt/raptor/browser_context/target/task`), outcome e duração — nenhum
   campo de texto livre; mensagem de executor/valor de página não tem como vazar
@@ -246,10 +270,13 @@ capability-mint falha fechado, SOCKS5/Digest/NTLM não medidos).
 ### 8.3 Campos sensíveis e B10
 
 - Campo `type=password` renderiza mascarado por padrão no browser.
-- **B10** (senha revelada bloqueia captura) é gate do relay (§2) e **não** está integrado ao
-  crate P0: o frame vem do screencast do driver, como no fallback atual. Antes de stream/gravar
-  em produção, a integração deve consultar o B10; não existe mascaramento de pixel "por conta"
-  (pixel não é redigido).
+- **B10** (senha revelada bloqueia captura) é gate do relay (§2). **Atualização p4-relay
+  (`8304a9c`):** o `rowser-stream` ganhou `FrameGate`; o relay injeta o guard B10 antes de
+  registrar e por frame (`stream_b10`, Chrome real) — mascarado flui, revelado não publica, re-mascarado
+  retoma. Limite restante: no screencast nativo o Chrome já compôs o frame internamente; o gate
+  limita a **publicação**, não a composição, e não existe mascaramento de pixel "por conta"
+  (pixel não é redigido). Custo por frame com alvo de senha registrado (roundtrips CDP) segue sem
+  contador.
 - O buffer de composição de IME nunca é ecoado em evento/log.
 
 ### 8.4 Limites honestos (crate mergeada; produto pendente)
@@ -260,10 +287,10 @@ capability-mint falha fechado, SOCKS5/Digest/NTLM não medidos).
 | 2ª conexão de operador | `auth` com controlador ativo → `busy` **sem gastar** o token; `resume` (ticket rotativo) substitui explicitamente o controlador, a conexão antiga recebe `substituted` e é fechada | política/UX por operador e auditoria de quem assumiu (H7-04) |
 | Humano desconecta | graça default 5 s: resume dentro dela continua `human_active`; sem resume → `failed` com outcome **`human_disconnected`**, credenciais revogadas e notifier | teste de caos de rede + retomada de `seq`/credit (H7-03) |
 | Expiração | timer real no servidor é autoritativo; checagens preguiçosas de clock (segundos) podem atrasar ~1 s | deadline único em ms, sem race |
-| `GatedTab` | cobre a superfície semântica `TabDriver` (provado nos testes do crate); as tools do relay usam o driver cru/`GuardedTabDriver`, então `protocol_send` e tools de escrita **não** são recusadas pelo lease nesta entrega | tool `human_control` wired no relay @ `3cc43c1`, mas fechar o caminho cru (`protocol_send`) no dispatch segue **pendente** (H7-09 parcial) |
+| `GatedTab` | cobre a superfície semântica `TabDriver` (provado nos testes do crate). **Atualização p4-relay @ `8304a9c`:** `GatedTab::protocol_send` checa o lease; o dispatch do relay recusa tools de página durante a pausa (allowlist mínima: `human_control`, `tabs`, `status`, `lease`, `destroy_raptor`) e `protocol_driver` recusa o CDP cru de ax/act/imprint (`protocol_send_gate`, Chrome real) | **resta** `execute` aninhado (page tools em processo, fora do dispatch) e o `GuardedTabDriver::protocol_send` do `browse-core` delegando; lane dona do core para fechar (H7-09 parcial) |
 | Transporte | WS loopback/JPEG, sem TLS; sem WebRTC/QUIC | ingress autenticado/WebRTC só com gatilho |
 | Captura | full screencast por default; `register_tab_cropped` usa `Page.captureScreenshot` com `clip` (piso do compositor ~46 ms, não é vídeo contínuo) | pipelining/medição de fps do crop (H7-02) |
-| `rowser-flare` | não usada (bind sem `challenge_id`); `HumanControl` tem token próprio | unificar token/ator (H7-14) |
+| `rowser-flare` | unificado ao `HumanControl` via `FlareActor` @ `8304a9c` (dono único do lease; `EventLog` é a trilha; token do flare out-of-band) | TTL token × pausa segue em aberto; sink de auditoria exportável pendente |
 
 O `handoff` por aba (§3) continua sendo o fallback operacional enquanto a fase 7 não estiver
 integrada; nada nesta seção liga capability/lease/registry por conta própria.

@@ -218,10 +218,12 @@ relay (RSS do Chromium é processo separado); `Bytes` por inércia.
   nunca panic; schema loose “may carry more keys”) e entram na suíte de
   conformance `mcp_protocol`/`tools/list` real — contagem nova sempre medida,
   nunca derivada em doc.
-- **Fase 2/3 token budget:** LA-P0-03 pendente é o gate — declarar **modelo-alvo
-  de tokens** + bench S3 (corpus AX ≥10 págs do P3-09 × `chars/4` ×
-  `tiktoken-rs` × HF `tokenizers`) antes de prometer número de tokens de
-  Hunt/AX snapshots. Hoje `maxTokens*4` continua heurística declarada.
+- **Fase 2/3 token budget:** **LA-P0-03 medido (2026-12-15, `2a20502`):** corpus AX de 12
+  páginas reais, mediana de redução **92,30%** em `o200k_base` (alvo **provisório** GPT-4o;
+  DeepSeek 1214 sem tokenizer público, decisão final = operador/cliente); `chars/4` vs `o200k`
+  no AX: erro mediano **42,88%** → **LA-P1-03 disparado** (>15%). Antes de prometer número de
+  tokens de Hunt/AX snapshots, o alvo precisa ser decidido e (se aceito o gatilho) o tokenizer
+  real adotado no budget de percepção. Hoje `maxTokens*4` segue heurística declarada.
 - **Fase 3+/produto:** FEFO/opencode/Claude/Codex consomem o mesmo server
   próprio; qualquer spike S1/S2 roda no harness S7 (eras, skills, surfaces
   `plain`/`execute`/`all`) com tabela go/no-go — sem paridade, não promove.
@@ -235,7 +237,7 @@ relay (RSS do Chromium é processo separado); `Bytes` por inércia.
 | rust-engines-research — [`RUST-ENGINES.md`](RUST-ENGINES.md), [`P6-01-HEADLESS-TELLS.md`](P6-01-HEADLESS-TELLS.md) | RA-ENG-01..08, S1–S6, P6-01/02/03 | crivo §3–§4 p/ qualquer troca de driver; baseline tells como régua | guardrail “não trocar engine” em imprint/clone | P6-01 formal → P6-02 (CEF 1º) → P6-03 operador | gatilho 2: >30% bloqueadas **ou** >100 Raptors/host inatingível | furar P6-03; spike com segredo/relay vivo |
 | rust-style-streaming-research — [`RUST-STYLE-STREAMING.md`](RUST-STYLE-STREAMING.md) | RA-STREAM-01..07, RA-PERF-01..06 | RA-STREAM-05 restante (`browse-bidi`) só se aceite exigir | canais limitados+contadores em store/clone/soak; `spawn_blocking` crypto/base64 | caps AX + pool RAII (RA-PERF-05/06) | Rayon ≥1,3×; `Bytes` com cópia eliminada; crossbeam/flume com caso MPMC | unbounded de evento; spawn por frame; lib sem bench |
 | rust-perf-lowlevel-research — [`RUST-PERF-LOWLEVEL.md`](RUST-PERF-LOWLEVEL.md) | PF-P0-01/02, PF-P1-01..08, PF-P2-01..08 | régua p/ ressalvas formais (não repetir soak 1 h) | PF-P0 baselines antes do soak 100 clones; `imprint_encrypt` nos benches | budgets AX (p95<500 ms/5k), caps, layout tipado | alloc/SIMD/io_uring/rkyv/shm só com perfil (PF-P2) | `unsafe`/alocador/io_uring sem medir; esperar RSS Chrome cair |
-| rust-llm-agents-research — [`RUST-LLM-AGENTS.md`](RUST-LLM-AGENTS.md) | LA-P0-01..05, LA-P1-01..06, LA-P2-01..04, S1–S7 | conformance `tools/list` real como evidência de superfície | `outputSchema` em `imprint_*`; testes `mcp_protocol` | LA-P0-03 modelo-alvo+bench S3 → tokenizer se erro>15% | spikes S1/S2 (≤1 SDK) só com paridade S7 | rmcp+SDK juntos; Candle/mistral no browser; cache semântico c/ página |
+| rust-llm-agents-research — [`RUST-LLM-AGENTS.md`](RUST-LLM-AGENTS.md) | LA-P0-01..05, LA-P1-01..06, LA-P2-01..04, S1–S7 | conformance `tools/list` real como evidência de superfície | `outputSchema` em `imprint_*`; testes `mcp_protocol` | LA-P0-03 **medido** (92,30% o200k; LA-P1-03 disparado) → tokenizer real só com alvo decidido | spikes S1/S2 (≤1 SDK) só com paridade S7 | rmcp+SDK juntos; Candle/mistral no browser; cache semântico c/ página |
 
 ## 8. Links
 

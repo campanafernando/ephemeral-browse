@@ -11,6 +11,12 @@
 > [`INTEGRATION.md`](INTEGRATION.md)).
 > **Flag OFF (default): nada muda —
 > 35 tools MCP com Labs off / 36 registradas, como abaixo.**
+>
+> **Atualização Fase 3 (2026-12-15):** nenhuma tool nova nas lanes P3-08..P3-11. A tool
+> `screenshot` ganhou só o param booleano `som` (default `false`; overlay numerado + mapa,
+> B10 antes da captura — [`SOM.md`](SOM.md)) e `ax_snapshot` manteve o `outputSchema` (descreve
+> só `mode:"ax"`; `compact`/`aria` são texto). Contagens **inalteradas e medidas**: OFF
+> 35/36 e ON 46/47 (Labs off/on) via `tools/list` real (LA-P0-04).
 
 ## 1. Superfícies
 
@@ -54,7 +60,7 @@ Total registrado 36 (35 com Labs off). `pdf` é Labs.
 | 22 | `emulate` | page (Flank parcial) | Flank (viewport/UA/geo/offline) | Timezone/locale recusados pela extensão; sem proxy. |
 | 23 | `webmcp` | page | Raptor | WebMCP; recusado com segredo na aba. |
 | 24 | `hitl` | page (Flare parcial) | Flare | Sessão HITL por tab (`start/frame/click/status/resume`), rect/crop. |
-| 25 | `screenshot` | capture | Raptor (captura) | Guarda de senha revelada (B10); scrubbing. |
+| 25 | `screenshot` | capture | Raptor (captura) | Guarda de senha revelada (B10); scrubbing; param `som` (default false, P3-08) desenha overlay numerado + mapa, só viewport PNG. |
 | 26 | `screenshot_diff` | capture | Raptor (captura) | Diff pixel; guarda B10. |
 | 27 | `pdf` | capture (Labs) | Raptor (captura) | Labs, off por default; recusado com segredo na aba. |
 | 28 | `network` | capture (rede) | Raptor (rede) | Captura/stop; stop semeia redaction do registry. |
