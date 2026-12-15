@@ -29,8 +29,8 @@ const CONTAINER_CHROME: &str = "/tmp/opencode/chrome/chrome-linux64/chrome";
 const PROBE_ENV: &str = "BROWSE_HUNT_PROBE";
 const SURFACE_PROBE: &str = "surface";
 const DEFAULT_NAMES: [&str; 6] = ["status", "tabs", "handoff", "demonstrate", "settings", "lease"];
-const ROWSE_RELAY_NAMES: [&str; 9] =
-    ["spawn_raptor", "destroy_raptor", "ax_snapshot", "act", "imprint_save", "imprint_clone", "request_flare", "vault_fill", "hunt"];
+const ROWSE_RELAY_NAMES: [&str; 10] =
+    ["spawn_raptor", "destroy_raptor", "ax_snapshot", "act", "imprint_save", "imprint_clone", "request_flare", "vault_fill", "hunt", "human_control"];
 
 fn chrome_available() -> bool {
     if std::env::var_os("OPENCODE_BROWSER_CHROME").is_some() {
@@ -129,7 +129,7 @@ async fn hunt_surface_flag_off_is_six_and_on_adds_hunt_with_its_schema() {
     assert_eq!(names, DEFAULT_NAMES, "flag OFF: exactly the six relay tools, no hunt");
 
     let rowse_names: Vec<String> = browse_relay::rowse_tools().iter().map(|tool| tool.spec().name).collect();
-    assert_eq!(rowse_names, ROWSE_RELAY_NAMES, "explicit Rowser registration appends hunt last");
+    assert_eq!(rowse_names, ROWSE_RELAY_NAMES, "explicit Rowser registration includes hunt and human_control");
 
     let hunt = browse_relay::rowse_tools().into_iter().find(|tool| tool.spec().name == "hunt").expect("hunt registered through rowse_tools()");
     let spec = hunt.spec();
