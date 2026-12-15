@@ -8,9 +8,10 @@
 //! reach an audit line through this API. Ids are validated log-safe tokens;
 //! the raw `jti`/tab ref are hashed on the way in and never stored.
 //!
-//! The relay-facing line helper lives in `browse-relay/src/log.rs`
-//! (`relay_audit`); wiring a record into the live `fill_secret` dispatch is a
-//! follow-up wave (see `docs/rowser/VAULT-AUDIT.md`).
+//! The relay-facing line helpers live in `browse-relay/src/log.rs`
+//! (`relay_audit`, plus the outcome helper the serve dispatch uses to emit a
+//! record for every `fill_secret`/`vault_fill`/`vault_totp` call; see
+//! `docs/rowser/VAULT-AUDIT.md`).
 
 use std::fmt;
 

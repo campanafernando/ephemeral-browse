@@ -32,10 +32,10 @@ use std::sync::Arc;
 /// Blind secret injection: logical `vault://` refs resolved inside the relay, values that never print or serialize, and
 /// a per-tab registry of filled values that tool output is scrubbed with.
 pub mod secrets {
-    use std::collections::HashSet;
     use std::sync::{Arc, Mutex};
 
     use async_trait::async_trait;
+    use rowser_vault::{RegistryError, ScopedSecretRegistry, SecretValue as VaultSecretValue};
     use serde_json::Value;
     use zeroize::Zeroize;
 
@@ -233,32 +233,70 @@ pub mod secrets {
         pub snapshot_ref: Option<String>,
     }
 
-    #[derive(Default)]
+    /// Storage scope's fixed Raptor component. Neither `TabState` nor the `Browser` trait exposes the
+    /// tab's Raptor id, so each per-tab registry instance holds exactly one scope whose Raptor component
+    /// is this stable key; isolation between tabs is by instance (one registry lives in each tab's
+    /// `TabState`) and by the scoped key inside the instance.
+    const REGISTRY_RAPTOR_SCOPE: &str = "tab";
+
     pub struct SecretRegistry {
-        values: Mutex<HashSet<String>>,
+        /// Zeroizing storage (P5-09 wiring): values live as `rowser_vault::SecretValue`s, wiped by
+        /// `clear`/`clear_tab` here or by `Drop` when the registry (with its tab) goes away. Memory-only:
+        /// a relay restart loses the entries and closes the scrub window until the next fill registers again.
+        scoped: ScopedSecretRegistry,
+        raptor_id: String,
+        tab_id: String,
         /// Password fields filled by `fill_secret` (B10): while one is shown in plain text (`type` not
         /// `password`), captures on this tab must refuse, because pixels are not scrubbed.
         password_targets: Mutex<Vec<PasswordTarget>>,
     }
 
+    impl Default for SecretRegistry {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+
     impl SecretRegistry {
         pub fn new() -> Self {
-            Self::default()
+            Self::for_scope(REGISTRY_RAPTOR_SCOPE, "tab")
         }
 
+        fn for_scope(raptor_id: &str, tab_id: &str) -> Self {
+            Self { scoped: ScopedSecretRegistry::new(), raptor_id: raptor_id.to_string(), tab_id: tab_id.to_string(), password_targets: Mutex::new(Vec::new()) }
+        }
+
+        fn for_tab(tab: TabId) -> Self {
+            Self::for_scope(REGISTRY_RAPTOR_SCOPE, &tab.to_string())
+        }
+
+        /// Registers `value` for scrubbing, best-effort (the preserved legacy signature): an empty value
+        /// or an exhausted quota is silently refused. Fill paths that must not type an unscrubbable secret
+        /// use [SecretRegistry::try_register] instead and fail closed on the error.
         pub fn register(&self, value: &str) {
-            if value.is_empty() {
-                return;
-            }
-            self.values.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(value.to_string());
+            let _ = self.try_register(value);
+        }
+
+        /// Registers `value`, failing closed with the scoped registry's typed error (empty value or quota
+        /// 64/tab) when it cannot be held for scrubbing. The error is a static label: it never carries the value.
+        pub fn try_register(&self, value: &str) -> Result<(), RegistryError> {
+            self.scoped.register(&self.raptor_id, &self.tab_id, VaultSecretValue::from(value))
+        }
+
+        /// Wipes every value held by this (per-tab) registry (zeroized in place before removal) plus its
+        /// remembered B10 password targets: the tab-close/eviction path. Returns how many values were wiped.
+        pub fn clear(&self) -> usize {
+            let wiped = self.scoped.clear_tab(&self.raptor_id, &self.tab_id).unwrap_or(0);
+            self.password_targets.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
+            wiped
         }
 
         pub fn is_empty(&self) -> bool {
-            self.values.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty()
+            self.scoped.is_empty()
         }
 
         pub fn values(&self) -> Vec<String> {
-            let mut values: Vec<String> = self.values.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().cloned().collect();
+            let mut values = self.scoped.values_text(&self.raptor_id, &self.tab_id).unwrap_or_default();
             values.sort();
             values
         }
@@ -293,7 +331,7 @@ pub mod secrets {
     /// value refuses instead of filling something it cannot scrub later.
     pub async fn tab_registry(ctx: &ToolContext, tab: TabId) -> anyhow::Result<Arc<SecretRegistry>> {
         let state = ctx.state(tab).await?;
-        Ok(state.get_or_insert(|| Arc::new(SecretRegistry::default())).await)
+        Ok(state.get_or_insert(|| Arc::new(SecretRegistry::for_tab(tab))).await)
     }
 
     /// The values registered for a tab, for the capture side that seeds its own redactor.

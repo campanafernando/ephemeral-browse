@@ -534,7 +534,7 @@ impl Tool for DestroyRaptorTool {
         }
     }
 
-    async fn call(&self, _ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
+    async fn call(&self, ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
         let relay = relay()?;
         let raptor_arg = match string(&args, "raptor_id") {
             Some(id) => Some(validate_raptor_id(&id)?),
@@ -573,6 +573,27 @@ impl Tool for DestroyRaptorTool {
         };
         // No human-control lease or durable journal entry outlives the Raptor it paused.
         crate::human_control::release_raptor(&relay, &raptor_id);
+        // Wipe the destroyed tab's secret registry now (zeroized, P5-09 wiring): the disconnect drops
+        // the tab right after, and the gone-tab retention must not keep filled values readable until
+        // eviction. The wipe is audited metadata-only (P5-10) when anything was held.
+        if let Some(tab) = tab
+            && let Ok(registry) = browse_core::secrets::tab_registry(&ctx, tab).await
+            && registry.clear() > 0
+        {
+            let session_id = crate::serve::SESSION
+                .try_with(|claim| match claim {
+                    crate::serve::SessionClaim::Valid(session) => Some(session.clone()),
+                    _ => None,
+                })
+                .ok()
+                .flatten();
+            crate::log::relay_vault_outcome(
+                rowser_vault::VaultAuditEvent::RegistryCleared,
+                Some(tab),
+                &crate::log::VaultAuditContext { raptor_id: Some(&raptor_id), session_id: session_id.as_deref(), ..Default::default() },
+                None,
+            );
+        }
         relay.disconnect_driver(&entry, true).await;
         Ok(json_output(json!({ "destroyed": true, "raptor_id": raptor_id, "tab": tab })))
     }

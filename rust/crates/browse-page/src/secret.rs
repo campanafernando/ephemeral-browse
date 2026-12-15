@@ -236,7 +236,9 @@ async fn fill_secret_with(ctx: ToolContext, args: Value, transform: Transform) -
             };
             let chars = value.chars();
             let registry = tab_registry(&c.ctx, c.page.tab()).await?;
-            registry.register(value.expose());
+            // Fail closed on a registry quota/error: never type a value this tab cannot scrub afterwards.
+            // The error is a static label (no value), safe to surface as-is.
+            registry.try_register(value.expose()).map_err(|error| anyhow!("{error}, so nothing was filled"))?;
 
             let label = fill_with_one_stale_retry(c, input, &spec, value.expose(), timeout, force, resolved.origins(), &registry, &expected_frame).await?;
             out.insert("ref".into(), json!(reference.to_string()));
@@ -482,7 +484,7 @@ impl BlindFillTarget for RaptorBlindFill<'_, '_, '_> {
 
     async fn register_for_scrub(&self, _tab: &str, value: &str) -> Result<(), FillError> {
         let registry = tab_registry(&self.c.ctx, self.c.page.tab()).await.map_err(|_| FillError::RegistryUnavailable)?;
-        registry.register(value);
+        registry.try_register(value).map_err(|_| FillError::RegistryUnavailable)?;
         Ok(())
     }
 

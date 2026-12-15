@@ -4,6 +4,10 @@
 > (`rowser-integration`), branch `p5-vault-res`. Commit local desta lane: ver
 > `git log -1 p5-vault-res` (report externo carrega o SHA). Sem push/deploy.
 > PT-BR; ids EN; sem segredo/PII.
+>
+> **Atualização `p5-wiring` (base `9533637`):** G1/G2 fechados no caminho vivo
+> (§2/§3). Commit local desta lane: ver `git log -1 p5-wiring` (report externo
+> carrega o SHA).
 
 ## 1. Estado medido @ `9d9e5f6` (antes desta lane)
 
@@ -44,6 +48,26 @@ escopo — ver gap G1):
   Raptor×Raptor, dedupe, `Debug` limpo, clear_tab/clear_raptor seletivos,
   valor irrecuperável após wipe), `registry_zeroize_drop_loses_everything`
   (shape pós-restart começa vazio), `registry_zeroize_rejects_bad_scope_and_empty_value_without_echo`.
+- **Wiring vivo (p5-wiring, G1 fechado):** `browse_core::secrets::SecretRegistry`
+  (`browse-core/src/lib.rs`) agora guarda os valores num `ScopedSecretRegistry`
+  por instância de aba (chave `(raptor_id="tab", tab_id)` — componente Raptor
+  fixo porque nem `TabState` nem o trait `Browser` expõem o Raptor da aba; o
+  isolamento entre abas é por instância no `TabState` + chave do escopo).
+  API pública intacta (`new/register/is_empty/values/redact_text/redact_value`,
+  `password_targets/remember/forget` B10, `tab_registry/tab_values`); as formas
+  de scrub `forms_of` (JSON/URL) seguem em `browse-core` sobre o novo
+  `ScopedSecretRegistry::values_text` (`registry.rs`). Novos na superfície do
+  registry vivo: `try_register` (fail-closed tipado: vazio/quota 64) e `clear()`
+  (`clear_tab` do escopo + alvos B10, zera antes de remover). `register()` legado
+  segue best-effort. Os fills (`fill_secret`/`vault_totp` e o adapter
+  `blind_fill`) usam `try_register` **antes** de digitar: quota estourada recusa
+  o fill com erro de label estático, sem o valor. Limpeza no close: o `Drop` do
+  registry (com o `TabState`) zera via `ScopedSecretRegistry`; o dispatch limpa
+  explicitamente no `tabs` close (`tab`/`tabs`) e o `destroy_raptor` limpa a aba
+  do Raptor antes do disconnect (§3). Prova:
+  `browse-relay/tests/vault_wiring.rs::vault_wiring_registry_scrubs_forms_isolates_tabs_quota_clear_and_b10`
+  + regressões `rowse-vault registry_zeroize`, `browse-page --lib` (secret/B10)
+  e `browse-core --lib`.
 
 ## 3. P5-10 — auditoria com ids Swarm (campos fechados)
 
@@ -71,11 +95,30 @@ escopo — ver gap G1):
   `audit_ids_rejects_extra_fields_and_bad_ids_without_echo`,
   `audit_ids_vault_unavailable_reason_and_backoff_are_metadata_only`
   (reason fechado + `RetryPolicy` dobrando/cap no nível de política).
-- **Wiring pendente (honesto):** `rowse.rs`/dispatch do `fill_secret` **não**
-  emite estes records ainda — `rowse.rs` é owned da lane paralela p3-core e
-  ficou intocado por contrato. A API (`VaultAuditRecord` + `relay_audit` +
-  `jti_hash` nas capabilities) está pronta p/ a wave seguinte plugar no
-  mint/fill. Não está fingido como fechado ponta-a-ponta.
+- **Wiring vivo (p5-wiring, G2 fechado):** o dispatch do relay
+  (`browse-relay/src/serve.rs::call_tool_with_session`, helper
+  `emit_vault_audit` + `crate::log::relay_vault_outcome`) emite um
+  `VaultAuditRecord` por desfecho de `fill_secret`, `vault_fill` e `vault_totp`
+  — sucesso (`vault.fill_succeeded`), erro do tool e recusas antecipadas
+  (argumento/tab inválido, lease, pausa humana, aba busy, tool não registrada)
+  como `vault.fill_refused` com `reason` do conjunto fechado mapeado por
+  substring estática do texto já scrubbed (nunca copiando o texto). Ids:
+  `session_id` da claim validada do header (presente só no caminho HTTP; o
+  `call_tool` público usa claim ausente), `raptor_id` derivado da chave do
+  driver direto da aba (`driver:cdp:<id>`) quando é aba Raptor, `tab_hash` do
+  id numérico, `hunt_id`/`imprint_id` só quando os argumentos já os carregam
+  (`hunt_id|huntId`, `imprint_id|imprintId` — nenhum produtor os emite hoje em
+  fill; não inventados). `jti_hash` fica **omitido** neste caminho: nenhum
+  `jti` chega ao dispatch (`ResolvedSecret` não o carrega; o mint vive no
+  resolver/painel) — o helper aceita o hash quando um caminho o tiver.
+  Ids fora do charset/limite do record são omitidos pelo setter, nunca ecoados
+  (sessão válida pode ter até 256 chars no core; >128 cai fora do audit).
+  O wipe de registry no close também é auditado (`vault.registry_cleared`):
+  `tabs` close no dispatch e `destroy_raptor` em `rowse.rs` (sessão da
+  task-local `SESSION`). Prova:
+  `vault_wiring.rs::vault_wiring_dispatch_and_helper_audit_lines_carry_ids_without_canary`
+  (relay real com stubs, arquivo de log real: 3 succeeded + 2 refused, zero
+  canário/valor/seed/código/ref nas linhas `vault_audit`) + `audit_ids` (4).
 
 ## 4. Parked (não iniciado, por contrato/decisão)
 
@@ -90,58 +133,80 @@ escopo — ver gap G1):
   `audit_ids`). Relay↔OpenBao real não exercitado (sem OpenBao vivo
   autorizado; relay nem instancia o cliente) — residual registrado.
 
-## 5. Evidência (gates desta lane)
+## 5. Evidência (gates da lane p5-wiring)
 
-Ambiente: `CARGO_TARGET_DIR=/tmp/opencode/target-p5-vault`, `HOME` de teste
-`/tmp/opencode/home-p5-vault`, `CARGO_BUILD_JOBS=2`, logs em
-`/tmp/opencode/p5-vault-logs/`. Base `9d9e5f6`.
+Ambiente: `CARGO_TARGET_DIR=/tmp/opencode/target-p5-wiring`, `HOME` de teste
+`/tmp/opencode/home-p5-wiring`, `CARGO_BUILD_JOBS=2`, logs em
+`/tmp/opencode/p5-wiring-logs/`. Base `9533637`. (Gates da lane p5-vault em
+`9d9e5f6`/`2f05c8d` seguem no seu report: 61 vault + 4 audit_ids.)
 
 | Gate | Comando | Resultado |
 |---|---|---|
 | F | `cargo fmt --all -- --check` | exit 0 (`fmt-check.log`) |
-| G1 | `cargo clippy -p rowser-vault -p browse-relay --all-targets --locked -- -D warnings` | exit 0 (`clippy.log`) |
-| T1 vault | `cargo test -p rowser-vault --locked -- --test-threads=1` | **61 passed / 0 failed** (52 unit + 3 `registry_zeroize` + 6 `rfc6238`) (`test-rowser-vault.log`) |
-| T1 audit | `cargo test -p browse-relay --test audit_ids --locked -- --test-threads=1` | **4 passed / 0 failed** (`test-audit-ids.log`) |
-| Regressão | `cargo test -p browse-relay --test rowse_tools --locked -- --test-threads=1` | **20 passed / 0 failed** (`test-rowsetools.log`) |
+| G1 | `cargo clippy -p browse-core -p browse-page -p browse-relay -p rowser-vault --all-targets --locked -- -D warnings` | exit 0 (`clippy.log`) |
+| T1 | `cargo test -p rowser-vault --locked -- --test-threads=1` | **61 passed / 0 failed** (52 unit + 3 `registry_zeroize` + 6 `rfc6238` + 0 doc) (`test-rowser-vault.log`) |
+| T1 | `cargo test -p browse-relay --test audit_ids --locked -- --test-threads=1` | **4 passed / 0 failed** (`test-audit-ids.log`) |
+| T1 | `cargo test -p browse-relay --test vault_wiring --locked -- --test-threads=1` | **2 passed / 0 failed** (`test-vault-wiring.log`) |
+| Regressão | `cargo test -p browse-relay --test rowse_tools --locked -- --test-threads=1` | **22 passed / 0 failed** (`test-rowsetools.log`) |
+| Regressão rig | `cargo test -p browse-relay --test rowse_e2e --locked -- --test-threads=1` (Chrome container próprio, sem outra lane rodando) | **1 passed / 0 failed** (`test-rowse-e2e.log`) |
+| Regressão | `cargo test -p browse-page --lib --locked -- --test-threads=1` | **114 passed / 0 failed** (secret/B10) (`test-browse-page-lib.log`) |
+| Extra | `cargo test -p browse-core --lib --locked` | **20 passed / 0 failed** (`test-browse-core-lib.log`) |
+| Extra | `cargo test -p browse-script --test execute_secret_guard --locked -- --test-threads=1` | **1 passed / 0 failed** (`test-execute-secret-guard.log`) |
 
-Sem Chrome/relay vivo/segredo real nesta lane (testes headless de crate +
-arquivo de log temporário próprio). Nenhum `unsafe` novo, nenhum
-`unwrap`/`expect` em produção, nenhuma lib nova, `Cargo.toml`/`Cargo.lock`
-intocados.
+Sem relay vivo do operador/segredo real/OpenBao vivo (relay de teste próprio
+na porta efêmera + Chrome headless container só no `rowse_e2e`). Nenhum
+`unsafe` novo, nenhum `unwrap`/`expect` em produção, nenhuma lib externa nova
+(só o path dep `browse-core -> rowser-vault`, já no workspace; `Cargo.lock`
++1 linha de edge). Nenhuma tool/schema novo: contagens OFF 35/36 e ON 46/47
+intactas por construção (diff sem spec/tool), com a superfície coberta pelos
+testes `rowse_tools`/`browse-page --lib` acima. Arquivos proibidos intocados:
+`browse-core/src/driver.rs`, `browse-relay/src/{browser,drivers,human_control}.rs`,
+`rowser-stream/**`, `rowser-flare/**`, docs fora deste arquivo.
 
 ## 6. Gaps / limitações / riscos
 
-- **G1 (P5-09 wiring):** o caminho vivo de scrub continua no
-  `browse_core::secrets::SecretRegistry` (`lib.rs:237`, `String`s sem
-  zeroize, escopo só-aba). `ScopedSecretRegistry` (Raptor+tab, zeroizing) é
-  a API substituta pronta, **não plugada**. Próxima wave: lane dona de
-  `browse-core`/`browse-page` troca o registro (ou adapta `tab_registry`)
-  consumindo `(raptor_id, tab_id)` + `clear_tab` no fechamento da aba.
-  Até lá, o risco herdado permanece: bytes de `String` podem sobreviver no
-  heap após free.
-- **G2 (P5-10 wiring):** nenhum record é emitido pelo dispatch vivo
-  (`rowse.rs` intocado). Ids Swarm (session/hunt/imprint) ainda não fluem
-  p/ o fill no relay; quando fluírem, plugar `relay_audit` no mint
-  (`jti_hash` já exposto) e no sucesso/recusa do fill.
+- **G1 (fechado na p5-wiring, residuais):** o caminho vivo usa
+  `ScopedSecretRegistry` (§2). Residuais honestos: (a) o componente Raptor da
+  chave é a constante `"tab"` por instância — sem um Raptor id no
+  `TabState`/`Browser`, um registry **compartilhado** `(raptor, tab)` com
+  `clear_raptor` real não foi ligado; o isolamento aba×aba vem da instância
+  por aba; (b) `values()` (API preservada) devolve cópias `String` em claro
+  para quem já semeia redatores (capture) — essas cópias transitórias não são
+  zeroized, como antes; o armazenamento scoped é zeroizing; (c) close por
+  grupo/idle e o cleanup de hunt não chamam `clear()` explicitamente (só
+  `tabs` close por `tab`/`tabs` e `destroy_raptor` o fazem) — nesses caminhos
+  o wipe acontece no `Drop` quando o `TabState` retido (gone-tab) é liberado;
+  (d) a listagem `tabs`/`status` agora scrubba com cada registry por vez (sem
+  cópia mesclada), removendo o acoplamento de quota entre abas.
+- **G2 (fechado na p5-wiring, residuais):** o dispatch emite por desfecho (§3).
+  Residuais: (a) `jti_hash` omitido — nenhum `jti` chega ao dispatch; (b)
+  `hunt_id`/`imprint_id` só quando os argumentos do fill já os carregam (hoje
+  nenhum produtor os emite nesse caminho); (c) calls internas via `execute`
+  não passam pelo dispatch do relay e não ganham a linha; (d) o `call_tool`
+  público (sem header) audita sem `session_id` — só o caminho HTTP grava a
+  claim; (e) o mapeamento de `reason` é best-effort por substring estática do
+  texto scrubbed (recusas fora dos padrões caem em `invalid_request`).
 - **G3:** hash truncado de 16 hex (64 bits) é correlação, não prova — colisão
   deliberada é possível em tese; suficiente p/ audit/log, não usar como
   autenticação.
-- **G4:** ids Swarm fora do charset `[A-Za-z0-9._:-]`/≤128 são recusados
-  (fail-closed); se um produtor emitir outro formato, a wave de wiring deve
-  normalizar antes, nunca afrouxar o log.
-- **G5:** quotas do registry são fixas (64/aba, 4096 escopos); estouro
-  recusa o registro (o fill que depender dele deve falhar fechado, a
-  desenhar na wave de wiring).
-- **G6:** `redact_text` do novo registry só trata valores UTF-8 válidos
-  (bytes não-UTF-8 não aparecem em texto); formulários JSON/URL-escaped
-  seguem cobertos hoje só pelo registry vivo do `browse-core`
-  (`forms_of`) — a troca do G1 precisa portar essa cobertura.
+- **G4:** ids Swarm fora do charset `[A-Za-z0-9._:-]`/≤128 são omitidos pelo
+  setter do audit (fail-closed); sessão OpenCode >128 chars (válida no core
+  até 256) não entra na linha `vault_audit`.
+- **G5 (desenhado na p5-wiring):** quota 64/aba do registry vivo; os fills a
+  recusam fail-closed antes de digitar (`try_register`). O `register()` legado
+  (testes, seedings) segue best-effort e pode recusar em silêncio — quem
+  depender de scrub garantido no caminho vivo deve usar `try_register`.
+- **G6 (fechado na p5-wiring):** `values_text` + `forms_of` do adapter cobrem
+  as formas JSON/URL no caminho vivo (provado em `vault_wiring`); valores
+  não-UTF-8 seguem impossíveis no registry de texto do core (`&str`).
 - **G7:** P5-07/P5-08 parked (§4); P6-03 intocado; Fase 5 **não** fechada.
 
 ## 7. Próximo passo
 
-Wave seguinte (lane relay/`rowse.rs` + `browse-core`): (1) plugar
-`ScopedSecretRegistry` no lugar do `HashSet<String>` vivo com `clear_tab` no
-close e cobertura `forms_of`; (2) emitir `VaultAuditRecord` no mint/fill via
-`relay_audit` com os quatro ids Swarm; (3) decidir P5-08 com o operador e
-credenciar P5-07 via `handoff` — sem reabrir nada aqui por conta própria.
+P5-09/P5-10 estão ligados no caminho vivo; o que resta é estrutural/fora
+desta lane: (1) um `raptor_id` fluindo no `TabState`/`Browser` permitiria a
+chave `(raptor, tab)` real + `clear_raptor`; (2) o mint trazer o `jti` ao
+dispatch (`ResolvedSecret`/contexto) ligaria o `jti_hash` na linha do fill;
+(3) audit também nos calls internos do `execute`; (4) decidir P5-08 com o
+operador e credenciar P5-07 via `handoff` — sem reabrir nada aqui por
+conta própria.
