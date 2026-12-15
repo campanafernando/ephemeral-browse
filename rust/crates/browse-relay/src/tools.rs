@@ -723,13 +723,19 @@ impl Tool for SettingsTool {
 }
 
 /// The relay's tools. They find the relay through the call, so they only work in the relay `serve` runs.
+/// The Rowser tools join only when `OPENCODE_BROWSER_ROWSER_TOOLS`/`ROWSER_TOOLS` is truthy (default off, so
+/// this stays exactly the six tools above); `browse_relay::rowse_tools()` registers them explicitly.
 pub fn tools() -> Vec<Arc<dyn Tool>> {
-    vec![
+    let mut tools: Vec<Arc<dyn Tool>> = vec![
         Arc::new(StatusTool),
         Arc::new(TabsTool),
         Arc::new(HandoffTool),
         Arc::new(DemonstrateTool),
         Arc::new(SettingsTool),
         Arc::new(LeaseTool),
-    ]
+    ];
+    if crate::rowse::rowse_enabled() {
+        tools.extend(crate::rowse::rowse_tools());
+    }
+    tools
 }
