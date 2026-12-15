@@ -89,29 +89,12 @@ fn audit_arg_id(arguments: &Value, snake: &str, camel: &str) -> Option<String> {
     arguments.get(snake).or_else(|| arguments.get(camel)).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string)
 }
 
-/// Maps a (already registry-scrubbed) fill refusal text onto the closed audit reason set. Only static
-/// substrings are matched; no text from the error is copied into the record.
-fn vault_reason_for_error(text: &str) -> rowser_vault::VaultAuditReason {
-    let lowered = text.to_ascii_lowercase();
-    if lowered.contains("secret registry") {
-        rowser_vault::VaultAuditReason::RegistryUnavailable
-    } else if lowered.contains("could not mint") || lowered.contains("capability") {
-        rowser_vault::VaultAuditReason::CapabilityRefused
-    } else if lowered.contains("not bound") || lowered.contains("frame changed") || lowered.contains("does not match") || lowered.contains("mismatch") {
-        rowser_vault::VaultAuditReason::TargetMismatch
-    } else if lowered.contains("no secret resolver") || lowered.contains("could not resolve") || lowered.contains("timed out") {
-        rowser_vault::VaultAuditReason::VaultUnavailable
-    } else {
-        rowser_vault::VaultAuditReason::InvalidRequest
-    }
-}
-
 /// Emits one closed `VaultAuditRecord` for a vault fill outcome (P5-10 wiring), through
 /// `crate::log::relay_vault_outcome`. Ids come only from context this dispatch owns: the validated
 /// session claim, the tab's direct Raptor driver key (`driver:cdp:<raptor_id>`) when the tab is a
-/// Raptor tab, and any caller-carried hunt/imprint id. `jti_hash` stays unset here: no `jti` reaches
-/// this dispatch (the mint lives inside the resolver and `ResolvedSecret` carries no `jti`), so the
-/// field is recorded only when a future path supplies one (see VAULT-AUDIT.md).
+/// Raptor tab, the hunt/imprint provenance recorded for that Raptor (or caller-carried arguments),
+/// and the capability `jti_hash` the fill recorded in its audit sink. The raw `jti`, capability and
+/// token never reach this function.
 fn emit_vault_audit(
     relay: &Arc<Relay>,
     name: &str,
@@ -121,32 +104,65 @@ fn emit_vault_audit(
     event: rowser_vault::VaultAuditEvent,
     reason: Option<rowser_vault::VaultAuditReason>,
 ) {
-    if !is_vault_fill_tool(name) && event != rowser_vault::VaultAuditEvent::RegistryCleared {
+    if !is_vault_fill_tool(name) && name != "execute" && event != rowser_vault::VaultAuditEvent::RegistryCleared {
         return;
     }
-    let raptor_id: Option<String> = tab.and_then(|tab| {
-        let st = relay.st();
-        let direct = st.tabs.get(&tab)?.direct()?;
-        direct.entry.key.strip_prefix("driver:cdp:").map(str::to_string)
-    });
+    let (raptor_id, provenance) = match tab {
+        Some(tab) => {
+            let st = relay.st();
+            match st.tabs.get(&tab).and_then(crate::relay::Tab::direct) {
+                Some(direct) => {
+                    let raptor_id = direct.entry.key.strip_prefix("driver:cdp:").map(str::to_string);
+                    let provenance = raptor_id.as_deref().and_then(|id| st.raptor_provenance.get(id).cloned()).unwrap_or_default();
+                    (raptor_id, provenance)
+                }
+                None => (None, crate::relay::RaptorProvenance::default()),
+            }
+        }
+        None => (None, crate::relay::RaptorProvenance::default()),
+    };
     let session_id = match session {
         SessionClaim::Valid(session) => Some(session.as_str()),
         _ => None,
     };
-    // `ids` supplies only the caller-carried hunt/imprint correlation (and a jti hash when a path
-    // ever has one); raptor/session always come from this dispatch's own context above.
+    // Arguments that already carry a hunt/imprint id win; otherwise the Raptor's real provenance
+    // names them. Never invented: an absent id stays absent.
     crate::log::relay_vault_outcome(
         event,
         tab,
         &crate::log::VaultAuditContext {
             raptor_id: raptor_id.as_deref(),
             session_id,
-            hunt_id: ids.hunt_id,
-            imprint_id: ids.imprint_id,
+            hunt_id: ids.hunt_id.or(provenance.hunt_id.as_deref()),
+            imprint_id: ids.imprint_id.or(provenance.imprint_id.as_deref()),
             jti_hash: ids.jti_hash,
         },
         reason,
     );
+}
+
+/// Wipes (zeroizes) and audits the secret registry of `tab`: the tab-close path for registries whose
+/// `TabState` outlives the tab in the relay's gone-tab retention. `raptor_id`/`hunt_id`/`imprint_id`
+/// are the scope captured before the tab closed (the live state no longer has them). Returns how many
+/// values were wiped; a line is written only when something was held.
+pub(crate) async fn clear_and_audit_closed_tab(
+    relay: &Arc<Relay>,
+    tab: i64,
+    raptor_id: Option<&str>,
+    hunt_id: Option<&str>,
+    imprint_id: Option<&str>,
+    session_id: Option<&str>,
+) -> usize {
+    let wiped = clear_tab_secret_registry(relay, tab).await;
+    if wiped > 0 {
+        crate::log::relay_vault_outcome(
+            rowser_vault::VaultAuditEvent::RegistryCleared,
+            Some(tab),
+            &crate::log::VaultAuditContext { raptor_id, session_id, hunt_id, imprint_id, jti_hash: None },
+            None,
+        );
+    }
+    wiped
 }
 
 /// Wipes (zeroizes) and forgets the secret registry of `tab`: the tab-close path for registries whose
@@ -890,13 +906,21 @@ pub async fn call_tool_with_session(
 ) -> Result<ToolOutput, (StatusCode, String)> {
     let logged_session = session.clone();
     // Vault audit emitter for this call (P5-10 wiring): hunt/imprint correlation captured once from
-    // the arguments (before they move into the call task), so every refusal site below audits alike.
+    // the arguments (before they move into the call task); the Raptor's recorded provenance fills
+    // them when the arguments don't carry them, and a fill's own audit sink adds the jti hash.
     let audit_hunt_id = audit_arg_id(&request.arguments, "hunt_id", "huntId");
     let audit_imprint_id = audit_arg_id(&request.arguments, "imprint_id", "imprintId");
-    let audit_ids = crate::log::VaultAuditContext { hunt_id: audit_hunt_id.as_deref(), imprint_id: audit_imprint_id.as_deref(), ..Default::default() };
     let audit_tool_name = request.name.clone();
-    let emit_vault = |tab: Option<i64>, event: rowser_vault::VaultAuditEvent, reason: Option<rowser_vault::VaultAuditReason>| {
-        emit_vault_audit(relay, &audit_tool_name, tab, &logged_session, &audit_ids, event, reason);
+    let emit_vault = |tab: Option<i64>, event: rowser_vault::VaultAuditEvent, reason: Option<rowser_vault::VaultAuditReason>, jti_hash: Option<&str>| {
+        emit_vault_audit(
+            relay,
+            &audit_tool_name,
+            tab,
+            &logged_session,
+            &crate::log::VaultAuditContext { hunt_id: audit_hunt_id.as_deref(), imprint_id: audit_imprint_id.as_deref(), jti_hash, ..Default::default() },
+            event,
+            reason,
+        );
     };
     let tool = relay.tools.read().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().find(|t| t.spec().name == request.name).cloned();
     let Some(tool) = tool else {
@@ -904,6 +928,7 @@ pub async fn call_tool_with_session(
             request.arguments.get("tab").and_then(Value::as_i64),
             rowser_vault::VaultAuditEvent::FillRefused,
             Some(rowser_vault::VaultAuditReason::CapabilityRefused),
+            None,
         );
         return Err((StatusCode::NOT_FOUND, format!("Unknown tool: {}", request.name)));
     };
@@ -919,6 +944,7 @@ pub async fn call_tool_with_session(
                 arguments.get("tab").and_then(Value::as_i64),
                 rowser_vault::VaultAuditEvent::FillRefused,
                 Some(rowser_vault::VaultAuditReason::InvalidRequest),
+                None,
             );
             return Ok(ToolOutput::error(message));
         }
@@ -930,7 +956,7 @@ pub async fn call_tool_with_session(
         let explicit_owner = arguments.get("owner").and_then(Value::as_str).map(str::trim).filter(|owner| !owner.is_empty()).map(str::to_string);
         if let Some(message) = crate::tools::lease_call_refusal(relay, &request.name, tab_id, &session, explicit_owner) {
             rlog!("tool.error", tool = request.name.clone(), tabId = tab_id, ms = 0, error = "lease refused");
-            emit_vault(Some(tab_id), rowser_vault::VaultAuditEvent::FillRefused, Some(rowser_vault::VaultAuditReason::CapabilityRefused));
+            emit_vault(Some(tab_id), rowser_vault::VaultAuditEvent::FillRefused, Some(rowser_vault::VaultAuditReason::CapabilityRefused), None);
             return Ok(ToolOutput::error(message));
         }
         // A human lease on the tab pauses the agent: every page-driving tool is refused here,
@@ -938,7 +964,7 @@ pub async fn call_tool_with_session(
         // own stream input and the in-tab card use the ungated raw driver, not this dispatch.
         if let Some(message) = crate::human_control::agent_pause_refusal(relay, &request.name, tab_id) {
             rlog!("tool.error", tool = request.name.clone(), tabId = tab_id, ms = 0, error = "paused for human");
-            emit_vault(Some(tab_id), rowser_vault::VaultAuditEvent::FillRefused, Some(rowser_vault::VaultAuditReason::CapabilityRefused));
+            emit_vault(Some(tab_id), rowser_vault::VaultAuditEvent::FillRefused, Some(rowser_vault::VaultAuditReason::CapabilityRefused), None);
             return Ok(ToolOutput::error(message));
         }
     }
@@ -959,29 +985,20 @@ pub async fn call_tool_with_session(
                 arguments.get("tab").and_then(Value::as_i64),
                 rowser_vault::VaultAuditEvent::FillRefused,
                 Some(rowser_vault::VaultAuditReason::CapabilityRefused),
+                None,
             );
             return Ok(ToolOutput::error(format!("{chosen} is busy: another call is running in that tab. Wait for it to finish, then try again.")));
         }
     }
     let tab = arguments.get("tab").and_then(Value::as_i64);
-    // Tabs a successful `tabs` close is about to drop, captured before `arguments` moves into the call:
-    // their secret registries are wiped explicitly below, because the gone-tab retention would otherwise
-    // keep the `TabState` (and its zeroizing storage) alive past the close. Group/idle closes name no
-    // tab here and rely on the registry's `Drop` when the state is finally released.
-    let closing_tabs: Vec<i64> = if request.name == "tabs" && arguments.get("action").and_then(Value::as_str) == Some("close") {
-        let mut ids: Vec<i64> = tab.into_iter().collect();
-        if let Some(Value::Array(list)) = arguments.get("tabs") {
-            ids.extend(list.iter().filter_map(Value::as_i64));
-        }
-        ids
-    } else {
-        Vec::new()
-    };
     let name = request.name.clone();
     let started = Instant::now();
     relay.inflight.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, InFlight { tool: name.clone(), tab, since: started });
     let declares_output = tool.spec().output_schema.is_some();
     let (start_tx, start_rx) = tokio::sync::oneshot::channel::<()>();
+    // Facts of every fill made by this call (the fill itself, or each one an `execute` ran): the sink
+    // is scoped around the tool task so inner calls in the same task report here too.
+    let fill_audit = browse_core::secrets::FillAuditSink::new();
     let task = tokio::spawn(RELAY.scope(
         relay.clone(),
         CALL.scope(
@@ -990,10 +1007,13 @@ pub async fn call_tool_with_session(
                 name.clone(),
                 CLIENT.scope(
                     client_pid,
-                    SESSION.scope(session, async move {
-                        let Ok(()) = start_rx.await else { anyhow::bail!("call cancelled before start") };
-                        tool.call(context, arguments).await
-                    }),
+                    SESSION.scope(
+                        session,
+                        browse_core::secrets::FILL_AUDIT.scope(fill_audit.clone(), async move {
+                            let Ok(()) = start_rx.await else { anyhow::bail!("call cancelled before start") };
+                            tool.call(context, arguments).await
+                        }),
+                    ),
                 ),
             ),
         ),
@@ -1039,6 +1059,8 @@ pub async fn call_tool_with_session(
             ToolOutput::error(format!("The tool failed: {join}"))
         }
     };
+    // Every fill fact the call collected (empty for tools that fill nothing).
+    let fill_facts = fill_audit.take();
     // Values filled by fill_secret into this call's tab (named in its arguments, or used by it) are scrubbed from
     // the result and its log line alike: the registry is per-tab, so another tab's output is untouched.
     let mut registry_found: Option<Arc<SecretRegistry>> = None;
@@ -1071,24 +1093,22 @@ pub async fn call_tool_with_session(
             }
         }
     }
-    // P5-10 wiring: one closed audit line per vault fill outcome, success or refusal alike. The error
-    // text is only substring-matched onto the closed reason set; nothing from it reaches the record.
+    // P5-10 wiring: one closed audit line per vault fill outcome, success or refusal alike. The
+    // reason and jti hash come from the fill's own audit facts (decided at the refusal point), never
+    // from the error text; an `execute` audits each inner fill it ran.
     if is_vault_fill_tool(&name) {
+        let fact = fill_facts.last();
+        let jti_hash = fact.and_then(|fact| fact.jti_hash.as_deref());
         if output.is_error {
-            let text: String =
-                output.content.iter().filter_map(|c| if let Content::Text { text } = c { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join(" ");
-            emit_vault(tab, rowser_vault::VaultAuditEvent::FillRefused, Some(vault_reason_for_error(&text)));
+            let reason = fact.and_then(|fact| fact.reason).unwrap_or(rowser_vault::VaultAuditReason::InvalidRequest);
+            emit_vault(tab, rowser_vault::VaultAuditEvent::FillRefused, Some(reason), jti_hash);
         } else {
-            emit_vault(tab, rowser_vault::VaultAuditEvent::FillSucceeded, None);
+            emit_vault(tab, rowser_vault::VaultAuditEvent::FillSucceeded, None, jti_hash);
         }
-    }
-    // A successful tabs close: zeroize its tabs' registries now (and audit the wipe) instead of
-    // leaving the values in the retained gone-tab state until eviction.
-    if !output.is_error {
-        for closing in &closing_tabs {
-            if clear_tab_secret_registry(relay, *closing).await > 0 {
-                emit_vault(Some(*closing), rowser_vault::VaultAuditEvent::RegistryCleared, None);
-            }
+    } else if name == "execute" {
+        for fact in &fill_facts {
+            let event = if fact.reason.is_some() { rowser_vault::VaultAuditEvent::FillRefused } else { rowser_vault::VaultAuditEvent::FillSucceeded };
+            emit_vault(fact.tab.or(tab), event, fact.reason, fact.jti_hash.as_deref());
         }
     }
     if output.is_error {
@@ -1258,11 +1278,21 @@ pub(crate) async fn reap_idle(relay: &Arc<Relay>, direct_ttl: Option<Duration>) 
     }
     for (tab, owner, direct) in idle {
         rlog!("tab.reaped", tabId = tab, owner = owner.name());
+        // The scope is captured before the tab goes, so the wipe audit still names the Raptor.
+        let (raptor_id, hunt_id, imprint_id) = {
+            let st = relay.st();
+            let raptor_id =
+                st.tabs.get(&tab).and_then(|entry| entry.direct()).and_then(|direct| direct.entry.key.strip_prefix("driver:cdp:").map(str::to_string));
+            let provenance = raptor_id.as_deref().and_then(|id| st.raptor_provenance.get(id)).cloned().unwrap_or_default();
+            (raptor_id, provenance.hunt_id, provenance.imprint_id)
+        };
         if direct {
             let _ = relay.close_or_release_why(tab, "idle").await;
         } else {
             let _ = relay.detach_tab(tab, "idle").await;
         }
+        // No session: this sweep is the relay's own, not a caller's.
+        clear_and_audit_closed_tab(relay, tab, raptor_id.as_deref(), hunt_id.as_deref(), imprint_id.as_deref(), None).await;
     }
 }
 

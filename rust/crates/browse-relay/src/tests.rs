@@ -1785,12 +1785,17 @@ async fn close_takes_idle_tabs_and_whole_groups() {
     let token = h.handle.token().to_string();
     let browser = h.handle.browser();
     let tidy = browser.open_tab(None, &grouped("tidy")).await.unwrap().tab;
+    // A value registered in the tab's registry (what a fill leaves) is wiped when the group closes it.
+    let context = ToolContext { browser: Arc::new(browser.clone()), file_roots: Vec::new() };
+    let tidy_registry = browse_core::secrets::tab_registry(&context, tidy).await.unwrap();
+    tidy_registry.try_register("CANARY-group-close-value").unwrap();
     let started = std::time::Instant::now();
     let (_, cleaned) =
         http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "group": "tidy", "idleMinutes": 0 } })))
             .await;
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(text(&cleaned)["closed"], json!([tidy]), "{cleaned}");
+    assert!(tidy_registry.is_empty(), "a group/idle close wipes the tab's secret registry");
     assert!(seen.commands("tabs.remove").iter().any(|c| c["params"]["tabId"] == tidy));
     // idleMinutes alone picks no tabs: closing needs explicit ids or a group.
     let (_, refused) =
@@ -1799,13 +1804,17 @@ async fn close_takes_idle_tabs_and_whole_groups() {
     assert!(refused["content"][0]["text"].as_str().is_some_and(|t| t.contains("Say which tabs to close")), "{refused}");
     // Tabs used just now aren't idle for a minute.
     let fresh = browser.open_tab(None, &grouped("tidy")).await.unwrap().tab;
+    let fresh_registry = browse_core::secrets::tab_registry(&context, fresh).await.unwrap();
+    fresh_registry.try_register("CANARY-group-close-value-2").unwrap();
     let (_, kept) =
         http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "group": "tidy", "idleMinutes": 1 } })))
             .await;
     assert_eq!(text(&kept)["closed"], json!([]), "{kept}");
+    assert!(!fresh_registry.is_empty(), "a tab that was not closed keeps its registry");
     let (_, group) =
         http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "group": "tidy" } }))).await;
     assert_eq!(text(&group)["closed"], json!([fresh]), "{group}");
+    assert!(fresh_registry.is_empty(), "the whole-group close wipes the registry too");
 }
 
 #[tokio::test]

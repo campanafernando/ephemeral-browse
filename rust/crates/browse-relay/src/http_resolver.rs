@@ -177,16 +177,23 @@ impl HttpSecretResolver {
         frame_origin: Option<String>,
         mint: Option<(String, Option<String>)>,
         capability_ctx: Option<(String, String)>,
-    ) -> Result<(String, Vec<String>)> {
+    ) -> Result<(String, Vec<String>, Option<String>)> {
         // Capability carriage: one mint per resolve, before the adapter call,
         // bound to this ref/origin/tab/fh. The mint answer (a credential for
         // <=120 s) is never logged and never appears in an error.
         let mut capability_header: Option<String> = None;
+        let mut jti_hash: Option<String> = None;
         if let Some((tab, fh)) = &capability_ctx {
             let (mint_url, mint_token) =
                 mint.ok_or_else(|| anyhow!("secret capability is enabled but no mint endpoint is configured, so nothing was filled"))?;
             let origin = frame_origin.clone().ok_or_else(|| anyhow!("secret capability needs a frame origin to bind, so nothing was filled"))?;
-            capability_header = Some(Self::mint_blocking(mint_url, mint_token, timeout, &reference, &origin, tab, fh)?);
+            // The mint failure is typed: the fill classifies it as a capability refusal without reading text.
+            let capability = Self::mint_blocking(mint_url, mint_token, timeout, &reference, &origin, tab, fh)
+                .map_err(|_| anyhow::Error::new(browse_core::secrets::SecretResolveError::CapabilityRefused))?;
+            // Correlation only: the payload's `jti` becomes its 16-hex hash; the raw jti and the
+            // capability itself stay out of every record, log, error and Debug.
+            jti_hash = capability_jti_hash(&capability);
+            capability_header = Some(capability);
         }
         let mut body_value = json!({ "ref": reference, "frame_origin": frame_origin });
         if let Some((tab, fh)) = &capability_ctx {
@@ -216,7 +223,7 @@ impl HttpSecretResolver {
             .limit(MAX_BODY)
             .read_to_string()
             .map_err(|_| anyhow!("the secret resolver answer was not readable text, so nothing was filled"))?;
-        parse_answer(&text)
+        parse_answer(&text).map(|(value, origins)| (value, origins, jti_hash))
     }
 
     /// Asks the panel mint endpoint for one capability. Any non-answer fails
@@ -349,12 +356,28 @@ impl HttpSecretResolver {
         let mint = self.capability.mint_url.clone().map(|mint_url| (mint_url, self.capability.mint_token.clone()));
         let reference_text = reference.to_string();
         let frame_origin = frame_origin.map(str::to_string);
-        let (value, origins) =
+        let (value, origins, jti_hash) =
             tokio::task::spawn_blocking(move || Self::resolve_blocking(url, bearer, timeout, reference_text, frame_origin, mint, capability_ctx))
                 .await
                 .map_err(|_| anyhow!("the secret resolver call failed, so nothing was filled"))??;
-        ResolvedSecret::new(SecretValue::new(value)?, origins)
+        ResolvedSecret::new(SecretValue::new(value)?, origins)?.with_jti_hash(jti_hash.as_deref())
     }
+}
+
+/// The `jti` correlation hash of a minted capability `v1.<payload>.<mac>`: the payload is
+/// base64url JSON, and the hash is computed only when it decodes, parses and carries a non-empty
+/// string `jti`. Anything absent or malformed yields None (never invented, never an error), and
+/// the raw `jti`, capability or token is never returned, logged or put into an error.
+fn capability_jti_hash(capability: &str) -> Option<String> {
+    use base64::Engine as _;
+    let payload = capability.strip_prefix("v1.")?.split('.').next()?;
+    if payload.is_empty() {
+        return None;
+    }
+    let decoded = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(payload.trim_end_matches('=')).ok()?;
+    let parsed: Value = serde_json::from_slice(&decoded).ok()?;
+    let jti = parsed.get("jti")?.as_str().filter(|jti| !jti.is_empty())?;
+    Some(rowser_vault::jti_hash(jti))
 }
 
 #[cfg(test)]
@@ -688,8 +711,13 @@ mod tests {
             .with_capability_context("tab-7", "0123456789abcdef");
         let reference = SecretRef::parse("vault://team/app/password").unwrap();
         let error = resolver.resolve_in_context(&reference, Some("https://app.example")).await.unwrap_err();
-        assert!(format!("{error:#}").contains("capability mint"), "{error:#}");
+        assert!(format!("{error:#}").contains("capability"), "{error:#}");
         assert!(!format!("{error:#}").contains(CAPABILITY), "{error:#}");
+        assert_eq!(
+            error.downcast_ref::<browse_core::secrets::SecretResolveError>(),
+            Some(&browse_core::secrets::SecretResolveError::CapabilityRefused),
+            "the mint failure is typed so the fill classifies it without reading text"
+        );
         assert_eq!(mint.requests().len(), 1);
         assert!(adapter.requests().is_empty(), "a refused mint must not reach the adapter");
     }
@@ -747,6 +775,50 @@ mod tests {
         let error = resolver.resolve_with_context(&reference, Some("https://app.example"), Some(&context)).await.unwrap_err();
         assert!(!format!("{error:#}").contains(CAPABILITY), "{error:#}");
         assert!(adapter.requests().is_empty(), "a context that cannot be minted never reaches the adapter");
+    }
+
+    #[test]
+    fn capability_jti_hash_reads_only_the_mint_payload_never_the_capability() {
+        use base64::Engine as _;
+        const JTI: &str = "s3cr3t-jti-canary-value";
+        let encode = |value: &Value| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(value.to_string());
+        let capability = format!("v1.{}.bWFj", encode(&json!({ "jti": JTI, "exp": 1893456000 })));
+        let hash = capability_jti_hash(&capability).expect("a payload with a jti hashes");
+        assert_eq!(hash, rowser_vault::jti_hash(JTI));
+        assert_eq!(hash.len(), 16);
+        assert!(hash.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        let shown = format!("{hash:?}");
+        assert!(!shown.contains(JTI));
+        assert!(!shown.contains(&capability));
+
+        // Absent/malformed payloads are omitted, never invented and never an error.
+        assert!(capability_jti_hash("v2.abc.def").is_none(), "not a v1 capability");
+        assert!(capability_jti_hash("v1.%%%.mac").is_none(), "not base64url");
+        assert!(capability_jti_hash(&format!("v1.{}.mac", encode(&json!({ "sub": "x" })))).is_none(), "no jti");
+        assert!(capability_jti_hash(&format!("v1.{}.mac", encode(&json!({ "jti": "" })))).is_none(), "empty jti");
+        assert!(capability_jti_hash(&format!("v1.{}.mac", encode(&json!({ "jti": 7 })))).is_none(), "non-string jti");
+        assert!(capability_jti_hash(&format!("v1.{}.mac", encode(&json!("not an object")))).is_none(), "payload is not an object");
+    }
+
+    #[tokio::test]
+    async fn minted_capability_jti_reaches_the_resolved_secret_as_hash_only() {
+        use base64::Engine as _;
+        const JTI: &str = "CANARY-jti-in-the-mint-payload";
+        let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(json!({ "jti": JTI }).to_string());
+        let capability = format!("v1.{payload}.c2ln");
+        let mint_answer = json!({ "capability": capability }).to_string();
+        let mint = FakeServer::start(move |_| http_response(200, &mint_answer)).await;
+        let adapter = FakeServer::start(|_| http_response(200, &ok_body())).await;
+        let resolver = HttpSecretResolver::new(adapter.url.clone(), None).unwrap().with_capability_mint(mint.url.clone(), None).unwrap();
+        let reference = SecretRef::parse("vault://team/app/password").unwrap();
+        let context = SecretResolveContext { tab: "tab-9".into(), field_hash: "89abcdef01234567".into() };
+        let resolved = resolver.resolve_with_context(&reference, Some("https://app.example"), Some(&context)).await.unwrap();
+        assert_eq!(resolved.jti_hash(), Some(rowser_vault::jti_hash(JTI).as_str()));
+        // The capability and the raw jti never reach Debug (the value stays redacted too).
+        let debug = format!("{resolved:?}");
+        assert!(!debug.contains(JTI), "{debug}");
+        assert!(!debug.contains(&capability), "{debug}");
+        assert!(!debug.contains("fake-canary-value"), "{debug}");
     }
 
     #[test]

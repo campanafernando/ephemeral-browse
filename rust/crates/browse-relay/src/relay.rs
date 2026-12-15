@@ -353,6 +353,15 @@ pub struct KnownBrowser {
     pub name: String,
 }
 
+/// Swarm provenance of a Rowser Raptor: the hunt or imprint that spawned it, recorded when it does
+/// and dropped when the Raptor is destroyed. Only real ids flow here (never invented); it is what a
+/// later vault audit names when the tool arguments don't carry them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RaptorProvenance {
+    pub hunt_id: Option<String>,
+    pub imprint_id: Option<String>,
+}
+
 #[derive(Default)]
 pub struct HandshakeStats {
     pub pairing_failures: u32,
@@ -638,6 +647,8 @@ pub struct State {
     pub restorable: HashMap<String, PersistedTab>,
     pub gone: VecDeque<GoneTab>,
     pub tombstones: HashMap<String, String>,
+    /// Raptor id → the hunt/imprint that spawned it (real provenance for the vault audit).
+    pub raptor_provenance: HashMap<String, RaptorProvenance>,
     pub handshake: HandshakeStats,
     pub presented: HashMap<i64, Presented>,
     pub last_activity: Instant,
@@ -1051,6 +1062,7 @@ impl Relay {
                 restorable: HashMap::new(),
                 gone: VecDeque::new(),
                 tombstones: HashMap::new(),
+                raptor_provenance: HashMap::new(),
                 handshake: HandshakeStats::default(),
                 presented: HashMap::new(),
                 last_activity: Instant::now(),

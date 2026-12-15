@@ -12,11 +12,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use browse_core::secrets::{
-    CAPABILITY_ENV, PasswordTarget, ResolvedSecret, SecretRef, SecretRegistry, SecretResolveContext, SecretResolver, SecretValue, capability_flag_on,
-    tab_registry,
+    CAPABILITY_ENV, FillAuditToken, PasswordTarget, ResolvedSecret, SecretRef, SecretRegistry, SecretResolveContext, SecretResolver, SecretValue,
+    begin_fill_audit, capability_flag_on, finish_fill_audit, refuse_fill_audit, retry_fill_audit, tab_registry,
 };
 use browse_core::{TabId, ToolContext, ToolOutput, sha256_hex};
-use rowser_vault::{BlindFillTarget, CapabilityGate, FieldIdentity, FillError, FillOutcome, FillRequest, ResolvedFillSecret, SecretValue as VaultSecretValue};
+use rowser_vault::{
+    BlindFillTarget, CapabilityGate, FieldIdentity, FillError, FillOutcome, FillRequest, ResolvedFillSecret, SecretValue as VaultSecretValue, VaultAuditReason,
+};
 use serde_json::{Value, json};
 
 use crate::actions;
@@ -120,15 +122,18 @@ async fn capability_context(c: &Ctx, element: &Element, frame_origin: Option<&st
 
 /// Resolve exactly once, with the capability context when the flag built one. A context on a resolver
 /// without capability support refuses before any resolve -- never a headerless fill under the flag. The
-/// resolver's own error text is never forwarded: it may carry the value it failed on.
+/// resolver's own error text is never forwarded: it may carry the value it failed on. Each refusal
+/// records its closed audit reason at the point it is decided.
 async fn resolve_once(
     resolver: &Arc<dyn SecretResolver>,
     reference: &SecretRef,
     frame_origin: Option<&str>,
     context: Option<&SecretResolveContext>,
     bound: Duration,
+    audit: Option<FillAuditToken>,
 ) -> Result<ResolvedSecret> {
     if context.is_some() && !resolver.supports_capability_context() {
+        refuse_fill_audit(audit, VaultAuditReason::CapabilityRefused);
         bail!("could not mint a secret capability for {reference}, so nothing was filled");
     }
     let outcome = tokio::time::timeout(bound, async {
@@ -140,8 +145,19 @@ async fn resolve_once(
     .await;
     match outcome {
         Ok(Ok(resolved)) => Ok(resolved),
-        Ok(Err(_)) => bail!("could not resolve {reference}: the resolver failed, so nothing was filled"),
-        Err(_) => bail!("could not resolve {reference} within {} ms: the resolver timed out, so nothing was filled", bound.as_millis()),
+        Ok(Err(error)) => {
+            // Typed failures classify structurally; anything else is the resolver being unavailable.
+            let reason = match error.downcast_ref::<browse_core::secrets::SecretResolveError>() {
+                Some(browse_core::secrets::SecretResolveError::CapabilityRefused) => VaultAuditReason::CapabilityRefused,
+                _ => VaultAuditReason::VaultUnavailable,
+            };
+            refuse_fill_audit(audit, reason);
+            bail!("could not resolve {reference}: the resolver failed, so nothing was filled");
+        }
+        Err(_) => {
+            refuse_fill_audit(audit, VaultAuditReason::VaultUnavailable);
+            bail!("could not resolve {reference} within {} ms: the resolver timed out, so nothing was filled", bound.as_millis());
+        }
     }
 }
 
@@ -181,24 +197,34 @@ async fn fill_secret_with(ctx: ToolContext, args: Value, transform: Transform) -
         Transform::Raw => "fill_secret",
         Transform::Totp(_) => "vault_totp",
     };
+    // One audit fact per fill attempt, updated in place: the relay dispatch emits it as a closed
+    // `VaultAuditRecord` line (also for fills made inside `execute`), or nothing outside the relay.
+    let audit = begin_fill_audit(args.get("tab").and_then(Value::as_i64));
     // Parse first: an invalid ref or a missing target refuses before the page is touched and before any resolve.
-    let (reference, spec) = parse_secret_args_for(&args, tool)?;
+    let (reference, spec) = parse_secret_args_for(&args, tool).map_err(|error| refused(error, audit, VaultAuditReason::InvalidRequest))?;
     let resolver = ctx.browser.secret_resolver().ok_or_else(|| {
         let cause = ctx.browser.secret_resolver_error().map(|error| format!(": {error}")).unwrap_or_default();
-        anyhow!("no secret resolver is configured{cause}, so {reference} cannot be filled; nothing was filled")
+        refused(
+            anyhow!("no secret resolver is configured{cause}, so {reference} cannot be filled; nothing was filled"),
+            audit,
+            VaultAuditReason::VaultUnavailable,
+        )
     })?;
-    let c = open_input(&ctx, &args, tool).await?;
+    let c = open_input(&ctx, &args, tool).await.map_err(|error| refused(error, audit, VaultAuditReason::InvalidRequest))?;
     let timeout = timeout_arg(&args, crate::tools::ACTION_TIMEOUT_MS);
     let force = bool_arg(&args, "force");
     run_action(&c, AfterOptions::default(), move |c, input, out| {
         Box::pin(async move {
             // Target first, then the tab check on that element's frame: an invalid target or a refused frame means
             // the resolver is never called.
-            let first = target::resolve(&c.page, &c.tab_state, &spec, ResolveOptions { timeout, act: true }).await?;
+            let first = target::resolve(&c.page, &c.tab_state, &spec, ResolveOptions { timeout, act: true })
+                .await
+                .map_err(|error| refused(error, audit, VaultAuditReason::InvalidRequest))?;
             // The frame generation captured before the resolve (TOCTOU): the fill-time re-check refuses on a flip.
-            let (frame_url, generation) = frame_url_generation(&c.page, &first.element)?;
+            let (frame_url, generation) =
+                frame_url_generation(&c.page, &first.element).map_err(|error| refused(error, audit, VaultAuditReason::TargetMismatch))?;
             let expected_frame = (first.element.frame.clone(), generation);
-            check_target(c, &frame_url, &[]).await?;
+            check_target(c, &frame_url, &[]).await.map_err(|error| refused(error, audit, VaultAuditReason::TargetMismatch))?;
 
             // Capability path (SS3): with the flag on, this fill must carry a
             // panel-minted capability bound to (ref, frame origin, tab,
@@ -211,17 +237,22 @@ async fn fill_secret_with(ctx: ToolContext, args: Value, transform: Transform) -
             let frame_origin = origin_of(&frame_url);
             let context = if capability_enabled() {
                 if !resolver.supports_capability_context() {
+                    refuse_fill_audit(audit, VaultAuditReason::CapabilityRefused);
                     bail!("could not mint a secret capability for {reference}, so nothing was filled");
                 }
-                Some(capability_context(c, &first.element, frame_origin.as_deref(), &reference).await?)
+                Some(
+                    capability_context(c, &first.element, frame_origin.as_deref(), &reference)
+                        .await
+                        .map_err(|error| refused(error, audit, VaultAuditReason::CapabilityRefused))?,
+                )
             } else {
                 None
             };
 
             // Resolve exactly once, even if the fill below retries on a stale element.
-            let resolved = resolve_once(&resolver, &reference, frame_origin.as_deref(), context.as_ref(), bound).await?;
+            let resolved = resolve_once(&resolver, &reference, frame_origin.as_deref(), context.as_ref(), bound, audit).await?;
             // Pair binding: the ref's own origins must include this frame's origin, not only the tab allowlist.
-            check_target(c, &frame_url, resolved.origins()).await?;
+            check_target(c, &frame_url, resolved.origins()).await.map_err(|error| refused(error, audit, VaultAuditReason::TargetMismatch))?;
 
             // The value that will be typed: the resolved secret, or a TOTP code derived from it. The code
             // lives in its own zeroizing SecretValue and the resolved seed is zeroized when `resolved`
@@ -230,17 +261,21 @@ async fn fill_secret_with(ctx: ToolContext, args: Value, transform: Transform) -
             let value = match transform {
                 Transform::Raw => resolved.value(),
                 Transform::Totp(time_unix) => {
-                    code = totp_code_value(resolved.value().expose(), time_unix)?;
+                    code = totp_code_value(resolved.value().expose(), time_unix).map_err(|error| refused(error, audit, VaultAuditReason::InvalidRequest))?;
                     &code
                 }
             };
             let chars = value.chars();
-            let registry = tab_registry(&c.ctx, c.page.tab()).await?;
+            let registry = tab_registry(&c.ctx, c.page.tab()).await.map_err(|error| refused(error, audit, VaultAuditReason::RegistryUnavailable))?;
             // Fail closed on a registry quota/error: never type a value this tab cannot scrub afterwards.
             // The error is a static label (no value), safe to surface as-is.
-            registry.try_register(value.expose()).map_err(|error| anyhow!("{error}, so nothing was filled"))?;
+            registry
+                .try_register(value.expose())
+                .map_err(|error| refused(anyhow!("{error}, so nothing was filled"), audit, VaultAuditReason::RegistryUnavailable))?;
 
-            let label = fill_with_one_stale_retry(c, input, &spec, value.expose(), timeout, force, resolved.origins(), &registry, &expected_frame).await?;
+            let label =
+                fill_with_one_stale_retry(c, input, &spec, value.expose(), timeout, force, resolved.origins(), &registry, &expected_frame, audit).await?;
+            finish_fill_audit(audit, resolved.jti_hash());
             out.insert("ref".into(), json!(reference.to_string()));
             out.insert("target".into(), label);
             out.insert("filled".into(), json!(format!("[hidden: {chars} characters]")));
@@ -248,6 +283,13 @@ async fn fill_secret_with(ctx: ToolContext, args: Value, transform: Transform) -
         })
     })
     .await
+}
+
+/// Records the closed audit reason at a refusal point (when a dispatch sink is in scope) and returns the
+/// error unchanged: the reason is decided by the failure's kind, never by its text.
+fn refused(error: anyhow::Error, audit: Option<FillAuditToken>, reason: VaultAuditReason) -> anyhow::Error {
+    refuse_fill_audit(audit, reason);
+    error
 }
 
 /// The secret ref and the target spec from `fill_secret` arguments. The vault ref rides in `secret_ref`, or in
@@ -322,11 +364,15 @@ async fn fill_attempt(
     force: bool,
     origins: &[String],
     expected_frame: &(String, u64),
+    audit: Option<FillAuditToken>,
 ) -> Result<(Value, Option<PasswordTarget>)> {
-    let resolved = target::resolve(&c.page, &c.tab_state, spec, ResolveOptions { timeout, act: true }).await?;
-    let kind = c.page.call_element(&resolved.element, "kind", vec![], false).await?;
+    let resolved = target::resolve(&c.page, &c.tab_state, spec, ResolveOptions { timeout, act: true })
+        .await
+        .map_err(|error| refused(error, audit, VaultAuditReason::InvalidRequest))?;
+    let kind = c.page.call_element(&resolved.element, "kind", vec![], false).await.map_err(|error| refused(error, audit, VaultAuditReason::InvalidRequest))?;
     match kind.as_str().unwrap_or("other") {
         "checkbox" | "radio" | "select" | "select-multiple" | "file" => {
+            refuse_fill_audit(audit, VaultAuditReason::InvalidRequest);
             bail!("fill_secret fills text fields, not a {} ({})", kind.as_str().unwrap_or("other"), target_label(spec, &resolved.label))
         }
         _ => {}
@@ -335,27 +381,40 @@ async fn fill_attempt(
     let live = c.page.call_element(&resolved.element, "inputState", vec![], false).await.unwrap_or(Value::Null);
     let password_target = live.get("type").and_then(Value::as_str) == Some("password");
     let deadline = Instant::now() + timeout;
-    actions::wait_editable(&c.page, &resolved, deadline, force).await?;
-    let resolved = actions::ensure_reachable(&c.page, &c.tab_state, input, spec, deadline, force).await?;
+    actions::wait_editable(&c.page, &resolved, deadline, force).await.map_err(|error| refused(error, audit, VaultAuditReason::InvalidRequest))?;
+    let resolved = actions::ensure_reachable(&c.page, &c.tab_state, input, spec, deadline, force)
+        .await
+        .map_err(|error| refused(error, audit, VaultAuditReason::InvalidRequest))?;
     // Re-check at fill time on the element actually about to be filled: a navigation since the first check (or a
     // re-resolution onto another frame) refuses here, still before any fill call. The generation captured before
     // the resolve must still match: a new document in the same frame (even at the same URL) is a different page
     // than the one that was checked, so it refuses too (TOCTOU).
-    let (frame_url, generation) = frame_url_generation(&c.page, &resolved.element)?;
+    let (frame_url, generation) = frame_url_generation(&c.page, &resolved.element).map_err(|error| refused(error, audit, VaultAuditReason::TargetMismatch))?;
     if generation != expected_frame.1 || resolved.element.frame != expected_frame.0 {
+        refuse_fill_audit(audit, VaultAuditReason::TargetMismatch);
         bail!("the field's frame changed while the secret was being resolved, so nothing was filled");
     }
-    check_target(c, &frame_url, origins).await?;
+    check_target(c, &frame_url, origins).await.map_err(|error| refused(error, audit, VaultAuditReason::TargetMismatch))?;
     let label = target_label(spec, &resolved.label);
-    let state = c.page.call_element(&resolved.element, "fill", vec![v(text)], true).await?;
+    let state =
+        c.page.call_element(&resolved.element, "fill", vec![v(text)], true).await.map_err(|error| refused(error, audit, VaultAuditReason::InvalidRequest))?;
     match state.as_str() {
         Some("needsinput") => {
-            if c.page.call_element(&resolved.element, "isFocused", vec![], false).await?.as_bool() != Some(true) {
+            let focused = c
+                .page
+                .call_element(&resolved.element, "isFocused", vec![], false)
+                .await
+                .map_err(|error| refused(error, audit, VaultAuditReason::InvalidRequest))?;
+            if focused.as_bool() != Some(true) {
+                refuse_fill_audit(audit, VaultAuditReason::InvalidRequest);
                 bail!("{} did not take focus (it may be disabled, hidden, covered or not editable), so nothing was typed", label);
             }
-            input.insert_text(text).await?;
+            input.insert_text(text).await.map_err(|error| refused(error, audit, VaultAuditReason::InvalidRequest))?;
         }
-        Some("error:notconnected") => bail!("{} was removed from the page while filling it", label),
+        Some("error:notconnected") => {
+            refuse_fill_audit(audit, VaultAuditReason::InvalidRequest);
+            bail!("{} was removed from the page while filling it", label);
+        }
         _ => {}
     }
     let target = password_target.then(|| {
@@ -379,18 +438,22 @@ async fn fill_with_one_stale_retry(
     origins: &[String],
     registry: &Arc<SecretRegistry>,
     expected_frame: &(String, u64),
+    audit: Option<FillAuditToken>,
 ) -> Result<Value> {
     let mut attempt = 0;
     loop {
         attempt += 1;
-        match fill_attempt(c, input, spec, text, timeout, force, origins, expected_frame).await {
+        match fill_attempt(c, input, spec, text, timeout, force, origins, expected_frame, audit).await {
             Ok((label, password_target)) => {
                 if let Some(target) = password_target {
                     registry.remember_password_target(target);
                 }
                 return Ok(label);
             }
-            Err(error) if attempt == 1 && (crate::page::is_stale(&error) || error.to_string().contains("navigated or re-rendered")) => continue,
+            Err(error) if attempt == 1 && (crate::page::is_stale(&error) || error.to_string().contains("navigated or re-rendered")) => {
+                retry_fill_audit(audit);
+                continue;
+            }
             Err(error) => return Err(scrub_error(registry, error)),
         }
     }
@@ -682,6 +745,7 @@ mod tests {
     enum ResolverMode {
         Value { canary: String, origins: Vec<String> },
         Fail(String),
+        Typed(browse_core::secrets::SecretResolveError),
         Hang,
     }
 
@@ -709,6 +773,7 @@ mod tests {
             match &self.mode {
                 ResolverMode::Value { canary, origins } => Ok(ResolvedSecret::new(SecretValue::new(canary.clone())?, origins.clone())?),
                 ResolverMode::Fail(message) => Err(anyhow!("{message}")),
+                ResolverMode::Typed(kind) => Err(anyhow::Error::new(*kind)),
                 ResolverMode::Hang => {
                     tokio::time::sleep(Duration::from_secs(60)).await;
                     unreachable!()
@@ -749,6 +814,19 @@ mod tests {
                 context.field_hash.clone(),
             ));
             ResolvedSecret::new(SecretValue::new(CANARY)?, vec!["https://app.example".to_string()])
+        }
+    }
+
+    /// A resolver whose answer carries a capability jti correlation hash: the fill must hand only the
+    /// hash to the audit sink, never the raw jti it stands for.
+    struct JtiResolver {
+        jti_hash: String,
+    }
+
+    #[async_trait]
+    impl SecretResolver for JtiResolver {
+        async fn resolve(&self, _reference: &SecretRef) -> anyhow::Result<ResolvedSecret> {
+            ResolvedSecret::new(SecretValue::new(CANARY)?, vec!["https://app.example".to_string()])?.with_jti_hash(Some(&self.jti_hash))
         }
     }
 
@@ -1422,6 +1500,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn fill_secret_records_the_capability_jti_hash_in_the_audit_sink() {
+        const JTI: &str = "s3cr3t-jti-canary-value";
+        let hash = rowser_vault::jti_hash(JTI);
+        let resolver = Arc::new(JtiResolver { jti_hash: hash.clone() });
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver), "password", "ok", false, None, false);
+        let sink = browse_core::secrets::FillAuditSink::new();
+        let output =
+            browse_core::secrets::FILL_AUDIT.scope(sink.clone(), call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" }))).await;
+        assert!(!output.is_error, "{}", output_text(&output));
+        let facts = sink.take();
+        assert_eq!(facts.len(), 1, "one fact per fill");
+        assert_eq!(facts[0].tab, Some(1));
+        assert_eq!(facts[0].jti_hash.as_deref(), Some(hash.as_str()));
+        assert!(facts[0].reason.is_none());
+        // The raw jti never enters the sink or the output.
+        assert!(!format!("{facts:?}").contains(JTI));
+        assert!(!output_text(&output).contains(JTI));
+        assert!(sink.is_empty(), "take drains the sink");
+    }
+
+    #[tokio::test]
+    async fn fill_refusals_record_structural_reasons_in_the_audit_sink() {
+        // The reason is decided by the failure's kind at its refusal point, not derived from the text.
+        type Case = (&'static str, Option<Arc<dyn SecretResolver>>, Value, VaultAuditReason);
+        let cases: Vec<Case> = vec![
+            (
+                "ref bound to another origin",
+                Some(FakeResolver::value(CANARY, &["https://other.example"])),
+                json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" }),
+                VaultAuditReason::TargetMismatch,
+            ),
+            ("no resolver configured", None, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" }), VaultAuditReason::VaultUnavailable),
+            (
+                "capability mint refused (typed, no text matching)",
+                Some(Arc::new(FakeResolver {
+                    calls: Mutex::new(Vec::new()),
+                    mode: ResolverMode::Typed(browse_core::secrets::SecretResolveError::CapabilityRefused),
+                })),
+                json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" }),
+                VaultAuditReason::CapabilityRefused,
+            ),
+            ("no target given", None, json!({ "tab": 1, "secret_ref": REF }), VaultAuditReason::InvalidRequest),
+        ];
+        for (label, resolver, args, expected) in cases {
+            let harness = setup("https://app.example/", None, &["https://app.example"], resolver, "password", "ok", false, None, false);
+            let sink = browse_core::secrets::FillAuditSink::new();
+            let output = browse_core::secrets::FILL_AUDIT.scope(sink.clone(), call_fill_secret(&harness, args)).await;
+            assert!(output.is_error, "{label}: {}", output_text(&output));
+            let facts = sink.take();
+            assert_eq!(facts.len(), 1, "{label}");
+            assert_eq!(facts[0].reason, Some(expected), "{label}");
+            assert!(facts[0].jti_hash.is_none(), "{label}");
+        }
+    }
+
+    #[tokio::test]
     async fn resolver_errors_never_reach_the_output() {
         // T-RES-09/11: a resolver error carrying the canary is mapped to a generic refusal.
         let resolver = Arc::new(FakeResolver { calls: Mutex::new(Vec::new()), mode: ResolverMode::Fail(format!("backend exploded with {CANARY}")) });
@@ -1795,7 +1929,7 @@ mod tests {
         let reference = SecretRef::parse(REF).unwrap();
         let context = SecretResolveContext { tab: "1".to_string(), field_hash: "68a7ef36bcf4f203".to_string() };
 
-        let resolved = resolve_once(&dyn_resolver, &reference, Some("https://app.example"), Some(&context), Duration::from_secs(5)).await.unwrap();
+        let resolved = resolve_once(&dyn_resolver, &reference, Some("https://app.example"), Some(&context), Duration::from_secs(5), None).await.unwrap();
         assert_eq!(resolved.value().expose(), CANARY);
         assert_eq!(
             resolver.contexts.lock().unwrap().clone(),
@@ -1805,7 +1939,7 @@ mod tests {
         assert_eq!(resolver.legacy_calls.load(Ordering::SeqCst), 0);
 
         // Flag-off shape: no context, legacy delegation, recorded nowhere new.
-        resolve_once(&dyn_resolver, &reference, Some("https://app.example"), None, Duration::from_secs(5)).await.unwrap();
+        resolve_once(&dyn_resolver, &reference, Some("https://app.example"), None, Duration::from_secs(5), None).await.unwrap();
         assert_eq!(resolver.legacy_calls.load(Ordering::SeqCst), 1);
         assert_eq!(resolver.contexts.lock().unwrap().len(), 1);
     }
@@ -1818,7 +1952,7 @@ mod tests {
         let dyn_resolver: Arc<dyn SecretResolver> = fake.clone();
         let reference = SecretRef::parse(REF).unwrap();
         let context = SecretResolveContext { tab: "1".to_string(), field_hash: "68a7ef36bcf4f203".to_string() };
-        let error = resolve_once(&dyn_resolver, &reference, Some("https://app.example"), Some(&context), Duration::from_secs(5)).await.unwrap_err();
+        let error = resolve_once(&dyn_resolver, &reference, Some("https://app.example"), Some(&context), Duration::from_secs(5), None).await.unwrap_err();
         assert!(format!("{error:#}").contains("could not mint a secret capability"), "{error:#}");
         assert!(!format!("{error:#}").contains(CANARY), "{error:#}");
         assert!(fake.calls().is_empty(), "an incapable resolver is never called under the flag");

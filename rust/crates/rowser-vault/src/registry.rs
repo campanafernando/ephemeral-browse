@@ -173,6 +173,22 @@ impl ScopedSecretRegistry {
             })
             .unwrap_or_default())
     }
+
+    /// Runs `read` over the UTF-8 text of exactly this scope's entries while the registry lock is
+    /// held. The texts are borrowed, never copied out, so a caller that derives escaped spellings
+    /// (JSON/URL forms) does not first materialize clear-text `String` copies of the secrets
+    /// themselves; whatever it derives is its own to zeroize. Non-UTF-8 entries are skipped (they
+    /// cannot appear in tool text).
+    pub fn with_text_values<R>(&self, raptor_id: &str, tab_id: &str, read: impl FnOnce(&[&str]) -> R) -> Result<R, RegistryError> {
+        validate_scope(raptor_id, "raptor_id")?;
+        validate_scope(tab_id, "tab_id")?;
+        let scopes = self.lock();
+        let texts: Vec<&str> = scopes
+            .get(&(raptor_id.to_string(), tab_id.to_string()))
+            .map(|entries| entries.iter().filter_map(|value| std::str::from_utf8(value.expose_secret()).ok()).filter(|text| !text.is_empty()).collect())
+            .unwrap_or_default();
+        Ok(read(&texts))
+    }
 }
 
 impl Default for ScopedSecretRegistry {
@@ -246,5 +262,22 @@ mod tests {
         let shown = format!("{error} {error:?}");
         assert!(!shown.contains(CANARY), "{shown}");
         assert_eq!(error, RegistryError::InvalidScope("raptor_id"));
+    }
+
+    #[test]
+    fn registry_with_text_values_borrows_entries_without_copying_them_out() {
+        let registry = ScopedSecretRegistry::new();
+        registry.register("raptor-1", "tab-1", SecretValue::from(CANARY)).unwrap();
+        let seen = registry
+            .with_text_values("raptor-1", "tab-1", |values| {
+                // Borrowed UTF-8 text of the zeroizing entries: nothing was copied out.
+                assert_eq!(values, [CANARY]);
+                values.len()
+            })
+            .unwrap();
+        assert_eq!(seen, 1);
+        // An empty scope reads as no values; an invalid scope fails with a static label.
+        assert_eq!(registry.with_text_values("raptor-1", "tab-2", |values| values.len()).unwrap(), 0);
+        assert_eq!(registry.with_text_values("", "tab-1", |_| ()).unwrap_err(), RegistryError::InvalidScope("raptor_id"));
     }
 }

@@ -118,6 +118,16 @@ fn audit_ids_rejects_extra_fields_and_bad_ids_without_echo() {
 }
 
 #[test]
+fn audit_ids_accepts_a_core_valid_session_between_129_and_256_chars() {
+    // browse_core::valid_session_id accepts up to 256 bytes; the audit used to drop anything over 128.
+    let session = "s".repeat(200);
+    let record = VaultAuditRecord::new(VaultAuditEvent::FillSucceeded).with_session_id(&session).unwrap();
+    let line = record.render();
+    assert!(line.contains(&format!("session_id={session}")), "{line}");
+    assert!(VaultAuditRecord::new(VaultAuditEvent::FillSucceeded).with_session_id(&"s".repeat(257)).is_err());
+}
+
+#[test]
 fn audit_ids_vault_unavailable_reason_and_backoff_are_metadata_only() {
     // Cheap local backoff proof (policy-level; the fake-vault retry loop is
     // covered by `openbao_retries_with_backoff_and_then_succeeds` in-crate).

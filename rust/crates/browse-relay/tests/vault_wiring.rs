@@ -24,6 +24,8 @@ const CANARY: &str = "CANARY-p@ss w0rd";
 const OTHER: &str = "OTHER-tab-canary-value";
 const DISPATCH_CANARY: &str = "CANARY-dispatch-error-value";
 const CANARY_JTI: &str = "s3cr3t-jti-canary-value";
+const FILL_JTI_HASH: &str = "0123456789abcdef";
+const INNER_JTI_HASH: &str = "fedcba9876543210";
 
 // ---------------------------------------------------------------------------
 // G1: live registry over ScopedSecretRegistry
@@ -66,6 +68,10 @@ impl Browser for FakeBrowser {
     async fn read_only(&self, _tab: TabId) -> bool {
         false
     }
+    /// Tab 7 is a named Rowser Raptor; tab 8 is not (extension/profile shape).
+    fn raptor_id(&self, tab: TabId) -> Option<String> {
+        (tab == 7).then(|| "r-7".to_string())
+    }
 }
 
 #[tokio::test]
@@ -74,6 +80,8 @@ async fn vault_wiring_registry_scrubs_forms_isolates_tabs_quota_clear_and_b10() 
     let ctx = browser.ctx();
 
     let reg7 = tab_registry(&ctx, 7).await.unwrap();
+    // G1-a: the live registry is keyed by the tab's real Raptor, with "tab" only as the fallback.
+    assert_eq!(reg7.raptor_id(), "r-7");
     reg7.try_register(CANARY).unwrap();
     reg7.register("4821");
     reg7.register("say \"hi\"");
@@ -83,12 +91,15 @@ async fn vault_wiring_registry_scrubs_forms_isolates_tabs_quota_clear_and_b10() 
     let encoded = browse_core::secrets::encode_uri_component(CANARY);
     assert_eq!(reg7.redact_text(&format!("q={encoded}")), "q=[redacted]");
     assert_eq!(reg7.redact_text(r#"{"note":"say \"hi\""}"#), r#"{"note":"[redacted]"}"#);
+    // Every occurrence is replaced in place (no per-form whole-text copy leaks the old buffer unzeroized).
+    assert_eq!(reg7.redact_text(&format!("{CANARY} then {CANARY}")), "[redacted] then [redacted]");
     let mut structured = json!({ "value": CANARY, "pin": 4821 });
     reg7.redact_value(&mut structured);
     assert_eq!(structured, json!({ "value": "[redacted]", "pin": "[redacted]" }));
 
     // Isolation: tab 8 sees neither tab 7's values nor its scrubbing, and vice versa.
     let reg8 = tab_registry(&ctx, 8).await.unwrap();
+    assert_eq!(reg8.raptor_id(), "tab", "a tab that is not a named Raptor keeps the fallback scope");
     assert!(reg8.is_empty());
     assert_eq!(reg8.redact_text(CANARY), CANARY);
     assert!(tab_values(&ctx, 8).await.is_empty());
@@ -127,6 +138,13 @@ async fn vault_wiring_registry_scrubs_forms_isolates_tabs_quota_clear_and_b10() 
     assert_eq!(reg7.redact_text(CANARY), CANARY);
     assert!(reg7.password_targets().is_empty(), "clear forgets remembered password targets too");
 
+    // clear_raptor is the Raptor-wide wipe used when a Raptor is destroyed: it clears the scope and B10.
+    reg7.try_register(CANARY).unwrap();
+    reg7.remember_password_target(PasswordTarget { frame: "main".to_string(), generation: 2, selector: Some("#pw".to_string()), snapshot_ref: None });
+    assert_eq!(reg7.clear_raptor(), 1);
+    assert!(reg7.is_empty() && reg7.password_targets().is_empty());
+    assert_eq!(reg7.redact_text(CANARY), CANARY);
+
     // Drop releases the registry (its scoped storage zeroizes on drop; the rowser-vault
     // registry_zeroize suite proves the wipe itself).
     let weak = {
@@ -151,10 +169,14 @@ impl Drop for Scratch {
 }
 
 /// A stub fill tool: success answers the blind-fill shape, failure answers an
-/// error carrying a canary (the audit line must never carry it).
+/// error carrying a canary (the audit line must never carry it). It records its
+/// audit facts exactly like a real fill does (begin, then finish/refuse), so the
+/// dispatch must use the recorded reason and jti hash, never the error text.
 struct StubFill {
     name: &'static str,
     fail: bool,
+    jti_hash: Option<&'static str>,
+    reason: Option<VaultAuditReason>,
 }
 
 #[async_trait]
@@ -163,11 +185,34 @@ impl Tool for StubFill {
         ToolSpec { name: self.name.to_string(), description: "stub".into(), input_schema: json!({ "type": "object", "properties": {} }), output_schema: None }
     }
     async fn call(&self, _ctx: ToolContext, _args: Value) -> anyhow::Result<ToolOutput> {
+        let token = browse_core::secrets::begin_fill_audit(Some(7));
+        if let Some(reason) = self.reason {
+            browse_core::secrets::refuse_fill_audit(token, reason);
+        }
         if self.fail {
-            Ok(ToolOutput::error(format!("could not resolve vault://team/app/password: the resolver failed ({DISPATCH_CANARY})")))
+            Ok(ToolOutput::error(format!("could not mint a capability: the secret registry is unavailable ({DISPATCH_CANARY})")))
         } else {
+            browse_core::secrets::finish_fill_audit(token, self.jti_hash);
             Ok(ToolOutput::text("[hidden: 7 characters]"))
         }
+    }
+}
+
+/// A stub `execute`: records two inner fill facts (one success with a jti hash, one refusal) the way
+/// fills made by a script in the same task would, and returns success.
+struct StubExecute;
+
+#[async_trait]
+impl Tool for StubExecute {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec { name: "execute".into(), description: "stub".into(), input_schema: json!({ "type": "object", "properties": {} }), output_schema: None }
+    }
+    async fn call(&self, _ctx: ToolContext, _args: Value) -> anyhow::Result<ToolOutput> {
+        let filled = browse_core::secrets::begin_fill_audit(Some(11));
+        browse_core::secrets::finish_fill_audit(filled, Some(INNER_JTI_HASH));
+        let refused = browse_core::secrets::begin_fill_audit(Some(12));
+        browse_core::secrets::refuse_fill_audit(refused, VaultAuditReason::RegistryUnavailable);
+        Ok(ToolOutput::text("script ran"))
     }
 }
 
@@ -177,9 +222,9 @@ async fn vault_wiring_dispatch_and_helper_audit_lines_carry_ids_without_canary()
     let scratch = Scratch(std::env::temp_dir().join(format!("browse-vault-wiring-{}-{nanos}", std::process::id())));
     let paths = Paths::rooted(scratch.0.join("browse"));
     let tools: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(StubFill { name: "fill_secret", fail: false }),
-        Arc::new(StubFill { name: "vault_fill", fail: false }),
-        Arc::new(StubFill { name: "vault_totp", fail: true }),
+        Arc::new(StubFill { name: "fill_secret", fail: false, jti_hash: Some(FILL_JTI_HASH), reason: None }),
+        Arc::new(StubFill { name: "vault_fill", fail: false, jti_hash: None, reason: None }),
+        Arc::new(StubFill { name: "vault_totp", fail: true, jti_hash: None, reason: Some(VaultAuditReason::TargetMismatch) }),
     ];
     let options = browse_relay::ServeOptions { port: Some(0), paths, version: "0.0.0-test".into(), firefox: None, ..Default::default() };
     let handle = browse_relay::start(options, tools).await.expect("the test relay starts");
@@ -241,9 +286,14 @@ async fn vault_wiring_dispatch_and_helper_audit_lines_carry_ids_without_canary()
     for line in &succeeded {
         assert!(!line.contains("reason="), "{line}");
     }
-    // The dispatch refusal maps onto the closed reason set from a static substring, never the error text.
-    assert!(refused_lines.iter().any(|line| line.contains("reason=vault_unavailable")), "{logged}");
+    // The fill's own audit fact carries the jti hash (never the raw jti): only the fill_secret line has one.
+    let jti_lines = succeeded.iter().filter(|line| line.contains(&format!("jti_hash={FILL_JTI_HASH}"))).count();
+    assert_eq!(jti_lines, 1, "one line carries the recorded jti hash: {logged}");
+    // The dispatch refusal uses the reason recorded at the refusal point (TargetMismatch), not the
+    // error text: that text mentions the registry and a capability, which a substring map would misread.
+    assert!(refused_lines.iter().any(|line| line.contains("reason=target_mismatch")), "{logged}");
     assert!(refused_lines.iter().any(|line| line.contains("reason=registry_unavailable")), "{logged}");
+    assert!(!logged.contains("reason=capability_refused"), "the text is not the source of the reason: {logged}");
 
     // The helper line carries every Swarm id and the jti hash (never the raw jti/tab).
     let helper_line = succeeded.iter().find(|line| line.contains("raptor_id=")).expect("the helper line");
@@ -258,4 +308,39 @@ async fn vault_wiring_dispatch_and_helper_audit_lines_carry_ids_without_canary()
     let error = VaultAuditRecord::from_field_pairs(&[("event", "vault.fill_succeeded"), ("secret", CANARY)]).unwrap_err();
     assert_eq!(error, AuditError::UnknownField);
     assert!(!format!("{error} {error:?}").contains(CANARY));
+}
+
+#[tokio::test]
+async fn vault_wiring_execute_audits_each_inner_fill_once_without_its_own_line() {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|elapsed| elapsed.as_nanos()).unwrap_or_default();
+    let scratch = Scratch(std::env::temp_dir().join(format!("browse-vault-execute-{}-{nanos}", std::process::id())));
+    let paths = Paths::rooted(scratch.0.join("browse"));
+    let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(StubExecute)];
+    let options = browse_relay::ServeOptions { port: Some(0), paths, version: "0.0.0-test".into(), firefox: None, ..Default::default() };
+    let handle = browse_relay::start(options, tools).await.expect("the test relay starts");
+    let relay = handle.relay.clone();
+    let log_path = scratch.0.join("relay.log");
+    browse_relay::log::set_path(log_path.clone());
+
+    let output = browse_relay::call_tool(
+        &relay,
+        ToolCallRequest {
+            name: "execute".into(),
+            arguments: json!({ "code": "await browse.fill_secret({ tab: 11 }); await browse.fill_secret({ tab: 12 });" }),
+        },
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!output.is_error, "{output:?}");
+    handle.stop();
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(10), handle.wait()).await;
+
+    let logged = std::fs::read_to_string(&log_path).unwrap();
+    let audit_lines: Vec<&str> = logged.lines().filter(|line| line.contains("vault_audit")).collect();
+    assert_eq!(audit_lines.len(), 2, "one line per inner fill, none for execute itself: {logged}");
+    let filled = audit_lines.iter().find(|line| line.contains("event=vault.fill_succeeded")).expect("the successful inner fill");
+    assert!(filled.contains(&format!("tab_hash={}", tab_ref_hash("11"))) && filled.contains(&format!("jti_hash={INNER_JTI_HASH}")), "{filled}");
+    let refused = audit_lines.iter().find(|line| line.contains("event=vault.fill_refused")).expect("the refused inner fill");
+    assert!(refused.contains(&format!("tab_hash={}", tab_ref_hash("12"))) && refused.contains("reason=registry_unavailable"), "{refused}");
 }

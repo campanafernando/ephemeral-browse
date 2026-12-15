@@ -3,8 +3,8 @@
 //!
 //! Covers `spawn_raptor` (with a Flank), `tabs`/`navigate`/`eval` on a direct tab, `ax_snapshot` (compact and `ax`,
 //! budgets and filters, field values never emitted), `imprint_save`/`imprint_clone` (encrypted, restored cookies
-//! and storage, clone isolation), `request_flare` (timeout in headless, siblings keep running) and `destroy_raptor`
-//! (tabs gone, Chrome processes gone).
+//! and storage, clone isolation, Raptor provenance), `request_flare` (timeout in headless, siblings keep running) and
+//! `destroy_raptor` (tabs gone, secret registries wiped and audited, Chrome processes gone).
 //!
 //! With no Chrome found anywhere the test skips; when `OPENCODE_BROWSER_CHROME` is set (or the container Chrome is
 //! there) a launch failure panics, so a broken driver never passes quietly.
@@ -17,13 +17,16 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, anyhow, ensure};
-use browse_core::{Content, ToolCallRequest, ToolOutput};
+use browse_core::secrets::tab_registry;
+use browse_core::{Content, ToolCallRequest, ToolContext, ToolOutput};
 use browse_relay::paths::Paths;
 use browse_relay::{Relay, ServeOptions, call_tool, start};
 use serde_json::{Value, json};
 
 const CONTAINER_CHROME: &str = "/tmp/opencode/chrome/chrome-linux64/chrome";
 const SCENARIO_LIMIT: Duration = Duration::from_secs(240);
+/// A fake filled value: it must never reach the relay log.
+const REGISTRY_CANARY: &str = "CANARY-e2e-registry-value";
 
 const FIXTURE_HOME: &str = concat!(
     "<!doctype html><html><head><title>Rowser Fixture</title></head><body>",
@@ -371,6 +374,13 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
     );
     let clone_tabs: Vec<i64> = clone_tab_values.iter().filter_map(Value::as_i64).collect();
     ensure!(clone_tabs.len() == 2, "{cloned}");
+    // G2-b provenance: every cloned Raptor is recorded under the imprint that spawned it.
+    for clone_id in clone_ids {
+        let id = clone_id.as_str().context("a clone id is a string")?;
+        let provenance = relay.st().raptor_provenance.get(id).cloned().unwrap_or_default();
+        ensure!(provenance.imprint_id.as_deref() == Some(imprint_id.as_str()), "clone {id} records its imprint provenance: {provenance:?}");
+        ensure!(provenance.hunt_id.is_none(), "a clone carries no hunt provenance: {provenance:?}");
+    }
     for clone in &clone_tabs {
         record(spawned, *clone);
     }
@@ -399,6 +409,18 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
     let source_cookie = call_json(relay, "eval", json!({ "tab": tab, "world": "main", "expression": "document.cookie" })).await?;
     ensure!(source_local == "v-local" && source_session == "v-session", "a clone never mutates the source: {source_local}/{source_session}");
     ensure!(source_cookie.as_str().is_some_and(|cookie| cookie.contains("c=v-cookie")), "the source keeps its cookie: {source_cookie}");
+    // 7b. Registry scope + destroy wipe: register a fake value in a clone's registry (the same
+    // per-tab registry a fill uses; a real fill needs an https frame and this fixture is loopback http,
+    // so the fill paths are covered by vault_wiring/vault_residual). The registry must be keyed by the
+    // real Raptor, and destroying the Raptor wipes it and audits the wipe under the imprint provenance
+    // (checked after the destroys below). The value never reaches the log.
+    let clone_registry = {
+        let browser: Arc<dyn browse_core::Browser> = Arc::new(browse_relay::RelayBrowser(relay.clone()));
+        tab_registry(&ToolContext { browser, file_roots: Vec::new() }, clone_tabs[1]).await?
+    };
+    let filled_raptor = clone_ids[1].as_str().context("the registered clone id")?.to_string();
+    ensure!(clone_registry.raptor_id() == filled_raptor, "the live registry is keyed by the real Raptor id: {}", clone_registry.raptor_id());
+    clone_registry.try_register(REGISTRY_CANARY)?;
     // A clone target on a foreign origin is refused before spawning anything (storage could not be restored there).
     let before_foreign = tab_count(relay).await?;
     let foreign = call_err(relay, "imprint_clone", json!({ "imprint_id": imprint_id, "url": "https://evil.example/" })).await?;
@@ -461,6 +483,21 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
     let destroyed_source = call_json(relay, "destroy_raptor", json!({ "raptor_id": "r-e2e-1" })).await?;
     ensure!(destroyed_source["destroyed"] == true && destroyed_source["raptor_id"] == "r-e2e-1", "{destroyed_source}");
     ensure!(tab_count(relay).await? == 0, "every Raptor tab is gone after destroy_raptor");
+    // The destroy was audited metadata-only: the wipe line names the real Raptor and its imprint
+    // provenance (exactly one line: only the clone that held a value), and the canary never reaches the log.
+    let logged = std::fs::read_to_string(relay.paths.relay_log()).unwrap_or_default();
+    let audit_lines: Vec<&str> = logged.lines().filter(|line| line.contains("vault_audit")).collect();
+    ensure!(
+        audit_lines.iter().any(|line| line.contains("event=vault.registry_cleared")
+            && line.contains(&format!("raptor_id={filled_raptor}"))
+            && line.contains(&format!("imprint_id={imprint_id}"))),
+        "destroy_raptor audits the registry wipe under the real Raptor and imprint provenance: {audit_lines:?}"
+    );
+    ensure!(
+        audit_lines.iter().filter(|line| line.contains("event=vault.registry_cleared")).count() == 1,
+        "only the Raptor that held a value is audited on destroy: {audit_lines:?}"
+    );
+    ensure!(!logged.contains(REGISTRY_CANARY), "the registered value never reaches the relay log");
     let unknown = call_err(relay, "destroy_raptor", json!({ "raptor_id": "r-e2e-unknown" })).await?;
     ensure!(unknown.contains("no Rowser Raptor"), "{unknown}");
     let empty = call_err(relay, "destroy_raptor", json!({})).await?;

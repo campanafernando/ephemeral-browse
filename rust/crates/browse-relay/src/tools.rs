@@ -270,6 +270,34 @@ async fn close_tabs(relay: &Arc<Relay>, args: &Value) -> anyhow::Result<ToolOutp
     if !forgotten.is_empty() {
         relay.schedule_persist();
     }
+    // The Raptor/hunt/imprint scope of each tab about to close, captured before it goes: the
+    // registry wipe below can then be audited with real ids after the tab is removed (its
+    // `TabState` is retained briefly, so the zeroizing storage is still reachable).
+    struct ClosingScope {
+        tab: i64,
+        raptor_id: Option<String>,
+        hunt_id: Option<String>,
+        imprint_id: Option<String>,
+    }
+    let closing_scopes: Vec<ClosingScope> = {
+        let st = relay.st();
+        picked
+            .iter()
+            .map(|tab| {
+                let entry = st.tabs.get(tab);
+                let raptor_id = entry.and_then(|entry| entry.direct()).and_then(|direct| direct.entry.key.strip_prefix("driver:cdp:").map(str::to_string));
+                let provenance = raptor_id.as_deref().and_then(|id| st.raptor_provenance.get(id)).cloned().unwrap_or_default();
+                ClosingScope { tab: *tab, raptor_id, hunt_id: provenance.hunt_id, imprint_id: provenance.imprint_id }
+            })
+            .collect()
+    };
+    let session_id = crate::serve::SESSION
+        .try_with(|claim| match claim {
+            crate::serve::SessionClaim::Valid(session) => Some(session.clone()),
+            _ => None,
+        })
+        .ok()
+        .flatten();
     let (mut closed, mut released, mut failed) = (forgotten, Vec::new(), Vec::new());
     for tab in picked {
         relay.await_tab(tab).await;
@@ -277,11 +305,36 @@ async fn close_tabs(relay: &Arc<Relay>, args: &Value) -> anyhow::Result<ToolOutp
             failed.push(json!({ "tab": tab, "error": error.to_string() }));
             continue;
         }
-        match tokio::time::timeout(Duration::from_secs(10), relay.close_or_release(tab)).await {
-            Ok(Ok("released")) => released.push(tab),
-            Ok(Ok(_)) => closed.push(tab),
-            Ok(Err(error)) => failed.push(json!({ "tab": tab, "error": error.to_string() })),
-            Err(_) => failed.push(json!({ "tab": tab, "error": "the browser didn't close it within 10 s" })),
+        let closed_outcome = tokio::time::timeout(Duration::from_secs(10), relay.close_or_release(tab)).await;
+        let went = match closed_outcome {
+            Ok(Ok("released")) => {
+                released.push(tab);
+                true
+            }
+            Ok(Ok(_)) => {
+                closed.push(tab);
+                true
+            }
+            Ok(Err(error)) => {
+                failed.push(json!({ "tab": tab, "error": error.to_string() }));
+                false
+            }
+            Err(_) => {
+                failed.push(json!({ "tab": tab, "error": "the browser didn't close it within 10 s" }));
+                false
+            }
+        };
+        if went {
+            let scope = closing_scopes.iter().find(|scope| scope.tab == tab);
+            crate::serve::clear_and_audit_closed_tab(
+                relay,
+                tab,
+                scope.and_then(|scope| scope.raptor_id.as_deref()),
+                scope.and_then(|scope| scope.hunt_id.as_deref()),
+                scope.and_then(|scope| scope.imprint_id.as_deref()),
+                session_id.as_deref(),
+            )
+            .await;
         }
     }
     let mut output = json!({ "closed": closed });

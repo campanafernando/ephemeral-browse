@@ -64,7 +64,9 @@ pub fn relay_audit(record: &rowser_vault::VaultAuditRecord) {
 
 /// The Swarm/correlation ids available to one vault outcome, each already validated by its producer
 /// (or omitted here when the closed audit setter refuses it: an id outside the log-safe charset or
-/// over 128 bytes is dropped, never echoed and never fatal to the record).
+/// over the audit limit is dropped, never echoed and never fatal to the record). Session ids are
+/// valid up to 256 bytes (`browse_core::valid_session_id`); `jti_hash` is an already-computed
+/// 16-lowercase-hex correlation hash.
 #[derive(Clone, Copy, Default)]
 pub struct VaultAuditContext<'a> {
     pub raptor_id: Option<&'a str>,
