@@ -95,8 +95,8 @@ Detalhes de args/retornos/erros/garantias/exemplos em [`TOOLS.md`](TOOLS.md).
 | `act` | `click`/`fill`/`type`/`press`/`select`/`hover`/`drag`/`scroll`/`dialog`/`upload` | implementado atrás de flag por `ref`/backendNodeId (P3-07) — ver §5 |
 | `vault_fill` | `fill_secret` | implementado atrás de flag como alias que delega a `fill_secret` |
 | `request_flare` | `handoff` + `hitl` | implementado atrás de flag via `handoff` atual |
-| `imprint_save` | — | implementado atrás de flag, parcial (memória, sem IndexedDB) |
-| `imprint_clone` | — | implementado atrás de flag, parcial (memória, sem IndexedDB) |
+| `imprint_save` | — | implementado atrás de flag, parcial (crate `rowser-imprint`; disco 0600 só com env key; IndexedDB `PartialCapture` explícito) |
+| `imprint_clone` | — | implementado atrás de flag, parcial (idem; clone isolado com escopo/caps antes de spawnar) |
 
 Regra: aliases só entram na superfície MCP quando forem semanticamente verdadeiros (não expor
 `spawn_raptor` como `tabs new`). Nomes antigos ficam preservados (alias/dual-name) durante a
@@ -125,8 +125,8 @@ registradas.**
 | `ax_snapshot` | Árvore AX via CDP (`compact`/`aria`/`ax`), sem valores de campo | `plain`, `all` |
 | `act` | Ação por `ref` AX/`backendNodeId` (sem CSS/JS/`secret_ref`); recheck anti-TOCTOU; texto nunca ecoado | `plain`, `all` |
 | `hunt` | Onda paralela (1..8 tasks) de Raptors isolados via `rowser-pack`: valida antes de spawnar, sem `eval`/JS/`steps`; cada task abre a `url`, reporta url/title e destrói o Raptor; parciais `ok:false`, `failFast`/timeout com cleanup | `plain`, `all` |
-| `imprint_save` | Snapshot cifrado (cookies + storage) em memória do processo | `plain`, `all` |
-| `imprint_clone` | Clona imprint em Raptors novos isolados | `plain`, `all` |
+| `imprint_save` | Snapshot cifrado (cookies + storage) em disco 0600 só com env key (senão memória); IndexedDB parcial explícito | `plain`, `all` |
+| `imprint_clone` | Clona imprint em Raptors novos isolados (escopo/caps validados antes de spawnar) | `plain`, `all` |
 | `request_flare` | Pausa humana por aba via `handoff` atual, outcome `resumed`/`timeout`/`cancelled` | `plain`, `all` |
 | `human_control` | Takeover nativo de uma aba Raptor (`rowser-stream`): lease pausado, WS loopback, metadata sem token (entrega out-of-band) | `plain`, `all` |
 | `vault_fill` | Alias que delega a `fill_secret` (mesmos args/saída) | `plain`, `all` |
