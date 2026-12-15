@@ -1,19 +1,25 @@
-# Rowser — Fase 6 (Engine): consolidação Wave 1 + avaliação §12-6
+# Rowser — Fase 6 (Engine): consolidação Wave 1 + p6-05b + avaliação §12-6
 
-> Lane `p6-docs`, 2026-12-15. Consolida a evidência **medida** das lanes Wave 1
+> Lane `p6-docs`, 2026-12-15 (follow-up final com a `p6-05b-content-engine`).
+> Consolida a evidência **medida** das lanes Wave 1
 > (`p6-01-tells`, `p6-02-engine-eval`, `p6-04-scaffold`, `p6-05-engine-trait`),
-> já integradas na branch `rowser-integration` @ `b6398f3`. Fontes primárias:
+> integradas @ `b6398f3`, e da Wave 2 `p6-05b-content-engine` (commit `46f4406`,
+> integrada em `rowser-integration` @ `2716885`). Fontes primárias:
 > [`P6-01-CORPUS.md`](P6-01-CORPUS.md), [`ENGINE-EVAL.md`](ENGINE-EVAL.md) e os
 > relatórios de lane em `/var/tmp/fefo/ephemeral/rowser-20261215/`
 > (`p6-01-tells-report.md`, `p6-02-engine-eval-report.md`,
-> `p6-04-scaffold-report.md`, `p6-05-engine-trait-report.md`).
+> `p6-04-scaffold-report.md`, `p6-05-engine-trait-report.md`,
+> `p6-05b-content-engine-report.md`).
 >
 > **Estado em uma frase:** a Fase 6 está **ativa por diretiva registrada do
-> operador** e a Wave 1 entregou corpus, avaliação CEF, scaffold `cxx` e a
-> fronteira `trait Engine`; o critério **§12-6 não está fechado** (tabela no
-> §7) e o `ContentEngine` final da lane `p6-05b-content-engine` estava
-> **pendente** ao escrever esta consolidação (§6, marcador `TODO-P6-05B`).
-> Nenhuma afirmação deste doc declara aceite formal do operador.
+> operador**, a Wave 1 entregou corpus, avaliação CEF, scaffold `cxx` e a
+> fronteira `trait Engine`, e a `p6-05b` ligou o `ContentEngine` a um
+> processo host por protocolo JSONL fechado com **paridade de contrato de
+> fronteira e rollback provados sobre um host double em memória** (§6); o
+> critério **§12-6 continua não fechado** (tabela no §7) — gatilhos sem
+> evidência completa, CEF recomendado (não preterido) e nenhum host
+> CEF/Chromium real medido. Nenhuma afirmação deste doc declara aceite
+> formal do operador nem fecha a fase.
 
 ## 1. P6-03 — diretiva do operador registrada (não é aceite formal)
 
@@ -102,7 +108,9 @@ Detalhe completo em [`ENGINE-EVAL.md`](ENGINE-EVAL.md) (lane
   (regra do ROADMAP P6-02: «CEF resolve 80% → não construir»); manter
   CDP/headless em produção (Fases 1–5); `CefEngine` (processo C++ separado,
   IPC) como segundo backend atrás de `trait Engine` e `ContentEngine`
-  apenas como stub/gatilho futuro.
+  apenas como stub/gatilho futuro. (Atualizado pela `p6-05b`, §6: o
+  `ContentEngine` saiu do stub para um host por protocolo JSONL provado
+  contra um **double** — backend CEF/Chromium real segue não medido.)
 
 > **Atenção à letra do §12-6:** o critério diz «CEF avaliado e
 > **preterido** com números». O que foi medido é «CEF avaliado com números
@@ -168,12 +176,15 @@ EXIT 0; **17 passed / 0 failed / 0 ignored** (gate da lane, Chrome pinado,
   (`launch_raptor(FlankConfig)`, `attach(Arc<dyn BrowserDriver>)`, cleanup
   do target se o attach falhar, `quit()` idempotente). É o caminho atual
   atrás da trait, sem mudar comportamento das Fases 1–5.
-- **`ContentEngine` = seam fail-closed nesta Wave 1**: implementa `Engine`
-  delegando a `ContentBackend`, mas `linked_backend()` devolve `None`
-  (sem `cxx`/FFI linkado), então `ContentEngine::launch` falha fechado com
+- **`ContentEngine` = seam fail-closed nesta Wave 1** (superado pela
+  `p6-05b`, §6): implementa `Engine` delegando a `ContentBackend`, mas
+  `linked_backend()` devolve `None` (sem `cxx`/FFI linkado), então
+  `ContentEngine::launch` falha fechado com
   `EngineError::Unavailable { kind: Content, .. }` citando
   `p6-05b-content-engine`. `with_backend(...)` permite backend instalado
-  (Wave 2 ou double de teste; a suíte usa `MemoryBackend`).
+  (Wave 2 ou double de teste; a suíte usa `MemoryBackend`). A Wave 2
+  substituiu esse `linked_backend()` por `HostBackend` sobre processo host
+  separado (§6) — `launch()` sem host continua fail-closed.
 - **Conformidade medida**: a mesma suíte (`conformance::run_*`) roda contra
   `MemoryEngine` (2 testes) e contra `CdpEngine` real em Chrome (4 testes:
   operações essenciais, isolamento de storage por Raptor 1×1, **rollback**
@@ -195,19 +206,77 @@ EXIT 0; **17 passed / 0 failed / 0 ignored** (gate da lane, Chrome pinado,
   `EngineConfig` = `Cdp`; `rollback()` volta para `Cdp` mantendo
   `RaptorSettings`.
 
-## 6. P6-05b — ContentEngine final: **PENDENTE**
+## 6. P6-05b — ContentEngine sobre host process (paridade de contrato, sem browser real)
 
-<!-- TODO-P6-05B: integrar /var/tmp/fefo/ephemeral/rowser-20261215/p6-05b-content-engine-report.md aqui quando presente (backend real atrás do trait, conformidade ContentEngine×CdpEngine medida, rollback com backend real, SHA/logs). Não remover este marcador sem evidência medida. -->
+Lane `p6-05b-content-engine`, commit `46f4406`, merge `2716885` em
+`rowser-integration`; só `rust/crates/rowser-engine/**` (+ nenhum diff em
+`rust/Cargo.lock`). Gates da lane: F 0; G1 clippy do crate `-D warnings` 0 e
+`cargo check --workspace` 0; **T 26 passed / 0 failed / 0 ignored**
+(`rowser-engine`: lib 6, `conformance_cdp` 4 — Chrome real, sem skip com o
+Chrome pinado —, `conformance_memory` 2, **`content_host` 9**, `selection`
+5; `host_double` harness=false sem testes; doc-tests 0). A bridge `cxx` de
+P6-04 foi **re-medida standalone 5/5** neste worktree (`ffi-bridge-test.log`)
+e **não** ligada ao workspace: `grep cxx rust/Cargo.lock` = 0, nenhuma
+dependência nova, fases 1–5 intocadas, `#![deny(unsafe_code)]` mantido.
 
-- Ao escrever esta consolidação, o relatório
-  `/var/tmp/fefo/ephemeral/rowser-20261215/p6-05b-content-engine-report.md`
-  **não estava presente** (lane `p6-05b-content-engine` em paralelo).
-- Portanto **não** está medido ainda: `ContentEngine` real ligado à bridge
-  de P6-04 atrás do trait, paridade de conformidade `ContentEngine ×
-  CdpEngine` com backend real (vs `MemoryBackend`/double) e rollback a
-  partir de um backend `Content` real. O que existe hoje é o seam
-  fail-closed do §5. O orquestrador retoma esta lane com o relatório da
-  `p6-05b` para fechar esta seção; até lá, o §12-6 segue não fechado.
+- **Backend host separado, protocolo JSONL fechado (novo
+  `src/content_host.rs`):** `ContentEngine` agora dirige um **host process**
+  via stdin/stdout (`HostBackend`/`HostConfig { program, args,
+  request_timeout }`, timeout default 30 s; spawn + handshake
+  `Hello{protocol}` com `HOST_PROTOCOL_VERSION = 1`, `kill_on_drop`).
+  `HostOp` fechado: `Hello/OpenTab/AttachTab/Tabs/CloseTab/Navigate/Act/
+  Read/AxSnapshot/Shutdown`, com `HostFrame`/`HostResult`/`HostError`
+  tipados mapeados para o conjunto fechado `EngineError` (sem payload cru,
+  sem valor de página). `EngineConfig { kind, raptor, content_host }` +
+  `content_with_host(host)`; `ContentEngine::launch_with_host(settings,
+  host)`; `launch()` sem host = fail-closed (`CONTENT_HOST_NOT_CONFIGURED`,
+  `Unavailable { kind: Content, .. }`) — nunca fallback silencioso para CDP.
+- **Paridade provada = contrato de fronteira contra um host double**, e
+  deve ser lida exatamente assim: a mesma suíte
+  (`conformance::run_essential_operations`/`run_raptor_isolation`) passa nos
+  dois backends com a **lista ordenada de checks idêntica** (teste nomeado
+  `content_host_and_cdp_engines_pass_the_same_essential_operations` —
+  Chrome real do lado CDP, processo+protocolo reais do lado content).
+  Do lado do double (`tests/host_double.rs`, modelo de página **em
+  memória, não é browser**): `navigate`/`read`/`act`/`ax_snapshot` são
+  semântica do double (AX com invariantes checados, canário trivial);
+  `open_tab`/`tabs`/`attach_tab`/close/shutdown e o isolamento de Raptor
+  (2 processos host, storage 1×1) são reais no nível do processo.
+  **`CaptureSeam` ausente** no host (`capture() = None`): sem console/
+  network/screencast, sem screenshot por tab e sem política no protocolo
+  (a política segue no `GuardedTabDriver`, como no P6-05).
+- **Rollback provado com tripwire + Chrome real:**
+  `rollback_from_content_selection_restores_the_cdp_path` (rollback mantém
+  `raptor`, `kind: Cdp` e **zera `content_host: None`** —
+  `EngineConfig::rollback()` em `src/engine.rs:106-108`) e
+  `rollback_selects_cdp_and_runs_without_content_residue`
+  (`conformance_cdp`, Chrome real): o host tripwire
+  (`/bin/sh -c 'touch <marker>'`) roda e falha fechado na seleção content
+  (marker existe, controle positivo) e **não** roda depois do rollback
+  (conformidade CDP completa passa, marker ausente, sem resíduo). Falhas
+  fechadas nomeadas: `a_content_selection_without_a_host_fails_closed`,
+  `a_missing_host_binary_fails_closed`,
+  `a_host_that_breaks_the_protocol_fails_the_handshake` (→ `Malformed`),
+  `a_host_that_exits_is_a_typed_error`, `shutdown_reaps_the_host_and_is_idempotent`.
+- **O que explicitamente NÃO foi medido (não afirmar):** nenhum host
+  CEF/Chromium/`//content` real foi construído ou executado, e a bridge
+  `cxx` hello-world **não** está ligada ao `ContentEngine` (fronteira
+  exata: `ContentEngine → HostBackend → processo host` por stdio JSONL; o
+  host C++ futuro é quem pode usar o bridge internamente). Sem runtime
+  CEF, sem renderização/JS/AX de browser real do lado content, sem
+  tells/RSS do host, sem paridade de comportamento de browser — a
+  paridade é de **contrato de fronteira** (mesmas operações tipadas
+  completam o mesmo cenário), não de browser.
+- **Gaps da lane:** `availability()` é o último estado conhecido (host morto
+  ainda aparece `Ready` até a próxima op falhar); o host é executável local
+  confiável (a fronteira não autentica nada — não é sandbox entre
+  processos); `RaptorSettings` (executable/viewport) não têm equivalente no
+  host (o host decide o próprio contexto); timeouts de 30 s/request podem
+  ser curtos para páginas lentas num host real; o teste de paridade usa o
+  skip documentado sem Chrome (no gate rodou com o Chrome pinado).
+  Próximo passo da lane: implementar `HostOp` num host C++ real
+  (CEF/bridge por processo, ENGINE-EVAL §4–§8) e rodar esta mesma suíte
+  contra ele medindo RSS/tells/off-screen.
 
 ## 7. Avaliação honesta do §12-6 (item a item)
 
@@ -220,31 +289,39 @@ conformidade; rollback para `CdpEngine` provado».
 |---|---|
 | **3 gatilhos §4 satisfeitos e assinados** | **Não fechado.** (1) Requisito de produção impossível via CDP/headless após ≥1 ciclo tentado com evidência: **não provado** — nenhuma lane mediu um requisito impossível no caminho CDP atual. (2) Impacto medido: **40,1% bloqueado** medido no corpus (§2), mas a atribuição «por tells CDP/headless» **não provada** (mesmos tells em 100% das sessões, egresso único); **>100 Raptors/host não demonstrado** (teto prático de pids ~6/teto seguro 4; por memória 22–81). (3) ≥1 senior C++/Chromium + build/QA por ≥2 trimestres aprovados: **sem evidência** nas lanes (a diretiva P6-03 é o go para executar a fase, não evidência de staffing). P6-03 registrado ≠ gatilhos satisfeitos/assinados; aceite formal = operador. |
 | **CEF avaliado e preterido com números** | **Avaliado com números: sim. Preterido: não** — CEF foi **recomendado** (§3). Pela letra do critério, o item não se cumpre; é preciso registrar a interpretação (adotar CEF cumpre a intenção) ou emendar o critério. Não declarar «preterido» sem evidência de runtime. |
-| **Bridge mínima compila** | **Parcial, honesto:** a bridge `cxx` bidirecional hello-world de P6-04 compilou e passou 5/5 standalone (§4, `engine/rust/rowser-ffi`). **Não** compilou dentro de uma árvore Chromium: sem checkout/`gn gen`/gtest real (inviável no host). O wrapper CEF medido pelo P6-02 (179/179, 19,0 s) também não conta como bridge Rowser. |
-| **`ContentEngine` com paridade de conformidade** | **Não.** Há o seam fail-closed + conformidade de `CdpEngine`/memory (§5); paridade do backend real é a `p6-05b` (§6, pendente). |
-| **Rollback para `CdpEngine` provado** | **Parcial:** provado no nível do trait/seleção (default `Cdp`, `EngineConfig::rollback()`, testes nomeados §5, sem resíduo de `Content`). Rollback a partir de um `ContentEngine` **real** depende da `p6-05b` e não está provado. |
+| **Bridge mínima compila** | **Parcial, honesto:** a bridge `cxx` bidirecional hello-world de P6-04 compilou e passou 5/5 standalone (§4, `engine/rust/rowser-ffi`; re-medida 5/5 pela `p6-05b`, **sem** ligar ao workspace — `cargo.lock` sem `cxx`, fases 1–5 intocadas). **Não** compilou dentro de uma árvore Chromium nem num host CEF real: sem checkout/`gn gen`/gtest real (inviável no host) e nenhum binário C++ de host construído/rodado (§6). O wrapper CEF medido pelo P6-02 (179/179, 19,0 s) também não conta como bridge Rowser. |
+| **`ContentEngine` com paridade de conformidade** | **Parcial — paridade de contrato, não de browser.** Com a `p6-05b` (§6): a mesma suíte de conformidade passa em `CdpEngine` (Chrome real) e em `ContentEngine` sobre `HostBackend`, com checks idênticos (26 testes no crate) — mas o lado content é um **host double em memória** (semântica de página do double; `capture() = None`). **Não** há paridade medida com host CEF/Chromium real (renderização/JS/AX reais, RSS/tells não medidos). Não declarar o item fechado como paridade de backend real. |
+| **Rollback para `CdpEngine` provado** | **Provado no escopo medido:** default `Cdp`; `EngineConfig::rollback()` zera `content_host` e mantém `raptor` (`engine.rs:106-108`); tripwire de processo + Chrome real provam seleção content → rollback → conformidade CDP completa sem resíduo (§6). Ressalva: o host exercitado é o double/tripwire — rollback a partir de um host CEF/Chromium real segue sem medição, junto com o item acima. |
 
-**Conclusão:** com a Wave 1 integrada (`b6398f3`) e a `p6-05b` pendente,
-**o §12-6 não está fechado** e a Fase 6 **não** está declarada fechada.
-Se a `p6-05b` e a interpretação do item CEF não fecharem os itens técnicos,
-o desfecho honesto é `PHASE-6-CONTINUE.md` com todos os gaps acima;
-`PHASE-7-HANDOFF.md` só cabe se todos os critérios técnicos forem medidos
-(aceite formal continua sendo do operador). Fase 7/UI não iniciam sem
-decisão. Nenhuma promessa de `//content`/CEF sem evidência (regra C9):
-hoje `//content` não foi construído e o CEF não rodou — o que existe é
-scaffold hello-world, CEF prebuilt medido sem runtime e a fronteira do
-trait com `CdpEngine` real.
+**Conclusão:** com a Wave 1 (`b6398f3`) e a `p6-05b` (`46f4406`, integrada
+@ `2716885`) medidas, **o §12-6 continua não fechado** e a Fase 6 **não**
+está declarada fechada: os 3 gatilhos seguem sem evidência completa
+(gatilho 2 indefinido sem atribuição a tells), o CEF foi recomendado e não
+preterido, a bridge é hello-world standalone sem host real, e a paridade/
+o rollback valem para o contrato sobre o double — não para um backend
+CEF/Chromium real. O desfecho honesto é `PHASE-6-CONTINUE.md` com todos
+os gaps acima (o orquestrador escreve); `PHASE-7-HANDOFF.md` só cabe se
+todos os critérios técnicos forem medidos (aceite formal continua sendo
+do operador). Fase 7/UI não iniciam sem decisão. Nenhuma promessa de
+`//content`/CEF sem evidência (regra C9): hoje `//content` não foi
+construído, o CEF não rodou e nenhum host C++ foi construído — o que
+existe é scaffold hello-world, CEF prebuilt medido sem runtime, a
+fronteira do trait com `CdpEngine` real e o `ContentEngine` sobre o
+protocolo host com double de teste.
 
 ## 8. Superfície, segurança e contagens (o que P6 não mudou)
 
-- **Nenhuma tool MCP nova** nas lanes Wave 1 e nenhuma edição em
+- **Nenhuma tool MCP nova** nas lanes Wave 1/`p6-05b` e nenhuma edição em
   relay/page/capture/script: contagens **35/36 OFF e 46/47 ON intactas**
-  por construção (a re-medição é do gate final da fase; a lane P6-05
-  declara explicitamente não tê-las re-medido). Protocolo v3 intacto.
+  por construção (a re-medição é do gate final da fase; as lanes P6-05/
+  `p6-05b` declaram explicitamente não tê-las re-medido). Protocolo v3
+  intacto.
 - Fases 1–5 **não acopladas ao `cxx`**: `rowser-engine` não linka FFI
-  nesta Wave 1; o `unsafe` novo vive só no scaffold `rowser-ffi` de
-  P6-04, com safety comment. `ContentEngine::launch` falha fechado sem
-  bridge — nenhum caminho silencioso para um backend inexistente.
+  (Wave 1 e `p6-05b`; `Cargo.lock` sem `cxx`, bridge segue standalone em
+  `engine/rust/rowser-ffi`); o `unsafe` novo vive só no scaffold
+  `rowser-ffi` de P6-04, com safety comment. `ContentEngine::launch` sem
+  host falha fechado e a seleção content nunca cai para CDP em silêncio —
+  rollback só pela config explícita (§6).
 - Sem segredo/PII nas lanes: corpus público sem login e sem resolver
   captcha; CEF baixado de CDN público só com SHA1 conferido (sem
   assinatura); nenhum relay vivo, browser do operador ou OpenBao tocado.
@@ -257,9 +334,11 @@ trait com `CdpEngine` real.
 | `p6-02-engine-eval` | `fa6a375` | `f277605` | [`ENGINE-EVAL.md`](ENGINE-EVAL.md) (+ medições CEF em `/tmp/opencode/p6-02-cef/`) |
 | `p6-04-scaffold` | `f0bcc4a` | `d79c0e4` | `engine/**` (scaffold + bridge hello-world 5/5) |
 | `p6-05-engine-trait` | `e3f16ad` | `8b14bf0` | `rust/crates/rowser-engine/**` (trait + `CdpEngine` + seam, 17 testes) |
-| `p6-05b-content-engine` | — | — | **pendente** (§6) |
+| `p6-05b-content-engine` | `46f4406` | `2716885` | `rust/crates/rowser-engine/src/content_host.rs` + `tests/content_host.rs` (9) + `host_double` — host JSONL, paridade de contrato ×`CdpEngine`, rollback com tripwire (crate 26 testes; §6) |
 
-Base da Wave 1: `c08f003` (docs finais da Fase 5; código/gate da Fase 5 @
+Integração pós-Wave 1 em `rowser-integration`: `53662fb` (merge desta
+consolidação Wave 1, `113c1f8`) → `2716885` (merge `p6-05b`). Base da
+Wave 1: `c08f003` (docs finais da Fase 5; código/gate da Fase 5 @
 `071aa87`). Logs das lanes em `/tmp/opencode/<lane>-logs/` (descritos nos
 relatórios de lane). Relacionados: [`ARCHITECTURE.md`](ARCHITECTURE.md) §4,
 [`ROADMAP.md`](ROADMAP.md) §9/§12, [`RUST-ENGINES.md`](RUST-ENGINES.md),

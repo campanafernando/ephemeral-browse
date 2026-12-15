@@ -19,8 +19,12 @@
 > (ii) a bridge mínima do §5/§7 («não escrita aqui») foi entregue como
 > hello-world `cxx` **standalone 5/5** pelo P6-04 (`engine/**`), ainda **sem**
 > árvore/build Chromium; (iii) P6-05 entregou `trait Engine`+`CdpEngine`+seam
-> fail-closed (17 testes) — backend `Content` real/paridade = `p6-05b`
-> pendente. A tabela §12-6 vigente é a de [`P6-ENGINE.md`](P6-ENGINE.md) §7
+> fail-closed (17 testes). **Follow-up `p6-05b` (integrada @ `2716885`):**
+> backend `Content` = host process por JSONL v1 (`HostBackend`) com
+> **paridade de contrato ×`CdpEngine` e rollback provados sobre host double
+> em memória** (crate 26 testes) — **sem** host CEF/Chromium real, sem
+> runtime CEF medido; a recomendação CEF-primeiro desta avaliação segue
+> inalterada. A tabela §12-6 vigente é a de [`P6-ENGINE.md`](P6-ENGINE.md) §7
 > (item a item, com ressalvas); as tabelas §1/§7 abaixo preservam a leitura
 > original da lane P6-02.
 

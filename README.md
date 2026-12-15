@@ -128,11 +128,13 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
 - [`docs/rowser/PF-P0-BASELINE.md`](docs/rowser/PF-P0-BASELINE.md) — baseline PF-P0-01/PF-P0-02
   (dhat bloqueado) + estado P6-01.
 - [`docs/rowser/P6-ENGINE.md`](docs/rowser/P6-ENGINE.md) — **Fase 6 (Engine) consolidada
-  (Wave 1 @ `b6398f3`)**: P6-03 registrado por diretiva do operador (2026-12-15; não é
-  aceite formal), P6-01 corpus de 216 sessões (40,1% bloqueado, atribuição a tells não
-  provada), P6-02 CEF prebuilt medido e recomendado (não preterido, sem runtime),
-  P6-04 scaffold `cxx` hello-world 5/5 sem build Chromium, P6-05 `trait Engine` +
-  `CdpEngine` (17 testes); **§12-6 não fechado** e `p6-05b` pendente.
+  (Wave 1 @ `b6398f3` + `p6-05b` @ `2716885`)**: P6-03 registrado por diretiva do operador
+  (2026-12-15; não é aceite formal), P6-01 corpus de 216 sessões (40,1% bloqueado,
+  atribuição a tells não provada), P6-02 CEF prebuilt medido e recomendado (não
+  preterido, sem runtime), P6-04 scaffold `cxx` hello-world 5/5 sem build Chromium,
+  P6-05 `trait Engine` + `CdpEngine` (17 testes) e `p6-05b` `ContentEngine` sobre host
+  JSONL com paridade de contrato/rollback sobre double (26 testes, sem host real);
+  **§12-6 não fechado**.
 - [`docs/rowser/P6-01-CORPUS.md`](docs/rowser/P6-01-CORPUS.md) ·
   [`docs/rowser/ENGINE-EVAL.md`](docs/rowser/ENGINE-EVAL.md) — evidência primária de
   P6-01 (corpus/capacidade) e P6-02 (CEF vs `//content`).
