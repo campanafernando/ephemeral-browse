@@ -16,3 +16,10 @@ tokio.workspace = true
 
 [lints]
 workspace = true
+
+# The stand-in content host is a process, not a test case: it speaks the host
+# protocol on stdin/stdout when spawned with `--host-double`, and exits 0 as an
+# empty test target when cargo runs it directly.
+[[test]]
+name = "host_double"
+harness = false

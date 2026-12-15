@@ -1,26 +1,24 @@
-//! [`ContentEngine`]: the seam for Rowser's own embedded content engine.
+//! [`ContentEngine`]: Rowser's own embedded content engine behind the [`Engine`] boundary.
 //!
-//! This lane links **no FFI**: no `cxx`, no bridge, no Chromium embedder. The engine is
-//! therefore defined but not runnable: [`ContentEngine::launch`] fails closed with
-//! [`EngineError::Unavailable`] until `p6-05b-content-engine` installs the FFI-backed
-//! [`ContentBackend`] built on `p6-04`'s scaffold. Phases 1–5 stay on `browse-*`/`rowse*`
-//! and are never coupled to `cxx` by this crate.
+//! The engine itself is a separate host program (the `cxx`/CEF scaffold in `engine/` today): this
+//! crate talks to it over the closed host protocol in [`crate::content_host`], so no C++/CEF type
+//! reaches phases 1-5 and the workspace links no `cxx`. When no host is configured or it cannot
+//! start, [`ContentEngine::launch`] fails closed with [`EngineError::Unavailable`]; it never falls
+//! back to the CDP engine.
 
 use std::sync::Arc;
 
 use async_trait::async_trait;
 use browse_core::TabId;
 
+use crate::content_host::{CONTENT_HOST_NOT_CONFIGURED, HostBackend, HostConfig};
 use crate::engine::{Engine, EngineAvailability, EngineError, EngineKind, EngineResult, RaptorSettings, Tab, TabSummary};
-
-/// The static reason the content engine cannot run in this build.
-pub const CONTENT_BRIDGE_NOT_LINKED: &str =
-    "the content engine bridge is not linked in this build; p6-05b-content-engine installs it on top of p6-04's scaffold";
 
 /// What [`ContentEngine`] needs from the embedded bridge.
 ///
-/// `p6-05b` implements this over the `cxx` bridge from `p6-04`; the trait is the only thing the
-/// control-plane side sees, so the FFI types never reach phases 1–5.
+/// The production backend is [`HostBackend`] (one host process, JSON protocol); the trait is the
+/// only thing the control-plane side sees, so tests can also run the boundary over an in-memory
+/// double.
 #[async_trait]
 pub trait ContentBackend: Send + Sync {
     /// Whether the bridge loaded and can do work now.
@@ -47,27 +45,31 @@ pub struct ContentEngine {
 }
 
 impl ContentEngine {
-    /// Builds the engine over an installed bridge (Wave 2, or a test double).
+    /// Builds the engine over an installed bridge (a host backend or a test double).
     pub fn with_backend(backend: Arc<dyn ContentBackend>) -> Self {
         Self { backend }
     }
 
-    /// Launches the content engine the way a config selection asks for it.
-    ///
-    /// Fails closed (`EngineError::Unavailable`) when no bridge is linked: no half-engine is
-    /// returned and nothing of the content path runs.
-    pub async fn launch(_settings: &RaptorSettings) -> EngineResult<Self> {
-        match linked_backend() {
-            Some(backend) => Ok(Self::with_backend(backend)),
-            None => Err(EngineError::Unavailable { kind: EngineKind::Content, reason: CONTENT_BRIDGE_NOT_LINKED.to_string() }),
-        }
+    /// Launches the content engine with no host configured: always fails closed. Kept so the
+    /// p6-05 seam has one meaning, while a real host goes through
+    /// [`ContentEngine::launch_with_host`] or [`crate::engine::EngineConfig::content_with_host`].
+    pub async fn launch(settings: &RaptorSettings) -> EngineResult<Self> {
+        Self::launch_with_host(settings, None).await
     }
-}
 
-/// The single seam `p6-05b-content-engine` replaces: return the FFI-backed backend once
-/// `p6-04`'s scaffold and the bridge are linked. This build has none.
-fn linked_backend() -> Option<Arc<dyn ContentBackend>> {
-    None
+    /// Spawns the host and serves the boundary over it.
+    ///
+    /// Fails closed (`EngineError::Unavailable`) when no host is configured, when its program
+    /// cannot start, or when the handshake is refused: no half-engine is returned and nothing of
+    /// the content path runs. `RaptorSettings` are the CDP launch settings (executable, viewport)
+    /// and have no host equivalent yet; the host owns its own context.
+    pub async fn launch_with_host(_settings: &RaptorSettings, host: Option<HostConfig>) -> EngineResult<Self> {
+        let Some(host) = host else {
+            return Err(EngineError::Unavailable { kind: EngineKind::Content, reason: CONTENT_HOST_NOT_CONFIGURED.to_string() });
+        };
+        let backend = HostBackend::spawn(&host).await?;
+        Ok(Self::with_backend(Arc::new(backend)))
+    }
 }
 
 #[async_trait]
