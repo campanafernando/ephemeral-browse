@@ -128,12 +128,15 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "browse-core",
+ "futures-util",
  "jpeg-encoder",
+ "libc",
  "png",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
  "tokio",
+ "tokio-tungstenite 0.27.0",
 ]
 
 [[package]]
@@ -1276,8 +1279,6 @@ dependencies = [
  "sha1",
  "sha2",
  "thiserror 2.0.21",
- "zeroize",
-]
  "zeroize",
 ]
 
