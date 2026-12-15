@@ -672,7 +672,7 @@ fn ax_driver() -> Arc<FakeDriver> {
 // Flag / tool surface
 
 #[test]
-fn flag_defaults_off_and_explicit_tools_are_the_new_eight() {
+fn flag_defaults_off_and_explicit_tools_are_the_new_nine() {
     assert!(!rowse::rowse_enabled_from(None));
     assert!(!rowse::rowse_enabled_from(Some("0")));
     assert!(!rowse::rowse_enabled_from(Some("off")));
@@ -687,7 +687,7 @@ fn flag_defaults_off_and_explicit_tools_are_the_new_eight() {
     let names: Vec<String> = browse_relay::rowse_tools().iter().map(|tool| tool.spec().name).collect();
     assert_eq!(
         names,
-        ["spawn_raptor", "destroy_raptor", "ax_snapshot", "act", "imprint_save", "imprint_clone", "request_flare", "vault_fill"]
+        ["spawn_raptor", "destroy_raptor", "ax_snapshot", "act", "imprint_save", "imprint_clone", "request_flare", "vault_fill", "hunt"]
     );
     for tool in browse_relay::rowse_tools() {
         let spec = tool.spec();

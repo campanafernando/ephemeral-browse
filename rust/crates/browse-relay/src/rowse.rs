@@ -1,7 +1,7 @@
 //! Rowser tools, behind `OPENCODE_BROWSER_ROWSER_TOOLS`: Raptor lifecycle (`spawn_raptor`/`destroy_raptor`),
 //! AX-tree perception (`ax_snapshot`), element actions by AX ref/backend node id (`act`), encrypted session
-//! imprints (`imprint_save`/`imprint_clone`), human flare (`request_flare`) and blind secret fill delegation
-//! (`vault_fill`). Off by default; `crate::tools::tools()`
+//! imprints (`imprint_save`/`imprint_clone`), human flare (`request_flare`), blind secret fill delegation
+//! (`vault_fill`) and parallel Raptor hunts (`hunt`). Off by default; `crate::tools::tools()`
 //! only adds them when [rowse_enabled] holds.
 //!
 //! Secrets never leave a tool here: imprint plaintext exists only between capture/decrypt and the cipher (in
@@ -9,6 +9,8 @@
 //! configured, and `vault_fill` returns exactly what `fill_secret` returned.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::future::Future;
+use std::pin::Pin;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -21,6 +23,8 @@ use browse_core::{KeyEvent, Modifiers, MouseButton, PointerEvent, TabDriver, Tab
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use serde::{Deserialize, Serialize};
+use rowser_pack::{BarrierExecutor, FactoryError, Hunt, HuntMode, HuntTask, LimitedExecutor, PackLimiters, PackLimits, PackScheduler, RaptorFactory, RaptorSpec, Telemetry};
+use rowser_raptor::{CancellationToken, RaptorConfig, RaptorHandle, Task, TaskError, TaskExecutor, TaskOutput};
 use serde_json::{Value, json};
 
 use crate::relay::{DriverEntry, Relay};
@@ -3492,6 +3496,679 @@ impl Tool for VaultFillTool {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Hunt (`hunt`): validated parallel Raptor tasks over the rowser-pack scheduler
+//
+// Contract v1, deliberately minimal and safe:
+// - A task may carry only `id` (optional slug, unique), `url` (optional http/https or
+//   about:blank, never credentials/userinfo) and `flank` (optional, merged over the
+//   hunt-level `flank`). There is no `eval`/`script`/`steps` and no secret field: arbitrary
+//   JavaScript is not exposed by hunt, so no secret-registry/egress question arises here.
+//   Stored secrets keep their blind path (`vault_fill`/`fill_secret`) in a live Raptor tab.
+// - Everything is validated BEFORE any Raptor spawns (shape, ids, urls, concurrency,
+//   timeout, mode, barrier): an invalid hunt creates zero Raptors/processes/tabs.
+//   A *reachable* URL that fails at load time is per-task `ok:false`, not a validation error.
+// - Each task runs on its own freshly spawned isolated Raptor process/profile
+//   (`spawn_raptor_inner`), optionally opened at `url`, and the Raptor is destroyed when
+//   the task ends — on success, failure, FailFast cancellation and global timeout alike.
+// - `mode:"collectAll"` (default) returns per-task results including partial failures;
+//   `mode:"failFast"` cancels siblings cooperatively and spawns nothing more.
+//   `timeoutSeconds` (default 120, 1..=3600) is the global hunt deadline; when it fires
+//   the hunt token is cancelled and in-flight tasks drain (Raptors destroyed, no orphans).
+// - `barrier:true` synchronizes all tasks before their executors spawn their Raptors; it
+//   requires `concurrency >= tasks.len()` (validated, so it cannot deadlock on the bound).
+// - Results are metadata only: hunt/task/raptor ids, tab, outcome, url/title when read,
+//   duration. A flank proxy is only ever reported as "configured"; errors are generic
+//   codes and never echo a URL, title, proxy or page value. Telemetry is the pack's
+//   metadata-only hub (ids/outcome/duration, no free text).
+// - Lease: `hunt` names no `tab` (it creates and destroys its own Raptors), so it is
+//   deliberately NOT added to the lease write/all lists in `tools.rs`; the per-tab gate
+//   only applies to calls that name an existing tab.
+
+/// Maximum tasks in one hunt (also the PackLimits Raptor cap for a hunt).
+pub const MAX_HUNT_TASKS: usize = 8;
+/// Maximum hunt concurrency (never above [`MAX_HUNT_TASKS`]).
+pub const MAX_HUNT_CONCURRENCY: usize = 8;
+/// Default global hunt timeout, in seconds.
+pub const DEFAULT_HUNT_TIMEOUT_SECONDS: u64 = 120;
+/// Maximum global hunt timeout, in seconds.
+pub const MAX_HUNT_TIMEOUT_SECONDS: u64 = 3600;
+
+/// The Pack limits a hunt runs under: one Raptor process and one context per task slot,
+/// and one in-flight CDP slot per concurrent task (the executor holds it from barrier
+/// release until its Raptor is destroyed).
+#[must_use]
+pub fn hunt_limits() -> PackLimits {
+    PackLimits {
+        max_raptors: MAX_HUNT_TASKS,
+        max_contexts: MAX_HUNT_TASKS,
+        max_cdp_inflight: MAX_HUNT_CONCURRENCY,
+    }
+}
+
+/// One validated hunt task: its slug id, optional URL and merged flank. The flank's
+/// public form (proxy only ever "configured") is what results may show; the raw flank
+/// (which may carry proxy userinfo) never leaves the relay process.
+#[derive(Clone)]
+pub struct HuntTaskSpec {
+    pub id: String,
+    pub url: Option<String>,
+    pub flank: browse_cdp::browser::FlankConfig,
+    pub flank_public: Option<Value>,
+}
+
+impl std::fmt::Debug for HuntTaskSpec {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HuntTaskSpec")
+            .field("id", &self.id)
+            .field("url", &self.url)
+            .field("flank", &self.flank_public)
+            .finish()
+    }
+}
+
+/// A validated hunt, ready to hand to the pack scheduler. Building one (via
+/// [parse_hunt_args]) has no side effects: no Raptor, process or tab exists yet.
+#[derive(Clone)]
+pub struct HuntRequest {
+    pub hunt_id: String,
+    pub tasks: Vec<HuntTaskSpec>,
+    pub concurrency: usize,
+    pub mode: HuntMode,
+    pub timeout: Duration,
+    pub barrier: bool,
+}
+
+impl std::fmt::Debug for HuntRequest {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HuntRequest")
+            .field("hunt_id", &self.hunt_id)
+            .field("tasks", &self.tasks.iter().map(|task| task.id.as_str()).collect::<Vec<_>>())
+            .field("concurrency", &self.concurrency)
+            .field("mode", &hunt_mode_api_name(self.mode))
+            .field("timeout_seconds", &self.timeout.as_secs())
+            .field("barrier", &self.barrier)
+            .finish()
+    }
+}
+
+impl HuntRequest {
+    /// The Raptor id this hunt derives for `task_id` (`<hunt_id>-<task_id>`).
+    #[must_use]
+    pub fn resolved_raptor_id(&self, task_id: &str) -> String {
+        format!("{}-{task_id}", self.hunt_id)
+    }
+
+    /// The pack [`Hunt`] for this request (validation already done by [parse_hunt_args];
+    /// the scheduler re-validates against [`hunt_limits`] before spawning anything).
+    #[must_use]
+    pub fn to_hunt(&self) -> Hunt {
+        let tasks: Vec<HuntTask> = self
+            .tasks
+            .iter()
+            .map(|task| {
+                let hunt_task = HuntTask::new(task.id.clone(), task.id.clone());
+                match &task.url {
+                    Some(url) => hunt_task.with_url(url.clone()),
+                    None => hunt_task,
+                }
+            })
+            .collect();
+        let mut hunt = Hunt::new(self.hunt_id.clone(), tasks)
+            .with_concurrency(self.concurrency)
+            .with_mode(self.mode)
+            .with_timeout(self.timeout);
+        if self.barrier {
+            hunt = hunt.with_barrier(Arc::new(tokio::sync::Barrier::new(self.tasks.len())));
+        }
+        hunt
+    }
+}
+
+/// The API label of a hunt mode (`collectAll`/`failFast`).
+#[must_use]
+pub fn hunt_mode_api_name(mode: HuntMode) -> &'static str {
+    match mode {
+        HuntMode::CollectAll => "collectAll",
+        HuntMode::FailFast => "failFast",
+    }
+}
+
+fn hunt_strict_int(value: &Value) -> Option<i64> {
+    if let Some(number) = value.as_u64() {
+        i64::try_from(number).ok()
+    } else if let Some(number) = value.as_i64() {
+        Some(number)
+    } else if let Some(number) = value.as_f64() {
+        (number.fract() == 0.0 && number >= i64::MIN as f64 && number <= i64::MAX as f64).then_some(number as i64)
+    } else {
+        None
+    }
+}
+
+/// Validates one task URL before anything spawns: http/https with a host and no
+/// credentials/userinfo, or exactly `about:blank`. Dangerous schemes (`javascript:`,
+/// `data:`, `file:`, app schemes, `vault://`) and credential-bearing URLs are refused
+/// here, with a generic error that never echoes the URL.
+fn validate_hunt_url(raw: &str, index: usize) -> anyhow::Result<String> {
+    let url = raw.trim();
+    if url.is_empty() {
+        bail!("tasks[{index}].url must not be empty; omit it for about:blank");
+    }
+    if url.len() > 2048 {
+        bail!("tasks[{index}].url is too long (at most 2048 characters)");
+    }
+    if url.chars().any(|character| character.is_whitespace() || character.is_control()) {
+        bail!("tasks[{index}].url must not contain whitespace or control characters");
+    }
+    if url.eq_ignore_ascii_case("about:blank") {
+        return Ok("about:blank".into());
+    }
+    if url.to_ascii_lowercase().contains("vault://") {
+        bail!("tasks[{index}].url must not contain a vault:// ref; hunt never takes secrets in a URL");
+    }
+    let parsed = url::Url::parse(url).map_err(|_| anyhow!("tasks[{index}].url is not a valid http(s) URL"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        bail!("tasks[{index}].url scheme is not allowed: hunt only opens http, https or about:blank (javascript:, data: and app URLs are refused)");
+    }
+    if parsed.host_str().is_none_or(|host| host.is_empty()) {
+        bail!("tasks[{index}].url needs a host, like https://example.com/page");
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        bail!("tasks[{index}].url must not carry credentials (userinfo); hunt never takes secrets in a URL");
+    }
+    Ok(parsed.to_string())
+}
+
+const HUNT_FLANK_KEYS: &[&str] = &["proxy", "proxyBypassList", "timezone", "locale", "viewport", "userAgent", "geolocation"];
+
+fn hunt_flank_object(value: Option<&Value>, where_label: &str) -> anyhow::Result<serde_json::Map<String, Value>> {
+    match value {
+        None | Some(Value::Null) => Ok(serde_json::Map::new()),
+        Some(Value::Object(object)) => {
+            for key in object.keys() {
+                if !HUNT_FLANK_KEYS.contains(&key.as_str()) {
+                    bail!("{where_label}.flank field `{key}` is not supported (allowed: {})", HUNT_FLANK_KEYS.join(", "));
+                }
+            }
+            Ok(object.clone())
+        }
+        Some(_) => bail!("{where_label}.flank must be an object"),
+    }
+}
+
+/// Parses and fully validates `hunt` arguments. Every rejection happens here, before
+/// any Raptor exists: unknown fields (including `eval`/`script`/`steps`/`tab`), task
+/// count/shape, duplicate or invalid ids, dangerous or credential-bearing URLs,
+/// concurrency/timeout/mode/barrier values, and flanks. Error messages are generic
+/// (field names and task indexes only, never caller values such as a proxy or URL).
+pub fn parse_hunt_args(args: &Value) -> anyhow::Result<HuntRequest> {
+    let object = args
+        .as_object()
+        .ok_or_else(|| anyhow!("hunt arguments must be an object with a tasks array"))?;
+    for key in object.keys() {
+        if !matches!(key.as_str(), "tasks" | "concurrency" | "mode" | "timeoutSeconds" | "barrier" | "flank") {
+            bail!("hunt does not accept field `{key}` (allowed: tasks, concurrency, mode, timeoutSeconds, barrier, flank)");
+        }
+    }
+    let global_flank = hunt_flank_object(object.get("flank"), "hunt")?;
+    let Some(tasks_value) = object.get("tasks").filter(|value| !value.is_null()) else {
+        bail!("hunt needs a tasks array with 1 to {MAX_HUNT_TASKS} tasks");
+    };
+    let task_values = tasks_value
+        .as_array()
+        .ok_or_else(|| anyhow!("tasks must be an array of task objects"))?;
+    if task_values.is_empty() {
+        bail!("tasks must contain at least one task");
+    }
+    if task_values.len() > MAX_HUNT_TASKS {
+        bail!("tasks has {} tasks; the maximum is {MAX_HUNT_TASKS}", task_values.len());
+    }
+    let concurrency = match object.get("concurrency") {
+        None | Some(Value::Null) => 1,
+        Some(value) => {
+            let number = hunt_strict_int(value).ok_or_else(|| anyhow!("concurrency must be a whole number from 1 to {MAX_HUNT_CONCURRENCY}"))?;
+            if !(1..=MAX_HUNT_CONCURRENCY as i64).contains(&number) {
+                bail!("concurrency must be from 1 to {MAX_HUNT_CONCURRENCY} (the hunt Raptor cap); got {number}");
+            }
+            number as usize
+        }
+    };
+    let timeout = match object.get("timeoutSeconds") {
+        None | Some(Value::Null) => Duration::from_secs(DEFAULT_HUNT_TIMEOUT_SECONDS),
+        Some(value) => {
+            let number = hunt_strict_int(value)
+                .ok_or_else(|| anyhow!("timeoutSeconds must be a whole number of seconds from 1 to {MAX_HUNT_TIMEOUT_SECONDS}"))?;
+            if !(1..=MAX_HUNT_TIMEOUT_SECONDS as i64).contains(&number) {
+                bail!("timeoutSeconds must be from 1 to {MAX_HUNT_TIMEOUT_SECONDS}; got {number}");
+            }
+            Duration::from_secs(number as u64)
+        }
+    };
+    let mode = match object.get("mode") {
+        None | Some(Value::Null) => HuntMode::CollectAll,
+        Some(Value::String(text)) => match text.trim() {
+            "collectAll" | "collect_all" => HuntMode::CollectAll,
+            "failFast" | "fail_fast" => HuntMode::FailFast,
+            _ => bail!("mode must be \"collectAll\" or \"failFast\""),
+        },
+        Some(_) => bail!("mode must be \"collectAll\" or \"failFast\""),
+    };
+    let barrier = match object.get("barrier") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => bail!("barrier must be true or false"),
+    };
+    if barrier && concurrency < task_values.len() {
+        bail!(
+            "barrier needs concurrency >= number of tasks ({}), because tasks wait for each other before spawning; raise concurrency or drop barrier",
+            task_values.len()
+        );
+    }
+    let hunt_id = format!("h-{}", browse_core::rand::random_hex(4));
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut tasks: Vec<HuntTaskSpec> = Vec::with_capacity(task_values.len());
+    for (index, item) in task_values.iter().enumerate() {
+        let Some(task_object) = item.as_object() else {
+            bail!("tasks[{index}] must be an object with id, url and flank");
+        };
+        for key in task_object.keys() {
+            if matches!(key.as_str(), "eval" | "script" | "steps" | "expression") {
+                bail!("tasks[{index}] does not accept `{key}`: hunt v1 takes no arbitrary JavaScript; a task only spawns its Raptor, opens url and reports url/title");
+            }
+            if !matches!(key.as_str(), "id" | "url" | "flank") {
+                bail!("tasks[{index}] does not accept field `{key}` (allowed: id, url, flank)");
+            }
+        }
+        let id = match task_object.get("id") {
+            None | Some(Value::Null) => format!("t{}", index + 1),
+            Some(Value::String(text)) => {
+                validate_raptor_id(text).map_err(|_| anyhow!("tasks[{index}].id must be a lowercase slug like `work-mail` (letters, digits and dashes, starting with a letter)"))?
+            }
+            Some(_) => bail!("tasks[{index}].id must be a string slug like `work-mail`"),
+        };
+        if !seen.insert(id.clone()) {
+            bail!("duplicate task id `{id}`: task ids must be unique within a hunt");
+        }
+        if hunt_id.len() + 1 + id.len() > 64 {
+            bail!("tasks[{index}].id is too long: its hunt Raptor id would exceed 64 characters");
+        }
+        let url = match task_object.get("url") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) => Some(validate_hunt_url(text, index)?),
+            Some(_) => bail!("tasks[{index}].url must be a string"),
+        };
+        let mut merged_flank = global_flank.clone();
+        for (key, value) in hunt_flank_object(task_object.get("flank"), &format!("tasks[{index}]"))? {
+            merged_flank.insert(key, value);
+        }
+        let flank = parse_flank(&json!({ "flank": Value::Object(merged_flank) }))
+            .map_err(|_| anyhow!("tasks[{index}].flank is invalid"))?;
+        let flank_public = flank_public(&flank);
+        tasks.push(HuntTaskSpec {
+            id,
+            url,
+            flank,
+            flank_public,
+        });
+    }
+    Ok(HuntRequest {
+        hunt_id,
+        tasks,
+        concurrency,
+        mode,
+        timeout,
+        barrier,
+    })
+}
+
+/// Maps a spawn failure to a generic per-task code: never the underlying error text,
+/// which can carry a URL or navigation detail, and never a proxy value.
+fn hunt_spawn_error(error: &anyhow::Error) -> String {
+    let text = format!("{error:#}");
+    if text.contains("isolated_context_not_available") {
+        "isolated_context_not_available".into()
+    } else if text.contains("already in use") {
+        "raptor_id_in_use".into()
+    } else if text.contains("navigating it failed") {
+        "navigate_failed".into()
+    } else {
+        "raptor_start_failed".into()
+    }
+}
+
+/// Destroys the Raptor `raptor_id` belongs to: the known driver entry when the spawn
+/// completed, else the entry currently registered under `driver:cdp:<raptor_id>`
+/// (the lookup is what makes a cancelled spawn — dropped after registration, before
+/// its first tab opened — still drain instead of orphaning the process/profile).
+async fn destroy_hunt_raptor(relay: &Arc<Relay>, raptor_id: &str, known: Option<&Arc<DriverEntry>>) {
+    let entry = match known {
+        Some(entry) => Some(entry.clone()),
+        None => {
+            let key = format!("driver:cdp:{raptor_id}");
+            relay.st().drivers.iter().find(|entry| entry.key == key).cloned()
+        }
+    };
+    if let Some(entry) = entry {
+        relay.disconnect_driver(&entry, true).await;
+    }
+}
+
+/// Last-resort cleanup for a hunt executor future that is dropped without finishing
+/// (actor abort after its shutdown grace, or the calling tool future dropped): when
+/// armed it spawns the destroy-by-raptor-id cleanup on the current runtime. Normal
+/// completion disarms it after awaiting the destroy itself.
+struct HuntCleanupGuard {
+    relay: Arc<Relay>,
+    raptor_id: String,
+    armed: bool,
+}
+
+impl Drop for HuntCleanupGuard {
+    fn drop(&mut self) {
+        if self.armed
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let relay = self.relay.clone();
+            let raptor_id = self.raptor_id.clone();
+            handle.spawn(async move {
+                destroy_hunt_raptor(&relay, &raptor_id, None).await;
+            });
+        }
+    }
+}
+
+/// One real hunt task: spawn its isolated Raptor (at `url` when given), read the
+/// committed url/title, then ALWAYS destroy the Raptor before returning — including
+/// on cancellation, where the spawn/join races the task token and the destroy runs
+/// from the registered entry (or the cleanup guard if this future is aborted).
+async fn hunt_chrome_task(
+    relay: Arc<Relay>,
+    task_id: String,
+    raptor_id: String,
+    url: Option<String>,
+    flank: browse_cdp::browser::FlankConfig,
+    cancel: CancellationToken,
+) -> Result<TaskOutput, TaskError> {
+    let mut guard = HuntCleanupGuard {
+        relay: relay.clone(),
+        raptor_id: raptor_id.clone(),
+        armed: true,
+    };
+    let mut known_entry: Option<Arc<DriverEntry>> = None;
+    let outcome: Result<TaskOutput, TaskError> = async {
+        let options = TabOptions::default();
+        let spawned = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => None,
+            result = spawn_raptor_inner(&relay, flank.clone(), url.as_deref(), &options, &raptor_id) => Some(result),
+        };
+        let Some(spawned) = spawned else {
+            return Err(TaskError::cancelled("hunt task cancelled before its Raptor started"));
+        };
+        let (entry, tab) = match spawned {
+            Ok(pair) => pair,
+            Err(error) => return Err(TaskError::failed(hunt_spawn_error(&error))),
+        };
+        known_entry = Some(entry);
+        if cancel.is_cancelled() {
+            return Err(TaskError::cancelled("hunt task cancelled"));
+        }
+        let info = {
+            let st = relay.st();
+            relay.tab_info(&st, tab)
+        };
+        let resolved_url = info
+            .as_ref()
+            .map(|info| info.url.clone())
+            .filter(|url| !url.is_empty())
+            .or_else(|| url.clone())
+            .unwrap_or_else(|| "about:blank".into());
+        let mut detail = serde_json::Map::new();
+        detail.insert("tab".into(), json!(tab));
+        detail.insert("url".into(), json!(resolved_url));
+        if let Some(title) = info.map(|info| info.title).filter(|title| !title.is_empty()) {
+            detail.insert("title".into(), json!(title));
+        }
+        Ok(TaskOutput::new(task_id, Value::Object(detail).to_string()))
+    }
+    .await;
+    let _ = tokio::time::timeout(Duration::from_secs(15), destroy_hunt_raptor(&relay, &raptor_id, known_entry.as_ref())).await;
+    guard.armed = false;
+    outcome
+}
+
+/// Per-task executor for the real factory: one fresh isolated Raptor per task
+/// execution, destroyed by [`hunt_chrome_task`] on every path.
+struct HuntChromeExecutor {
+    relay: Arc<Relay>,
+    raptor_id: String,
+    url: Option<String>,
+    flank: browse_cdp::browser::FlankConfig,
+}
+
+impl TaskExecutor for HuntChromeExecutor {
+    fn execute(
+        &self,
+        task: Task,
+        cancel: CancellationToken,
+    ) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
+        let relay = self.relay.clone();
+        let task_id = task.id.clone();
+        let raptor_id = self.raptor_id.clone();
+        let url = self.url.clone();
+        let flank = self.flank.clone();
+        Box::pin(async move { hunt_chrome_task(relay, task_id, raptor_id, url, flank, cancel).await })
+    }
+}
+
+/// The real [`RaptorFactory`]: looks the task spec up by task id and builds a
+/// per-task executor (CDP-limited inside, barrier outside when the hunt asked for
+/// one) on a fresh actor whose parent token is the hunt token. Spawning the Chrome
+/// process itself happens inside the executor, so scheduler permits, cancellation
+/// and shutdown all drain through the same path as the fake factories in the pack.
+struct HuntChromeFactory {
+    relay: Arc<Relay>,
+    specs: Arc<HashMap<String, HuntTaskSpec>>,
+    limiters: Option<Arc<PackLimiters>>,
+}
+
+impl RaptorFactory for HuntChromeFactory {
+    fn create(
+        &self,
+        spec: RaptorSpec,
+    ) -> Pin<Box<dyn Future<Output = Result<RaptorHandle, FactoryError>> + Send + '_>> {
+        let task_id = spec.task_id.clone();
+        let Some(task_spec) = self.specs.get(&task_id).cloned() else {
+            return Box::pin(async move { Err(FactoryError("unknown hunt task".into())) });
+        };
+        let relay = self.relay.clone();
+        let limiters = self.limiters.clone();
+        let parent = spec.parent_token.clone();
+        let barrier = spec.barrier.clone();
+        let raptor_id = spec.raptor_id.clone();
+        Box::pin(async move {
+            let chrome: Arc<dyn TaskExecutor> = Arc::new(HuntChromeExecutor {
+                relay,
+                raptor_id: raptor_id.clone(),
+                url: task_spec.url.clone(),
+                flank: task_spec.flank.clone(),
+            });
+            let mut executor = chrome;
+            if let Some(limiters) = limiters {
+                executor = Arc::new(LimitedExecutor::new(executor, limiters));
+            }
+            if let Some(barrier) = barrier {
+                executor = Arc::new(BarrierExecutor::new(executor, barrier));
+            }
+            // Generous grace: a cancelled task must finish destroying its Raptor
+            // (disconnect/quit is bounded at ~10 s) instead of being aborted mid-cleanup.
+            let config = RaptorConfig::new(raptor_id)
+                .with_shutdown_timeout(Duration::from_secs(20))
+                .with_executor(executor)
+                .with_parent_token(parent);
+            Ok(RaptorHandle::spawn(config))
+        })
+    }
+}
+
+/// Runs a validated hunt through the pack scheduler and maps the report to the tool's
+/// JSON result: `{hunt_id, status, mode, concurrency, barrier, results, durationMs}` with
+/// one metadata-only result per task in submission order. Per-task failures (including
+/// partial failure, fail-fast cancellation and timeout) are data in `results`, never a
+/// tool error; only scheduling/validation refusals (which happen before any spawn) error.
+pub async fn run_hunt_with_factory(
+    request: HuntRequest,
+    factory: Arc<dyn RaptorFactory>,
+    limiters: Arc<PackLimiters>,
+    parent: CancellationToken,
+) -> anyhow::Result<Value> {
+    let mode_label = hunt_mode_api_name(request.mode);
+    let concurrency = request.concurrency;
+    let barrier = request.barrier;
+    let meta: HashMap<String, HuntTaskSpec> = request.tasks.iter().map(|task| (task.id.clone(), task.clone())).collect();
+    let hunt = request.to_hunt();
+    let (telemetry, _sink) = Telemetry::in_memory();
+    let scheduler = PackScheduler::with_limiters(factory, limiters).with_telemetry(telemetry);
+    let report = scheduler
+        .run_hunt_with_token(hunt, parent)
+        .await
+        .map_err(|error| anyhow!("hunt was refused before any Raptor started: {error}"))?;
+    let mut results: Vec<Value> = Vec::with_capacity(report.results.len());
+    for result in &report.results {
+        let detail = result
+            .detail
+            .as_deref()
+            .and_then(|detail| serde_json::from_str::<Value>(detail).ok());
+        let task_spec = meta.get(&result.task_id);
+        let mut item = json!({
+            "id": result.task_id,
+            "task_id": result.task_id,
+            "raptor_id": result.raptor_id,
+            "ok": result.ok,
+            "outcome": result.outcome.as_str(),
+            "error": result.error,
+            "durationMs": result.duration_ms,
+        });
+        if let Some(tab) = detail.as_ref().and_then(|detail| detail.get("tab")).and_then(Value::as_i64) {
+            item["tab"] = json!(tab);
+        }
+        let url = detail
+            .as_ref()
+            .and_then(|detail| detail.get("url"))
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or_else(|| task_spec.and_then(|spec| spec.url.clone()));
+        if let Some(url) = url {
+            item["url"] = json!(url);
+        }
+        if let Some(title) = detail.as_ref().and_then(|detail| detail.get("title")).and_then(Value::as_str) {
+            item["title"] = json!(title);
+        }
+        if let Some(flank) = task_spec.and_then(|spec| spec.flank_public.clone()) {
+            item["flank"] = flank;
+        }
+        results.push(item);
+    }
+    Ok(json!({
+        "hunt_id": report.hunt_id,
+        "status": report.status.as_str(),
+        "mode": mode_label,
+        "concurrency": concurrency,
+        "barrier": barrier,
+        "results": results,
+        "durationMs": report.duration_ms,
+    }))
+}
+
+/// Runs a validated hunt under [`hunt_limits`] with a fresh parent token.
+pub async fn run_hunt_request(request: HuntRequest, factory: Arc<dyn RaptorFactory>) -> anyhow::Result<Value> {
+    run_hunt_request_with_parent(request, factory, CancellationToken::new()).await
+}
+
+/// Runs a validated hunt under a caller parent token: cancelling it cancels the hunt
+/// cooperatively (in-flight Raptors drain and are destroyed, nothing new spawns).
+pub async fn run_hunt_request_with_parent(
+    request: HuntRequest,
+    factory: Arc<dyn RaptorFactory>,
+    parent: CancellationToken,
+) -> anyhow::Result<Value> {
+    let limiters = Arc::new(PackLimiters::new(hunt_limits()).map_err(|_| anyhow!("the hunt pack limits are invalid"))?);
+    run_hunt_with_factory(request, factory, limiters, parent).await
+}
+
+struct HuntTool;
+
+#[async_trait]
+impl Tool for HuntTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "hunt".into(),
+            description: format!(
+                "Run a validated batch of parallel hunt tasks, each on its own freshly spawned isolated Rowser Raptor (its own headless Chromium process and profile), then destroy every Raptor when its task ends. Tasks (1 to {MAX_HUNT_TASKS}) take only `id` (optional unique slug, generated when omitted), `url` (optional http/https or about:blank; javascript:, data:, credential-bearing and vault:// URLs are refused before anything spawns) and `flank` (optional per-Raptor isolation, merged over a hunt-level `flank`; a proxy is only ever reported as \"configured\"). There is no eval/script/steps and no secret field in a hunt task: each task only spawns its Raptor, opens `url` and reports the committed url/title. `concurrency` (default 1, max {MAX_HUNT_CONCURRENCY}) bounds tasks in flight; `mode` is \"collectAll\" (default; partial failures come back per task with ok:false) or \"failFast\" (first failure cancels siblings and spawns nothing more); `timeoutSeconds` (default {DEFAULT_HUNT_TIMEOUT_SECONDS}, 1..={MAX_HUNT_TIMEOUT_SECONDS}) is the global deadline that cancels and drains the hunt; `barrier: true` starts all tasks together (needs concurrency >= tasks). Everything is validated before any Raptor spawns. Returns {{hunt_id, status, mode, concurrency, barrier, results: [{{id, raptor_id, tab?, ok, outcome, error, url?, title?, flank?, durationMs}}], durationMs}}; the tab/raptor no longer exists once its task has ended."
+            ),
+            input_schema: object(
+                json!({
+                    "tasks": {
+                        "type": "array", "minItems": 1, "maxItems": MAX_HUNT_TASKS,
+                        "description": "The hunt tasks, 1 to 8. Each task spawns its own isolated Raptor, opens its url (else about:blank) and is destroyed when the task ends.",
+                        "items": {
+                            "type": "object", "additionalProperties": false,
+                            "properties": {
+                                "id": { "type": "string", "description": "Unique lowercase slug for this task, like `price-check`. Generated (`t1`, `t2`, ...) when omitted." },
+                                "url": { "type": "string", "description": "http(s) URL to open in this task's Raptor (no credentials/userinfo). Omit for about:blank." },
+                                "flank": flank_schema(),
+                            },
+                        },
+                    },
+                    "concurrency": { "type": "integer", "minimum": 1, "maximum": MAX_HUNT_CONCURRENCY, "description": "Max tasks in flight at once. Defaults to 1." },
+                    "mode": { "type": "string", "enum": ["collectAll", "failFast"], "description": "collectAll (default): every task runs, failures are per-task ok:false. failFast: the first failure cancels siblings and spawns nothing more." },
+                    "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": MAX_HUNT_TIMEOUT_SECONDS, "description": format!("Global hunt deadline in seconds; on expiry in-flight tasks are cancelled and drained. Defaults to {DEFAULT_HUNT_TIMEOUT_SECONDS}.") },
+                    "barrier": { "type": "boolean", "description": "Start all tasks together at a barrier before any Raptor spawns. Requires concurrency >= number of tasks." },
+                    "flank": flank_schema(),
+                }),
+                &["tasks"],
+            ),
+            output_schema: Some(browse_core::output_schema(
+                json!({
+                    "hunt_id": { "type": "string" },
+                    "status": { "type": "string" },
+                    "mode": { "type": "string" },
+                    "concurrency": { "type": "integer" },
+                    "barrier": { "type": "boolean" },
+                    "results": { "type": "array", "items": { "type": "object" } },
+                    "durationMs": { "type": "integer" },
+                }),
+                &["hunt_id", "status", "results", "durationMs"],
+            )),
+        }
+    }
+
+    async fn call(&self, _ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
+        // Validation first: an invalid hunt is refused before the relay is even
+        // consulted for spawning, so zero Raptors/processes/tabs can be created by it.
+        let request = parse_hunt_args(&args)?;
+        let relay = relay()?;
+        for task in &request.tasks {
+            let raptor_id = request.resolved_raptor_id(&task.id);
+            if raptor_id_taken(&relay, &raptor_id) {
+                bail!("hunt Raptor id `{raptor_id}` is already in use in this relay; destroy that Raptor first, then retry");
+            }
+        }
+        let limiters = Arc::new(PackLimiters::new(hunt_limits()).map_err(|_| anyhow!("the hunt pack limits are invalid"))?);
+        let specs: Arc<HashMap<String, HuntTaskSpec>> = Arc::new(request.tasks.iter().map(|task| (task.id.clone(), task.clone())).collect());
+        let factory: Arc<dyn RaptorFactory> = Arc::new(HuntChromeFactory {
+            relay: relay.clone(),
+            specs,
+            limiters: Some(limiters.clone()),
+        });
+        let value = run_hunt_with_factory(request, factory, limiters, CancellationToken::new()).await?;
+        Ok(json_output(value))
+    }
+}
+
 /// The Rowser tools. `crate::tools::tools()` appends these only when [rowse_enabled] holds; callers may
 /// register them explicitly through this function regardless of the environment.
 pub fn rowse_tools() -> Vec<Arc<dyn Tool>> {
@@ -3504,5 +4181,6 @@ pub fn rowse_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(ImprintCloneTool),
         Arc::new(RequestFlareTool),
         Arc::new(VaultFillTool),
+        Arc::new(HuntTool),
     ]
 }

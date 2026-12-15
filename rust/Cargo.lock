@@ -231,6 +231,8 @@ dependencies = [
  "p256",
  "pbkdf2",
  "rowser-flare",
+ "rowser-pack",
+ "rowser-raptor",
  "rowser-vault",
  "serde",
  "serde_json",
