@@ -9,7 +9,6 @@
 use browse_core::image::{Rgba, decode_png, encode_png, image_size, resample};
 use std::time::Duration;
 
-use base64::Engine;
 use browse_core::{DriverError, DriverResult, Image, ImageFormat, Screenshot, ScreenshotArea, TabDriver};
 use serde_json::{Value, json};
 
@@ -170,11 +169,11 @@ impl CdpTabDriver {
             _ = nudges => unreachable!(),
         };
         let data = result.get("data").and_then(Value::as_str).ok_or_else(|| DriverError::Protocol("Chrome returned no image".into()))?.to_string();
-        tokio::task::spawn_blocking(move || {
-            base64::engine::general_purpose::STANDARD.decode(&data).map_err(|error| DriverError::Protocol(format!("invalid screenshot image data: {error}")))
-        })
-        .await
-        .map_err(|error| DriverError::Protocol(format!("screenshot decode task failed: {error}")))?
+        // Large captures decode on the blocking pool (the shared threshold policy in `screencast`); a small
+        // viewport JPEG decodes inline. Nudge probes are tiny and stay inline under the same rule.
+        crate::screencast::decode_base64_payload(data, &self.shared.stats)
+            .await
+            .map_err(|error| DriverError::Protocol(format!("invalid screenshot image data: {error}")))
     }
 
     async fn capture_tiled(&self, x: f64, y: f64, width: f64, height: f64, scale: f64) -> DriverResult<Vec<u8>> {
