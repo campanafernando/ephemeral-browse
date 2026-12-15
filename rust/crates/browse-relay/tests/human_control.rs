@@ -22,8 +22,8 @@ const CONTAINER_CHROME: &str = "/tmp/opencode/chrome/chrome-linux64/chrome";
 const PROBE_ENV: &str = "BROWSE_HUMAN_CONTROL_PROBE";
 const SURFACE_PROBE: &str = "surface";
 const DEFAULT_NAMES: [&str; 6] = ["status", "tabs", "handoff", "demonstrate", "settings", "lease"];
-const ROWSE_NAMES: [&str; 9] =
-    ["spawn_raptor", "destroy_raptor", "ax_snapshot", "act", "imprint_save", "imprint_clone", "request_flare", "vault_fill", "human_control"];
+const ROWSE_NAMES: [&str; 10] =
+    ["spawn_raptor", "destroy_raptor", "ax_snapshot", "act", "imprint_save", "imprint_clone", "request_flare", "vault_fill", "hunt", "human_control"];
 
 fn chrome_available() -> bool {
     if std::env::var_os("OPENCODE_BROWSER_CHROME").is_some() {
@@ -148,7 +148,7 @@ fn run_self(test: &str, probe: &str, env: &[(&str, &str)]) -> String {
 #[tokio::test]
 async fn human_control_joins_only_with_the_rowse_flag() {
     if std::env::var(PROBE_ENV).ok().as_deref() == Some(SURFACE_PROBE) {
-        // Child: flag on. The relay surface is the six defaults plus the nine Rowser relay tools.
+        // Child: flag on. The relay surface is the six defaults plus the ten Rowser relay tools.
         let names: Vec<String> = browse_relay::tools().iter().map(|tool| tool.spec().name).collect();
         assert_eq!(names.len(), DEFAULT_NAMES.len() + ROWSE_NAMES.len(), "{names:?}");
         for name in DEFAULT_NAMES.iter().chain(ROWSE_NAMES.iter()) {
@@ -163,7 +163,7 @@ async fn human_control_joins_only_with_the_rowse_flag() {
     let names: Vec<String> = browse_relay::tools().iter().map(|tool| tool.spec().name).collect();
     assert_eq!(names, DEFAULT_NAMES, "the default surface is untouched");
     let rowse: Vec<String> = browse_relay::rowse_tools().iter().map(|tool| tool.spec().name).collect();
-    assert_eq!(rowse, ROWSE_NAMES, "explicit registration: nine Rowser relay tools");
+    assert_eq!(rowse, ROWSE_NAMES, "explicit registration: ten Rowser relay tools");
 
     run_self("human_control_joins_only_with_the_rowse_flag", SURFACE_PROBE, &[("OPENCODE_BROWSER_ROWSER_TOOLS", "1")]);
 }
