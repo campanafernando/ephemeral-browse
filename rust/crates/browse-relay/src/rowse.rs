@@ -9,6 +9,7 @@
 //! configured, and `vault_fill` returns exactly what `fill_secret` returned.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -2475,7 +2476,64 @@ impl Tool for ActTool {
 // ---------------------------------------------------------------------------
 // Imprints (encrypted session snapshots)
 
-/// The encrypted envelope stored in process memory. No plaintext, ever.
+/// What an imprint capture covers. IndexedDB is out of scope (P2-04: CDP `IndexedDB.requestData` did not
+/// return entries on the pinned Chrome and a naive JS dump loses Blob/ArrayBuffer/Date values — see
+/// `docs/rowser/IMPRINT.md`), so every capture declares itself an explicit `PartialCapture` for IndexedDB
+/// instead of silently omitting it. `included:false` travels inside the ciphertext (snapshot) and as
+/// envelope metadata; a mismatch between the two fails closed at clone time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IndexedDbCapture {
+    pub included: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub explicit_partial: bool,
+}
+
+impl Default for IndexedDbCapture {
+    fn default() -> Self {
+        Self { included: false, reason: Some("not_implemented".into()), explicit_partial: true }
+    }
+}
+
+/// Coverage of one capture: which stores were captured, and the IndexedDB verdict.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CaptureInfo {
+    pub cookies: bool,
+    #[serde(rename = "localStorage")]
+    pub local_storage: bool,
+    #[serde(rename = "sessionStorage")]
+    pub session_storage: bool,
+    #[serde(rename = "indexedDB")]
+    pub indexed_db: IndexedDbCapture,
+}
+
+impl Default for CaptureInfo {
+    fn default() -> Self {
+        Self::partial_without_indexed_db()
+    }
+}
+
+impl CaptureInfo {
+    /// The capture `capture_imprint` performs today: cookies + web storage, IndexedDB explicitly excluded.
+    pub fn partial_without_indexed_db() -> Self {
+        Self { cookies: true, local_storage: true, session_storage: true, indexed_db: IndexedDbCapture::default() }
+    }
+
+    /// Whether this capture is knowingly incomplete (some covered store excluded).
+    pub fn is_partial(&self) -> bool {
+        !(self.cookies && self.local_storage && self.session_storage && self.indexed_db.included)
+    }
+
+    /// Consistency: an excluded IndexedDB must be flagged partial; an included one must not claim partial.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if self.indexed_db.included == self.indexed_db.explicit_partial {
+            bail!("imprint capture metadata is inconsistent (indexedDB included/explicit_partial disagree); refusing a possibly silent partial capture");
+        }
+        Ok(())
+    }
+}
+
+/// The encrypted envelope stored in process memory and, when persistence is enabled, on disk. No plaintext, ever.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImprintEnvelope {
     pub version: u32,
@@ -2492,17 +2550,36 @@ pub struct ImprintEnvelope {
     pub aad: String,
     pub ciphertext: String,
     pub nonce: String,
+    /// Coverage metadata (no values). Old envelopes without it deserialize as the IndexedDB exclusion.
+    #[serde(default)]
+    pub capture: CaptureInfo,
 }
 
 /// A captured session: cookies (normalized CDP objects) and storage pairs. Plaintext lives only in memory
 /// between capture and encryption (or decryption and restore).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ImprintSnapshot {
     pub version: u32,
     pub origins: Vec<String>,
     pub cookies: Vec<Value>,
     pub local_storage: Vec<[String; 2]>,
     pub session_storage: Vec<[String; 2]>,
+    /// Coverage, inside the ciphertext. Old snapshot JSON without it deserializes as the IndexedDB exclusion.
+    #[serde(default)]
+    pub capture: CaptureInfo,
+}
+
+impl Default for ImprintSnapshot {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            origins: Vec::new(),
+            cookies: Vec::new(),
+            local_storage: Vec::new(),
+            session_storage: Vec::new(),
+            capture: CaptureInfo::default(),
+        }
+    }
 }
 
 static IMPRINTS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
@@ -2529,6 +2606,25 @@ pub fn imprint_key_from_base64(value: &str) -> anyhow::Result<[u8; 32]> {
     Ok(key)
 }
 
+/// Where the imprint key came from. Only an env key is stable across restarts, so only it enables the
+/// on-disk store (a process-local key would leave ciphertext on disk that no restart can ever read).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ImprintKeySource {
+    /// `OPENCODE_BROWSER_IMPRINT_KEY` (base64, 32 bytes).
+    Env,
+    /// Random per-process key, lost on restart.
+    ProcessLocal,
+}
+
+/// The imprint key source implied by the current environment (an invalid env key still counts as `Env`
+/// here; [`imprint_key`] is what rejects it).
+pub fn imprint_key_source() -> ImprintKeySource {
+    match std::env::var("OPENCODE_BROWSER_IMPRINT_KEY") {
+        Ok(value) if !value.trim().is_empty() => ImprintKeySource::Env,
+        _ => ImprintKeySource::ProcessLocal,
+    }
+}
+
 /// The imprint key: the env key when set, else a process-local random key. The process-local key is lost on
 /// restart (so are the in-memory envelopes kept under it); set the env key to keep imprints across restarts.
 pub fn imprint_key() -> anyhow::Result<[u8; 32]> {
@@ -2540,7 +2636,183 @@ pub fn imprint_key() -> anyhow::Result<[u8; 32]> {
     Ok(*IMPRINT_PROCESS_KEY.get_or_init(browse_core::rand::random_bytes::<32>))
 }
 
+/// Plaintext/ciphertext cap for one imprint (bytes). Exceeding it is refused before encryption and before
+/// any disk write; the on-disk file additionally carries base64 expansion plus JSON metadata (see
+/// [`max_imprint_file_bytes`]).
+pub const MAX_IMPRINT_BYTES: usize = 8 * 1024 * 1024;
+/// Entry cap for one imprint (cookies + local/session pairs).
+pub const MAX_IMPRINT_ENTRIES: usize = 10_000;
+/// How many envelopes one on-disk store may hold.
+pub const MAX_STORED_IMPRINTS: usize = 256;
+
+/// Largest serialized envelope file accepted from disk: ciphertext cap + base64 expansion + metadata slack.
+pub fn max_imprint_file_bytes() -> usize {
+    MAX_IMPRINT_BYTES + MAX_IMPRINT_BYTES / 3 + 256 * 1024
+}
+
+/// Whether disk persistence is enabled for a key source decision: only a stable env key enables it.
+/// Without an env key imprints stay in process memory (`persisted: false`) — never unreadable-on-disk.
+pub fn imprint_persistence_enabled(has_env_key: bool) -> bool {
+    has_env_key
+}
+
+/// A validated imprint id: 1..=64 chars, alphanumerics plus `-`/`_`, starting alphanumeric. The whitelist
+/// has no path separators or dots, so an id can never escape the store directory (`../`, `a/b`, `..` all fail).
+pub fn validate_imprint_id(imprint_id: &str) -> anyhow::Result<String> {
+    let valid = (1..=64).contains(&imprint_id.len())
+        && imprint_id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && imprint_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !valid {
+        bail!("imprint_id is invalid: expected 1-64 chars of [A-Za-z0-9_-] starting with an alphanumeric");
+    }
+    Ok(imprint_id.to_string())
+}
+
+/// The default on-disk store directory: `<state>/browse/imprints` from [`crate::paths::Paths`] (XDG state,
+/// or under `OPENCODE_BROWSER_HOME` for isolated relays) — never the repo, never a shared temp dir.
+pub fn default_imprint_dir() -> PathBuf {
+    crate::paths::Paths::from_env().state.join("imprints")
+}
+
+/// Resolves the store directory: an explicit absolute override, else [`default_imprint_dir`]. A relative
+/// override is refused rather than silently anchored who-knows-where.
+pub fn resolve_imprint_dir(dir_env: Option<&str>) -> anyhow::Result<PathBuf> {
+    match dir_env.map(str::trim).filter(|value| !value.is_empty()) {
+        None => Ok(default_imprint_dir()),
+        Some(value) => {
+            let path = PathBuf::from(value);
+            if !path.is_absolute() {
+                bail!("OPENCODE_BROWSER_IMPRINT_DIR must be an absolute path");
+            }
+            Ok(path)
+        }
+    }
+}
+
+/// The store directory implied by the current environment ([`resolve_imprint_dir`] over `OPENCODE_BROWSER_IMPRINT_DIR`).
+pub fn imprint_dir_from_env() -> anyhow::Result<PathBuf> {
+    resolve_imprint_dir(std::env::var("OPENCODE_BROWSER_IMPRINT_DIR").ok().as_deref())
+}
+
+/// The persistent store decision used by the tools: `Some` only with a stable env key (see
+/// [`imprint_persistence_enabled`]); the directory comes from the `OPENCODE_BROWSER_IMPRINT_DIR` override
+/// or the state default ([`resolve_imprint_dir`]).
+pub fn persistent_store_decision(has_env_key: bool, dir_env: Option<&str>) -> anyhow::Result<Option<ImprintFileStore>> {
+    if !imprint_persistence_enabled(has_env_key) {
+        return Ok(None);
+    }
+    Ok(Some(ImprintFileStore::new(resolve_imprint_dir(dir_env)?)))
+}
+
+/// The persistent store implied by the current environment, if persistence is enabled.
+pub fn persistent_imprint_store() -> anyhow::Result<Option<ImprintFileStore>> {
+    persistent_store_decision(
+        imprint_key_source() == ImprintKeySource::Env,
+        std::env::var("OPENCODE_BROWSER_IMPRINT_DIR").ok().as_deref(),
+    )
+}
+
+/// The on-disk imprint store: one `<imprint_id>.json` envelope per file, written atomically (0600 temp
+/// file, fsync, rename; directory 0700) holding only ciphertext + sha256 + metadata. Plaintext never
+/// touches disk; the key is never written either.
+#[derive(Debug, Clone)]
+pub struct ImprintFileStore {
+    dir: PathBuf,
+}
+
+impl ImprintFileStore {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// The file path for an id (validated; the result always has the store dir as its parent).
+    pub fn path_for(&self, imprint_id: &str) -> anyhow::Result<PathBuf> {
+        let id = validate_imprint_id(imprint_id)?;
+        let path = self.dir.join(format!("{id}.json"));
+        if path.parent() != Some(self.dir.as_path()) {
+            bail!("imprint_id is invalid: it would escape the imprint store directory");
+        }
+        Ok(path)
+    }
+
+    pub fn exists(&self, imprint_id: &str) -> anyhow::Result<bool> {
+        Ok(self.path_for(imprint_id)?.is_file())
+    }
+
+    /// Persists an envelope atomically. Caps are enforced before anything is written; a failure mid-write
+    /// leaves no partial file behind (the temp file is removed) and never a half-written envelope.
+    pub fn save(&self, envelope: &ImprintEnvelope) -> anyhow::Result<()> {
+        let id = validate_imprint_id(&envelope.imprint_id)?;
+        if envelope.version != 1 {
+            bail!("imprint {id} has unsupported version {}; refusing to persist it", envelope.version);
+        }
+        if envelope.bytes > MAX_IMPRINT_BYTES {
+            bail!("imprint {id} exceeds MAX_IMPRINT_BYTES ({MAX_IMPRINT_BYTES} ciphertext bytes)");
+        }
+        if envelope.entries > MAX_IMPRINT_ENTRIES {
+            bail!("imprint {id} exceeds MAX_IMPRINT_ENTRIES ({MAX_IMPRINT_ENTRIES} entries)");
+        }
+        let serialized = serde_json::to_vec(envelope)?;
+        if serialized.len() > max_imprint_file_bytes() {
+            bail!("imprint {id} exceeds the maximum stored envelope size");
+        }
+        let path = self.path_for(&id)?;
+        if !path.exists() {
+            let stored = std::fs::read_dir(&self.dir).map(|entries| entries.flatten().filter(|e| e.path().extension().is_some_and(|ext| ext == "json")).count()).unwrap_or(0);
+            if stored >= MAX_STORED_IMPRINTS {
+                bail!("the imprint store already holds {MAX_STORED_IMPRINTS} imprints ({MAX_STORED_IMPRINTS} max); refusing another");
+            }
+        }
+        browse_core::files::write_private(&path, &serialized).map_err(|_| anyhow!("couldn't persist imprint {id} to the imprint store"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|_| anyhow!("couldn't set the imprint store file permissions for imprint {id}"))?;
+        }
+        Ok(())
+    }
+
+    /// Loads an envelope by id. Missing file => `Ok(None)`; corruption (bad JSON, oversize, id/filename
+    /// mismatch, sha256 or nonce mismatch) fails closed with an error — never a best-effort envelope.
+    pub fn load(&self, imprint_id: &str) -> anyhow::Result<Option<ImprintEnvelope>> {
+        let id = validate_imprint_id(imprint_id)?;
+        let path = self.path_for(&id)?;
+        if !path.is_file() {
+            return Ok(None);
+        }
+        let metadata = std::fs::metadata(&path).map_err(|_| anyhow!("couldn't read imprint {id} from the imprint store"))?;
+        if metadata.len() > max_imprint_file_bytes() as u64 {
+            bail!("imprint {id} in the store exceeds the maximum stored envelope size; refusing to read it");
+        }
+        let bytes = std::fs::read(&path).map_err(|_| anyhow!("couldn't read imprint {id} from the imprint store"))?;
+        let envelope: ImprintEnvelope = serde_json::from_slice(&bytes).map_err(|_| anyhow!("imprint {id} in the store is unreadable (corrupted or tampered envelope)"))?;
+        if envelope.imprint_id != id {
+            bail!("imprint {id} in the store carries a different imprint_id; refusing a swapped envelope");
+        }
+        if envelope.version != 1 {
+            bail!("imprint {id} in the store has unsupported version {}; only version 1 is understood", envelope.version);
+        }
+        if envelope.bytes > MAX_IMPRINT_BYTES || envelope.entries > MAX_IMPRINT_ENTRIES {
+            bail!("imprint {id} in the store exceeds the imprint caps; refusing to read it");
+        }
+        let ciphertext = decode_b64_any(&envelope.ciphertext)?;
+        if ciphertext.len() != envelope.bytes || browse_core::sha256_hex(&ciphertext) != envelope.sha256 {
+            bail!("imprint {id} in the store failed its sha256 check; refusing a corrupted or tampered envelope");
+        }
+        if decode_b64_any(&envelope.nonce)?.len() != 12 {
+            bail!("imprint {id} in the store has a nonce of the wrong length; refusing a corrupted envelope");
+        }
+        envelope.capture.validate().map_err(|_| anyhow!("imprint {id} in the store has inconsistent capture metadata; refusing it"))?;
+        Ok(Some(envelope))
+    }
+}
+
 /// Encrypts an imprint plaintext under `key` with ChaCha20-Poly1305; AAD binds `{imprint_id}|{origin}|1`.
+/// The envelope declares the default capture coverage (IndexedDB explicitly excluded — see [`CaptureInfo`]).
 pub fn encrypt_imprint(
     plaintext: &[u8],
     key: &[u8; 32],
@@ -2550,6 +2822,30 @@ pub fn encrypt_imprint(
     origins: Vec<String>,
     entries: usize,
 ) -> anyhow::Result<ImprintEnvelope> {
+    encrypt_imprint_with_capture(plaintext, key, imprint_id, origin, name, origins, entries, CaptureInfo::default())
+}
+
+/// [`encrypt_imprint`] with explicit capture coverage (the snapshot's own, so envelope metadata and the
+/// ciphertext-bound coverage cannot silently diverge). Plaintext over [`MAX_IMPRINT_BYTES`] is refused
+/// before encryption.
+#[expect(clippy::too_many_arguments, reason = "mirrors encrypt_imprint plus the explicit capture coverage")]
+pub fn encrypt_imprint_with_capture(
+    plaintext: &[u8],
+    key: &[u8; 32],
+    imprint_id: &str,
+    origin: &str,
+    name: Option<String>,
+    origins: Vec<String>,
+    entries: usize,
+    capture: CaptureInfo,
+) -> anyhow::Result<ImprintEnvelope> {
+    if plaintext.len() > MAX_IMPRINT_BYTES {
+        bail!("imprint plaintext exceeds MAX_IMPRINT_BYTES ({MAX_IMPRINT_BYTES} bytes); refusing to encrypt it");
+    }
+    if entries > MAX_IMPRINT_ENTRIES {
+        bail!("imprint exceeds MAX_IMPRINT_ENTRIES ({MAX_IMPRINT_ENTRIES} entries); refusing to encrypt it");
+    }
+    capture.validate()?;
     let aad = format!("{imprint_id}|{origin}|1");
     let nonce_bytes = browse_core::rand::random_bytes::<12>();
     let cipher = ChaCha20Poly1305::new(&Key::from(*key));
@@ -2568,6 +2864,7 @@ pub fn encrypt_imprint(
         aad,
         ciphertext: STANDARD.encode(&ciphertext),
         nonce: STANDARD.encode(nonce_bytes),
+        capture,
     })
 }
 
@@ -2577,7 +2874,19 @@ pub fn decrypt_imprint(envelope: &ImprintEnvelope, key: &[u8; 32]) -> anyhow::Re
     if envelope.version != 1 {
         bail!("unsupported imprint version {}; only version 1 is understood", envelope.version);
     }
+    if envelope.bytes > MAX_IMPRINT_BYTES || envelope.entries > MAX_IMPRINT_ENTRIES {
+        bail!("imprint {} exceeds the imprint caps; refusing to decrypt it", envelope.imprint_id);
+    }
+    // AAD shape binds the id and version (`{imprint_id}|{origin}|1`); the AEAD tag binds the rest.
+    let aad_bound = envelope.aad.strip_prefix(&format!("{}|", envelope.imprint_id)).and_then(|rest| rest.strip_suffix("|1")).is_some_and(|origin| !origin.is_empty());
+    if !aad_bound {
+        bail!("imprint {} has an AAD that doesn't bind its id/version; the stored envelope was altered or corrupted", envelope.imprint_id);
+    }
+    envelope.capture.validate()?;
     let ciphertext = decode_b64_any(&envelope.ciphertext)?;
+    if ciphertext.len() != envelope.bytes {
+        bail!("imprint {} failed its size check; the stored envelope was altered or corrupted", envelope.imprint_id);
+    }
     if browse_core::sha256_hex(&ciphertext) != envelope.sha256 {
         bail!("imprint {} failed its sha256 check; the stored envelope was altered or corrupted", envelope.imprint_id);
     }
@@ -2591,6 +2900,27 @@ pub fn decrypt_imprint(envelope: &ImprintEnvelope, key: &[u8; 32]) -> anyhow::Re
     cipher
         .decrypt(&Nonce::from(nonce), Payload { msg: &ciphertext, aad: envelope.aad.as_bytes() })
         .map_err(|_| anyhow!("imprint {} couldn't be decrypted (wrong key or a tampered envelope)", envelope.imprint_id))
+}
+
+/// Decrypts an envelope into its snapshot, fail-closed: the plaintext must parse as a snapshot and the
+/// coverage inside the ciphertext must match the envelope metadata exactly (coverage lives outside the
+/// AEAD, so a tampered envelope claiming e.g. IndexedDB coverage would otherwise lie). The plaintext
+/// buffer is zeroed on every path.
+pub fn decrypt_snapshot(envelope: &ImprintEnvelope, key: &[u8; 32]) -> anyhow::Result<ImprintSnapshot> {
+    let mut plaintext = decrypt_imprint(envelope, key)?;
+    let snapshot: ImprintSnapshot = match serde_json::from_slice(&plaintext) {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            plaintext.fill(0);
+            return Err(anyhow!("the decrypted imprint {} isn't a readable snapshot: {error}", envelope.imprint_id));
+        }
+    };
+    plaintext.fill(0);
+    snapshot.capture.validate()?;
+    if snapshot.capture != envelope.capture {
+        bail!("imprint {} capture metadata diverges between envelope and ciphertext; refusing a possibly tampered partial capture", envelope.imprint_id);
+    }
+    Ok(snapshot)
 }
 
 /// The origin (`scheme://host[:port]`) of a URL or origin string, when it parses with one.
@@ -2710,12 +3040,18 @@ pub async fn capture_imprint(driver: &dyn TabDriver, origins: &[String]) -> anyh
         .await
         .map_err(|error| anyhow!("couldn't read localStorage/sessionStorage through this tab's driver: {error}"))?;
     let (local_storage, session_storage) = parse_storage_result(&evaluated)?;
+    let entries = cookies.len() + local_storage.len() + session_storage.len();
+    if entries > MAX_IMPRINT_ENTRIES {
+        bail!("the captured session exceeds MAX_IMPRINT_ENTRIES ({MAX_IMPRINT_ENTRIES} entries); refusing to capture it as an imprint");
+    }
     Ok(ImprintSnapshot {
         version: 1,
         origins: if origins.is_empty() { main_origin.into_iter().collect() } else { origins.to_vec() },
         cookies,
         local_storage,
         session_storage,
+        // IndexedDB is not captured here: the snapshot declares the exclusion (PartialCapture, P2-04).
+        capture: CaptureInfo::partial_without_indexed_db(),
     })
 }
 
@@ -2786,7 +3122,7 @@ impl Tool for ImprintSaveTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "imprint_save".into(),
-            description: "Capture a Raptor tab's session as an encrypted imprint: cookies (filtered to `origins` when given), localStorage and sessionStorage, ChaCha20-Poly1305-encrypted in process memory (key: OPENCODE_BROWSER_IMPRINT_KEY, else a process-local key lost on restart). Returns {imprint_id, name?, sha256, entries, bytes, encrypted: true, algorithm} — counts and hashes only, never values. Requires a Rowser Raptor tab (spawn_raptor), never an extension/profile tab.".into(),
+            description: "Capture a Raptor tab's session as an encrypted imprint: cookies (filtered to `origins` when given), localStorage and sessionStorage, ChaCha20-Poly1305-encrypted. IndexedDB is NOT captured: the result always declares partial:true with capture.indexedDB {included:false, reason:\"not_implemented\", explicit_partial:true}. With OPENCODE_BROWSER_IMPRINT_KEY set the envelope persists atomically (0600, dir OPENCODE_BROWSER_IMPRINT_DIR or the relay state dir) and survives restarts (persisted:true); without it the imprint lives only in this process's memory (persisted:false). Returns {imprint_id, name?, sha256, entries, bytes, encrypted: true, algorithm, persisted, partial, capture} — counts and hashes only, never values. Requires a Rowser Raptor tab (spawn_raptor), never an extension/profile tab.".into(),
             input_schema: object(
                 json!({
                     "tab": browse_core::tab_schema(),
@@ -2805,6 +3141,9 @@ impl Tool for ImprintSaveTool {
                     "bytes": { "type": "integer" },
                     "encrypted": { "type": "boolean" },
                     "algorithm": { "type": "string" },
+                    "persisted": { "type": "boolean" },
+                    "partial": { "type": "boolean" },
+                    "capture": { "type": "object" },
                 }),
                 &["imprint_id", "sha256", "entries", "bytes", "encrypted", "algorithm"],
             )),
@@ -2845,22 +3184,45 @@ impl Tool for ImprintSaveTool {
         let (_entry, raw) = raptor_for_tab(&relay, tab)?;
         relay.note_call_tab(tab);
         let snapshot = capture_imprint(&*raw, &origins).await?;
+        snapshot.capture.validate()?;
+        let capture = snapshot.capture.clone();
+        let partial = capture.is_partial();
         let entries = snapshot.cookies.len() + snapshot.local_storage.len() + snapshot.session_storage.len();
         let mut plaintext = serde_json::to_vec(&snapshot)?;
+        if plaintext.len() > MAX_IMPRINT_BYTES {
+            plaintext.fill(0);
+            bail!("the captured session exceeds MAX_IMPRINT_BYTES ({MAX_IMPRINT_BYTES} bytes); refusing to save it as an imprint");
+        }
+        // Persistence needs a stable env key (see persistent_store_decision); without one the imprint is
+        // memory-only and the result says so (`persisted:false`) instead of leaving unreadable ciphertext.
+        let store = persistent_imprint_store()?;
+        let persisted = store.is_some();
         let imprint_id = {
             let mut id = format!("imp-{}", browse_core::rand::random_hex(8));
-            while imprint_store().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(&id) {
+            loop {
+                let in_memory = imprint_store().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains_key(&id);
+                let on_disk = match &store {
+                    Some(store) => store.exists(&id)?,
+                    None => false,
+                };
+                if !in_memory && !on_disk {
+                    break id;
+                }
                 id = format!("imp-{}", browse_core::rand::random_hex(8));
             }
-            id
         };
         let origin = aad_origin(&snapshot.origins, snapshot.origins.first().map(String::as_str));
-        let envelope = encrypt_imprint(&plaintext, &imprint_key()?, &imprint_id, &origin, string(&args, "name"), snapshot.origins.clone(), entries);
+        let envelope = encrypt_imprint_with_capture(&plaintext, &imprint_key()?, &imprint_id, &origin, string(&args, "name"), snapshot.origins.clone(), entries, capture.clone());
         plaintext.fill(0);
         let envelope = envelope?;
         let sha256 = envelope.sha256.clone();
         let bytes = envelope.bytes;
         let name = envelope.name.clone();
+        // Fail closed: a configured store that cannot persist the envelope fails the save outright;
+        // the in-memory cache is only a cache, never a silent fallback for a configured store.
+        if let Some(store) = &store {
+            store.save(&envelope)?;
+        }
         imprint_store()
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -2872,6 +3234,9 @@ impl Tool for ImprintSaveTool {
             "bytes": bytes,
             "encrypted": true,
             "algorithm": "chacha20poly1305",
+            "persisted": persisted,
+            "partial": partial,
+            "capture": serde_json::to_value(&capture)?,
         });
         if let Some(name) = name {
             out["name"] = json!(name);
@@ -2887,7 +3252,7 @@ impl Tool for ImprintCloneTool {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "imprint_clone".into(),
-            description: "Clone an imprint saved by imprint_save into fresh isolated Raptors: decrypts it in memory, sets its cookies before navigation, navigates to `url` or the first saved origin, waits for load, restores storage, and verifies best-effort. Each clone is its own Raptor process/profile. Returns {imprint_id, raptor_ids, tabs}. The imprint_id is required explicitly.".into(),
+            description: "Clone an imprint saved by imprint_save into fresh isolated Raptors: decrypts it in memory, sets its cookies before navigation, navigates to `url` or the first saved origin, waits for load, restores storage, and verifies best-effort. Each clone is its own Raptor process/profile. Returns {imprint_id, raptor_ids, tabs, partial, capture} — partial/capture repeat the imprint's declared coverage (IndexedDB is excluded by PartialCapture; clones never pretend to restore it). The imprint_id is required explicitly.".into(),
             input_schema: object(
                 json!({
                     "imprint_id": { "type": "string", "description": "The imprint to clone, from imprint_save. Required." },
@@ -2902,6 +3267,8 @@ impl Tool for ImprintCloneTool {
                     "imprint_id": { "type": "string" },
                     "raptor_ids": { "type": "array", "items": { "type": "string" } },
                     "tabs": { "type": "array", "items": { "type": "integer" } },
+                    "partial": { "type": "boolean" },
+                    "capture": { "type": "object" },
                 }),
                 &["imprint_id", "raptor_ids", "tabs"],
             )),
@@ -2909,24 +3276,29 @@ impl Tool for ImprintCloneTool {
     }
 
     async fn call(&self, ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
-        let imprint_id = string(&args, "imprint_id").ok_or_else(|| anyhow!("imprint_clone needs an imprint_id: the id imprint_save returned"))?;
+        let requested_id = string(&args, "imprint_id").ok_or_else(|| anyhow!("imprint_clone needs an imprint_id: the id imprint_save returned"))?;
+        let imprint_id = validate_imprint_id(&requested_id)?;
         let count = clamped_int(&args, "count", 1, 1, 8)? as usize;
         let flank = parse_flank(&args)?;
         let url_arg = string(&args, "url");
-        let stored = imprint_store().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&imprint_id).cloned();
-        let Some(stored) = stored else {
-            bail!("no imprint with id `{imprint_id}` in this relay's memory; imprint_save returns the ids it created (imprints don't survive a relay restart)");
-        };
-        let envelope: ImprintEnvelope = serde_json::from_str(&stored).context("the stored imprint envelope is unreadable")?;
-        let mut plaintext = decrypt_imprint(&envelope, &imprint_key()?)?;
-        let snapshot: ImprintSnapshot = match serde_json::from_slice(&plaintext) {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                plaintext.fill(0);
-                return Err(anyhow!("the decrypted imprint isn't a readable snapshot: {error}"));
+        // Lookup: in-memory cache first, then the on-disk store (only when an env key configures it). A
+        // present-but-corrupt on-disk envelope fails closed here; it never falls back to "not found".
+        let envelope: ImprintEnvelope = {
+            let cached = imprint_store().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get(&imprint_id).cloned();
+            match cached {
+                Some(stored) => serde_json::from_str(&stored).context("the stored imprint envelope is unreadable")?,
+                None => match persistent_imprint_store()? {
+                    Some(store) => match store.load(&imprint_id)? {
+                        Some(envelope) => envelope,
+                        None => bail!("no imprint with id `{imprint_id}` in this relay's memory or its imprint store; imprint_save returns the ids it created (without OPENCODE_BROWSER_IMPRINT_KEY imprints live only in memory and don't survive a relay restart)"),
+                    },
+                    None => bail!("no imprint with id `{imprint_id}` in this relay's memory; imprint_save returns the ids it created (without OPENCODE_BROWSER_IMPRINT_KEY imprints live only in memory and don't survive a relay restart)"),
+                },
             }
         };
-        plaintext.fill(0);
+        let snapshot = decrypt_snapshot(&envelope, &imprint_key()?)?;
+        let capture = snapshot.capture.clone();
+        let partial = capture.is_partial();
         let relay = relay()?;
         let target = match url_arg.clone() {
             Some(url) => url,
@@ -2973,6 +3345,8 @@ impl Tool for ImprintCloneTool {
             "imprint_id": imprint_id,
             "raptor_ids": spawned.iter().map(|(id, _, _)| id.clone()).collect::<Vec<_>>(),
             "tabs": spawned.iter().map(|(_, tab, _)| *tab).collect::<Vec<_>>(),
+            "partial": partial,
+            "capture": serde_json::to_value(&capture)?,
         })))
     }
 }

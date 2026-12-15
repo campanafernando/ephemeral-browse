@@ -358,6 +358,14 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
     ensure!(imprint["entries"].as_u64().is_some_and(|entries| entries >= 2), "cookie + localStorage are captured: {imprint}");
     ensure!(imprint["bytes"].as_u64().is_some_and(|bytes| bytes > 0), "{imprint}");
     ensure!(imprint["encrypted"] == true && imprint["algorithm"] == "chacha20poly1305", "{imprint}");
+    // P2-04: IndexedDB is an explicit PartialCapture, never a silent omission.
+    ensure!(imprint["partial"] == true, "imprint_save must declare partial:true (IndexedDB excluded): {imprint}");
+    ensure!(imprint["capture"]["cookies"] == true && imprint["capture"]["localStorage"] == true && imprint["capture"]["sessionStorage"] == true, "{imprint}");
+    ensure!(
+        imprint["capture"]["indexedDB"]["included"] == false && imprint["capture"]["indexedDB"]["explicit_partial"] == true,
+        "imprint_save must declare indexedDB excluded explicitly: {imprint}"
+    );
+    ensure!(imprint["persisted"].is_boolean(), "imprint_save reports whether it persisted: {imprint}");
     let shown = imprint.to_string();
     ensure!(
         !shown.contains("v-cookie") && !shown.contains("v-local"),
@@ -374,6 +382,7 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
     let clone_ids = cloned["raptor_ids"].as_array().context("imprint_clone returns raptor_ids")?;
     let clone_tab_values = cloned["tabs"].as_array().context("imprint_clone returns tabs")?;
     ensure!(clone_ids.len() == 2 && clone_tab_values.len() == 2, "{cloned}");
+    ensure!(cloned["partial"] == true && cloned["capture"]["indexedDB"]["included"] == false, "imprint_clone repeats the explicit partial capture: {cloned}");
     let clone_tabs: Vec<i64> = clone_tab_values.iter().filter_map(Value::as_i64).collect();
     ensure!(clone_tabs.len() == 2, "{cloned}");
     for clone in &clone_tabs {
