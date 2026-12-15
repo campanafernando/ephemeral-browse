@@ -20,6 +20,7 @@ use browse_core::{
     CallOptions, DriverError, Evaluated, KeyEvent, Modifiers, MouseButton, PointerEvent, Realm, TabDriver, TabOptions, Tool, ToolContext, ToolOutput, ToolSpec,
     World,
 };
+use futures_util::StreamExt;
 use rowser_pack::{
     BarrierExecutor, FactoryError, Hunt, HuntMode, HuntStatus, HuntTask, LimitedExecutor, PackLimiters, PackLimits, PackScheduler, RaptorFactory, RaptorSpec,
     TaskOutcome, Telemetry,
@@ -631,6 +632,17 @@ const AX_INTERACTIVE_ROLES: &[&str] = &[
     "option",
 ];
 
+/// Box calls in flight at once while bounding AX nodes.
+const AX_BOUNDS_CONCURRENCY: usize = 16;
+/// Hard cap on the AX nodes one snapshot accepts from `Accessibility.getFullAXTree`. A 5,000-node page
+/// (the P3-11 bench fixture) reports well under 10,000 raw nodes, so 20,000 leaves room for a larger real
+/// page while keeping the parsed tree (a `serde_json::Value` per node) far from the relay's memory budget.
+pub const MAX_AX_NODES: usize = 20_000;
+/// Hard cap on the bytes one AX snapshot may return, projected over the kept nodes before serializing.
+/// The default budgets (maxItems 200, maxTokens 2000) return a few dozen KB; the ceiling only stops a
+/// pathological tree (huge role strings, thousands of long names) from being materialized and serialized.
+pub const MAX_AX_BYTES: usize = 2_000_000;
+
 /// One kept AX node: `value` is never carried (fields must not leak what was typed).
 #[derive(Debug, Clone, PartialEq)]
 pub struct AxNode {
@@ -654,22 +666,20 @@ fn ax_text(node: &Value, key: &str) -> String {
     node.get(key).and_then(|value| value.get("value")).and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
+/// Whether one AX property is on (`true`, or the string "true"): Chrome sends booleans, some drivers strings.
+fn ax_property_on(node: &Value, name: &str) -> bool {
+    node.get("properties").and_then(Value::as_array).is_some_and(|properties| {
+        properties.iter().any(|property| {
+            property.get("name").and_then(Value::as_str) == Some(name) && {
+                let value = property.get("value").and_then(|value| value.get("value"));
+                matches!(value, Some(Value::Bool(true))) || value.and_then(Value::as_str).is_some_and(|text| text.eq_ignore_ascii_case("true"))
+            }
+        })
+    })
+}
+
 fn ax_state(node: &Value) -> Vec<String> {
-    let mut state = Vec::new();
-    if let Some(properties) = node.get("properties").and_then(Value::as_array) {
-        for property in properties {
-            let Some(name) = property.get("name").and_then(Value::as_str) else { continue };
-            if !AX_STATE_FLAGS.contains(&name) {
-                continue;
-            }
-            let value = property.get("value").and_then(|value| value.get("value"));
-            let on = matches!(value, Some(Value::Bool(true))) || value.and_then(Value::as_str).is_some_and(|text| text.eq_ignore_ascii_case("true"));
-            if on {
-                state.push(name.to_string());
-            }
-        }
-    }
-    state
+    AX_STATE_FLAGS.iter().filter(|flag| ax_property_on(node, flag)).map(|flag| (*flag).to_string()).collect()
 }
 
 /// Chrome sends AX node ids and `childIds` as strings; tests may use numbers. Parse either.
@@ -723,16 +733,14 @@ fn ax_depths(nodes: &[Value]) -> Vec<usize> {
 fn ax_value_text_nodes(nodes: &[Value]) -> HashSet<usize> {
     const VALUE_ROLES: &[&str] = &["textbox", "searchbox", "combobox", "spinbutton", "slider"];
     let index_of: HashMap<i64, usize> = nodes.iter().enumerate().filter_map(|(index, node)| node.get("nodeId").and_then(ax_id).map(|id| (id, index))).collect();
+    // One lowercase role per node, reused by the seed filter and the walk (roles are read many times).
+    let roles: Vec<String> = nodes.iter().map(|node| ax_text(node, "role").to_ascii_lowercase()).collect();
     let mut hidden = HashSet::new();
-    let mut stack: Vec<(usize, bool)> = nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, node)| VALUE_ROLES.contains(&ax_text(node, "role").to_ascii_lowercase().as_str()))
-        .map(|(index, _)| (index, false))
-        .collect();
+    let mut stack: Vec<(usize, bool)> =
+        nodes.iter().enumerate().filter(|(index, _)| VALUE_ROLES.contains(&roles[*index].as_str())).map(|(index, _)| (index, false)).collect();
     let mut seen = HashSet::new();
     while let Some((index, inside)) = stack.pop() {
-        if inside && matches!(ax_text(&nodes[index], "role").to_ascii_lowercase().as_str(), "statictext" | "inlinetextbox") {
+        if inside && matches!(roles[index].as_str(), "statictext" | "inlinetextbox") {
             hidden.insert(index);
         }
         if !seen.insert((index, inside)) {
@@ -745,6 +753,40 @@ fn ax_value_text_nodes(nodes: &[Value]) -> HashSet<usize> {
         }
     }
     hidden
+}
+
+/// The name a snapshot reports for an AX node: at most 100 characters (a prefix, never emptied).
+pub fn normalize_ax_name(name: &str) -> String {
+    name.chars().take(100).collect()
+}
+
+/// One node's fate under the generic AX pruning, plus the role and name [collect_ax] reports for it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AxPrune {
+    pub keep: bool,
+    pub role: String,
+    pub name: String,
+}
+
+/// Generic AX pruning, one decision per node, before the caller's `depth`/`find`/`interactive` filters.
+/// Drops `ignored` nodes and text nodes that mirror a field's value (`StaticText`/`InlineTextBox` under a
+/// value-bearing role), except that a focused node is always kept and an actionable role with a backend id
+/// is never dropped. Never reads a node's `value`: only role, name, state and structure decide.
+pub fn prune_ax_nodes(nodes: &[Value]) -> Vec<AxPrune> {
+    let value_text = ax_value_text_nodes(nodes);
+    nodes
+        .iter()
+        .enumerate()
+        .map(|(index, node)| {
+            let role = ax_text(node, "role");
+            let name = normalize_ax_name(&ax_text(node, "name"));
+            let focused = ax_property_on(node, "focused");
+            let ignored = node.get("ignored").and_then(Value::as_bool) == Some(true);
+            let actionable = AX_INTERACTIVE_ROLES.contains(&role.as_str()) && node.get("backendDOMNodeId").and_then(Value::as_i64).is_some();
+            let keep = focused || actionable || (!ignored && !value_text.contains(&index));
+            AxPrune { keep, role, name }
+        })
+        .collect()
 }
 
 fn bounds_from_quad(quad: &[f64]) -> Option<Value> {
@@ -794,26 +836,23 @@ pub async fn collect_ax(driver: &dyn TabDriver, opts: &AxOptions) -> anyhow::Res
     let Some(nodes) = tree.get("nodes").and_then(Value::as_array) else {
         bail!("the browser answered Accessibility.getFullAXTree without a nodes list");
     };
-    let depths = ax_depths(nodes);
-    let value_text = ax_value_text_nodes(nodes);
+    if nodes.len() > MAX_AX_NODES {
+        bail!("ResourceExhausted: the accessibility tree has {} nodes, over MAX_AX_NODES ({MAX_AX_NODES}); refusing to process it", nodes.len());
+    }
+    // Depths are only needed by the `depth` filter.
+    let depths = opts.depth.map(|_| ax_depths(nodes));
+    let pruned = prune_ax_nodes(nodes);
     let find = opts.find.as_ref().map(|find| find.to_ascii_lowercase());
     let mut kept: Vec<(String, Option<i64>, String, Vec<String>)> = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
-        if node.get("ignored").and_then(Value::as_bool) == Some(true) {
-            continue;
-        }
-        // Chrome exposes an editable field's value as StaticText/InlineTextBox children of the field
-        // node; keep the node and its label, never those value-bearing text descendants.
-        if value_text.contains(&index) {
-            continue;
-        }
+        // Ignored nodes and value-mirroring text are pruned first; focus and actionable nodes survive it.
+        let Some(prune) = pruned.get(index).filter(|prune| prune.keep) else { continue };
         if let Some(depth) = opts.depth
-            && depths[index] > depth
+            && depths.as_ref().is_some_and(|depths| depths[index] > depth)
         {
             continue;
         }
-        let role = ax_text(node, "role");
-        let name: String = ax_text(node, "name").chars().take(100).collect();
+        let (role, name) = (&prune.role, &prune.name);
         if let Some(find) = &find
             && !role.to_ascii_lowercase().contains(find.as_str())
             && !name.to_ascii_lowercase().contains(find.as_str())
@@ -824,12 +863,13 @@ pub async fn collect_ax(driver: &dyn TabDriver, opts: &AxOptions) -> anyhow::Res
             continue;
         }
         let backend_node_id = node.get("backendDOMNodeId").and_then(Value::as_i64);
-        kept.push((role, backend_node_id, name, ax_state(node)));
+        kept.push((role.clone(), backend_node_id, name.clone(), ax_state(node)));
     }
     let total = kept.len();
     let char_budget = opts.max_tokens.saturating_mul(4);
     let mut out: Vec<AxNode> = Vec::new();
     let mut spent = 0usize;
+    let mut projected_bytes = 0usize;
     let mut truncated = false;
     for (role, backend_node_id, name, state) in kept.into_iter() {
         if out.len() >= opts.max_items {
@@ -842,16 +882,27 @@ pub async fn collect_ax(driver: &dyn TabDriver, opts: &AxOptions) -> anyhow::Res
             truncated = true;
             break;
         }
+        // The hard byte cap is checked on the projected output before a node is added, so a pathological
+        // tree fails closed instead of being serialized; bounds are counted as their worst case.
+        let will_bound = opts.include_bounds && backend_node_id.is_some();
+        let node_bytes = ax_node_projected_bytes(&reference, &role, &name, &state, will_bound);
+        if projected_bytes + node_bytes > MAX_AX_BYTES {
+            bail!("ResourceExhausted: the AX snapshot output exceeds MAX_AX_BYTES ({MAX_AX_BYTES} bytes); refusing to serialize it");
+        }
         spent += estimate;
-        let bounds = if opts.include_bounds {
-            match backend_node_id {
-                Some(id) => ax_bounds(driver, id).await,
-                None => None,
-            }
-        } else {
-            None
-        };
-        out.push(AxNode { reference, backend_node_id, role, name, state, bounds });
+        projected_bytes += node_bytes;
+        out.push(AxNode { reference, backend_node_id, role, name, state, bounds: None });
+    }
+    if opts.include_bounds {
+        // Bounds go out in a bounded window instead of one round trip at a time: 186 nodes at ~1 ms
+        // sequential dominated the p95, while the CDP connection is multiplexed by request id.
+        let pending: Vec<(usize, i64)> = out.iter().enumerate().filter_map(|(index, node)| node.backend_node_id.map(|id| (index, id))).collect();
+        let ids: Vec<i64> = pending.iter().map(|(_, id)| *id).collect();
+        let results: Vec<Option<Value>> =
+            futures_util::stream::iter(ids.into_iter().map(|id| ax_bounds(driver, id))).buffered(AX_BOUNDS_CONCURRENCY).collect().await;
+        for ((index, _), bounds) in pending.into_iter().zip(results) {
+            out[index].bounds = bounds;
+        }
     }
     if out.len() < total && !truncated {
         // Budget breaks set truncated themselves; reaching here with fewer means maxItems cut the list.
@@ -919,6 +970,33 @@ pub fn render_ax_json(result: &AxResult) -> Value {
         })
         .collect();
     json!({ "nodes": nodes, "count": result.nodes.len(), "truncated": result.truncated })
+}
+
+/// Upper bound of one string's JSON-escaped length (`\"`/`\\` grow to 2, control characters to `\u00XX`).
+fn json_escaped_len(text: &str) -> usize {
+    text.chars()
+        .map(|character| {
+            if character.is_control() {
+                6
+            } else if matches!(character, '"' | '\\') {
+                2
+            } else {
+                character.len_utf8()
+            }
+        })
+        .sum()
+}
+
+/// Projected serialized size of one output node, computed before any string is built: the JSON form
+/// (`mode:"ax"`) with fixed keys/punctuation plus a worst-case bounds object. The compact line is always
+/// shorter than its JSON form, so this bounds both renderings.
+fn ax_node_projected_bytes(reference: &str, role: &str, name: &str, state: &[String], bounds: bool) -> usize {
+    // {"ref":"","backend_node_id":null,"role":"","name":"","state":[]} = 60 fixed chars + up to 12 id digits.
+    const JSON_OVERHEAD: usize = 72;
+    // ,"bounds":{"x":,"y":,"width":,"height":} with four f64 printed at up to 24 chars each.
+    const BOUNDS_OVERHEAD: usize = 100;
+    let state: usize = state.iter().map(|flag| json_escaped_len(flag) + 3).sum();
+    JSON_OVERHEAD + json_escaped_len(reference) + json_escaped_len(role) + json_escaped_len(name) + state + if bounds { BOUNDS_OVERHEAD } else { 0 }
 }
 
 struct AxSnapshotTool;
