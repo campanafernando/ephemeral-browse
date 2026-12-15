@@ -75,10 +75,7 @@ impl SpanContext {
     /// Context scoped to one Hunt.
     #[must_use]
     pub fn hunt(hunt_id: impl Into<String>) -> Self {
-        Self {
-            hunt_id: Some(hunt_id.into()),
-            ..Self::default()
-        }
+        Self { hunt_id: Some(hunt_id.into()), ..Self::default() }
     }
 
     /// Attach a raptor id.
@@ -90,11 +87,7 @@ impl SpanContext {
 
     /// Attach browser context and target ids.
     #[must_use]
-    pub fn with_context(
-        mut self,
-        browser_context_id: impl Into<String>,
-        target_id: impl Into<String>,
-    ) -> Self {
+    pub fn with_context(mut self, browser_context_id: impl Into<String>, target_id: impl Into<String>) -> Self {
         self.browser_context_id = Some(browser_context_id.into());
         self.target_id = Some(target_id.into());
         self
@@ -171,19 +164,13 @@ impl InMemorySink {
     /// Snapshot of all recorded events, in `seq` order of arrival.
     #[must_use]
     pub fn events(&self) -> Vec<TelemetryEvent> {
-        self.events
-            .lock()
-            .expect("in-memory sink mutex poisoned")
-            .clone()
+        self.events.lock().expect("in-memory sink mutex poisoned").clone()
     }
 
     /// Number of recorded events.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.events
-            .lock()
-            .expect("in-memory sink mutex poisoned")
-            .len()
+        self.events.lock().expect("in-memory sink mutex poisoned").len()
     }
 
     /// True when nothing was recorded.
@@ -194,19 +181,13 @@ impl InMemorySink {
 
     /// Drop all recorded events (counters in `Telemetry` are unaffected).
     pub fn clear(&self) {
-        self.events
-            .lock()
-            .expect("in-memory sink mutex poisoned")
-            .clear();
+        self.events.lock().expect("in-memory sink mutex poisoned").clear();
     }
 }
 
 impl TelemetrySink for InMemorySink {
     fn record(&self, event: &TelemetryEvent) {
-        self.events
-            .lock()
-            .expect("in-memory sink mutex poisoned")
-            .push(event.clone());
+        self.events.lock().expect("in-memory sink mutex poisoned").push(event.clone());
     }
 }
 
@@ -272,11 +253,7 @@ impl Telemetry {
     /// Hub writing to `sink`.
     #[must_use]
     pub fn new(sink: Arc<dyn TelemetrySink>) -> Self {
-        Self {
-            sink,
-            seq: AtomicU64::new(0),
-            counters: Counters::default(),
-        }
+        Self { sink, seq: AtomicU64::new(0), counters: Counters::default() }
     }
 
     /// Hub that discards events but still keeps counters.
@@ -300,13 +277,7 @@ impl Telemetry {
     }
 
     /// Record one event, updating counters from kind/outcome. Synchronous.
-    pub fn record(
-        &self,
-        kind: EventKind,
-        context: &SpanContext,
-        outcome: Option<&str>,
-        duration: Option<Duration>,
-    ) {
+    pub fn record(&self, kind: EventKind, context: &SpanContext, outcome: Option<&str>, duration: Option<Duration>) {
         let event = TelemetryEvent {
             seq: self.seq.fetch_add(1, Ordering::SeqCst),
             kind,
@@ -333,9 +304,7 @@ impl Telemetry {
                         self.counters.hunts_timed_out.fetch_add(1, Ordering::SeqCst);
                     }
                     Some("failed_fast") => {
-                        self.counters
-                            .hunts_failed_fast
-                            .fetch_add(1, Ordering::SeqCst);
+                        self.counters.hunts_failed_fast.fetch_add(1, Ordering::SeqCst);
                     }
                     _ => {}
                 }
@@ -344,9 +313,7 @@ impl Telemetry {
                 self.counters.raptors_created.fetch_add(1, Ordering::SeqCst);
             }
             EventKind::RaptorShutdown => {
-                self.counters
-                    .raptors_shutdown
-                    .fetch_add(1, Ordering::SeqCst);
+                self.counters.raptors_shutdown.fetch_add(1, Ordering::SeqCst);
             }
             EventKind::TaskStarted => {
                 self.counters.tasks_started.fetch_add(1, Ordering::SeqCst);
@@ -376,20 +343,9 @@ impl Telemetry {
     /// [`TelemetrySpan::finish`] to emit `finish` with the duration.
     /// Called on `Arc<Telemetry>` so the span keeps the hub alive.
     #[must_use]
-    pub fn span(
-        self: &Arc<Self>,
-        start: EventKind,
-        finish: EventKind,
-        context: SpanContext,
-    ) -> TelemetrySpan {
+    pub fn span(self: &Arc<Self>, start: EventKind, finish: EventKind, context: SpanContext) -> TelemetrySpan {
         self.record(start, &context, None, None);
-        TelemetrySpan {
-            telemetry: Arc::clone(self),
-            finish_kind: finish,
-            context,
-            started: Instant::now(),
-            done: false,
-        }
+        TelemetrySpan { telemetry: Arc::clone(self), finish_kind: finish, context, started: Instant::now(), done: false }
     }
 
     /// Counter snapshot.
@@ -416,10 +372,7 @@ impl Telemetry {
 
 impl std::fmt::Debug for Telemetry {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("Telemetry")
-            .field("snapshot", &self.snapshot())
-            .finish()
+        formatter.debug_struct("Telemetry").field("snapshot", &self.snapshot()).finish()
     }
 }
 
@@ -456,12 +409,7 @@ impl TelemetrySpan {
     /// Emit the finish event with an outcome label and consume the span.
     pub fn finish(mut self, outcome: &str) {
         self.done = true;
-        self.telemetry.record(
-            self.finish_kind,
-            &self.context,
-            Some(outcome),
-            Some(self.started.elapsed()),
-        );
+        self.telemetry.record(self.finish_kind, &self.context, Some(outcome), Some(self.started.elapsed()));
     }
 }
 
@@ -469,23 +417,14 @@ impl Drop for TelemetrySpan {
     fn drop(&mut self) {
         if !self.done {
             self.telemetry.note_span_dropped();
-            self.telemetry.record(
-                self.finish_kind,
-                &self.context,
-                Some("dropped"),
-                Some(self.started.elapsed()),
-            );
+            self.telemetry.record(self.finish_kind, &self.context, Some("dropped"), Some(self.started.elapsed()));
         }
     }
 }
 
 impl std::fmt::Debug for TelemetrySpan {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("TelemetrySpan")
-            .field("kind", &self.finish_kind)
-            .field("done", &self.done)
-            .finish()
+        formatter.debug_struct("TelemetrySpan").field("kind", &self.finish_kind).field("done", &self.done).finish()
     }
 }
 
@@ -496,25 +435,12 @@ mod tests {
     #[test]
     fn counters_and_sink_track_events() {
         let (telemetry, sink) = Telemetry::in_memory();
-        let ctx = SpanContext::hunt("h1")
-            .with_raptor("h1-t1")
-            .with_context("ctx-1", "target-1")
-            .with_task("t1");
+        let ctx = SpanContext::hunt("h1").with_raptor("h1-t1").with_context("ctx-1", "target-1").with_task("t1");
         telemetry.record(EventKind::HuntStarted, &ctx, None, None);
         telemetry.record(EventKind::RaptorCreated, &ctx, None, None);
         telemetry.record(EventKind::TaskStarted, &ctx, None, None);
-        telemetry.record(
-            EventKind::TaskFinished,
-            &ctx,
-            Some("ok"),
-            Some(Duration::from_millis(3)),
-        );
-        telemetry.record(
-            EventKind::TaskFinished,
-            &ctx,
-            Some("failed"),
-            Some(Duration::from_millis(1)),
-        );
+        telemetry.record(EventKind::TaskFinished, &ctx, Some("ok"), Some(Duration::from_millis(3)));
+        telemetry.record(EventKind::TaskFinished, &ctx, Some("failed"), Some(Duration::from_millis(1)));
         let snapshot = telemetry.snapshot();
         assert_eq!(snapshot.hunts_started, 1);
         assert_eq!(snapshot.tasks_completed, 1);
@@ -545,16 +471,8 @@ mod tests {
         assert_eq!(snapshot.tasks_started, 2);
         assert_eq!(snapshot.tasks_completed, 1);
         assert_eq!(snapshot.spans_dropped, 1);
-        let outcomes: Vec<_> = sink
-            .events()
-            .into_iter()
-            .filter(|event| event.kind == EventKind::TaskFinished)
-            .map(|event| event.outcome)
-            .collect();
-        assert_eq!(
-            outcomes,
-            [Some("ok".to_string()), Some("dropped".to_string())]
-        );
+        let outcomes: Vec<_> = sink.events().into_iter().filter(|event| event.kind == EventKind::TaskFinished).map(|event| event.outcome).collect();
+        assert_eq!(outcomes, [Some("ok".to_string()), Some("dropped".to_string())]);
     }
 
     #[test]

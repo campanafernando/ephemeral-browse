@@ -14,11 +14,7 @@ pub(crate) async fn viewport(driver: &dyn TabDriver) -> anyhow::Result<Viewport>
 /// Evaluates `expression` in the driver's isolated world of the tab's main frame and returns its JSON value.
 pub(crate) async fn evaluate(driver: &dyn TabDriver, expression: &str) -> anyhow::Result<Value> {
     let frames = driver.frames().await?;
-    let main = frames
-        .first()
-        .ok_or_else(|| anyhow::anyhow!("the page has no main frame"))?
-        .id
-        .clone();
+    let main = frames.first().ok_or_else(|| anyhow::anyhow!("the page has no main frame"))?.id.clone();
     let realm = Realm { frame: main, world: World::Isolated };
     let opts = CallOptions { returns: Returns::Json, await_promise: true, user_activation: false };
     match driver.evaluate(&realm, expression, opts).await? {

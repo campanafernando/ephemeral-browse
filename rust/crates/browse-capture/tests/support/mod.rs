@@ -156,13 +156,7 @@ pub async fn launch_with(extra: &[&str]) -> Option<(Chrome, Arc<WsCdp>)> {
             }
         }
     });
-    let cdp = Arc::new(WsCdp {
-        out,
-        pending: Arc::default(),
-        next: AtomicU64::new(1),
-        events: broadcast::channel(4096).0,
-        page_session: Mutex::new(None),
-    });
+    let cdp = Arc::new(WsCdp { out, pending: Arc::default(), next: AtomicU64::new(1), events: broadcast::channel(4096).0, page_session: Mutex::new(None) });
     let reader = cdp.clone();
     tokio::spawn(async move {
         while let Some(Ok(message)) = stream.next().await {
@@ -192,8 +186,7 @@ pub async fn launch_with(extra: &[&str]) -> Option<(Chrome, Arc<WsCdp>)> {
     });
     let target = cdp.raw("Target.createTarget", json!({ "url": "about:blank" }), None).await.ok()?;
     let target_id = target.get("targetId")?.as_str()?.to_string();
-    let attached =
-        cdp.raw("Target.attachToTarget", json!({ "targetId": target_id, "flatten": true }), None).await.ok()?;
+    let attached = cdp.raw("Target.attachToTarget", json!({ "targetId": target_id, "flatten": true }), None).await.ok()?;
     *cdp.page_session.lock().unwrap() = Some(attached.get("sessionId")?.as_str()?.to_string());
     Some((chrome, cdp))
 }
@@ -264,14 +257,15 @@ pub async fn serve() -> u16 {
                 } else if path.starts_with("/frame") {
                     ("text/html", "", "<!doctype html><body><p>frame</p><script>console.log('from frame')</script></body>".into())
                 } else if path.starts_with("/tall") {
-                    ("text/html", "", "<!doctype html><body style=\"margin:0\"><div style=\"height:12000px;background:linear-gradient(red,blue)\"></div></body>".into())
+                    (
+                        "text/html",
+                        "",
+                        "<!doctype html><body style=\"margin:0\"><div style=\"height:12000px;background:linear-gradient(red,blue)\"></div></body>".into(),
+                    )
                 } else {
                     ("text/html", "", PAGE.into())
                 };
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}",
-                    body.len()
-                );
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n{body}", body.len());
                 let _ = socket.write_all(response.as_bytes()).await;
             });
         }
@@ -317,10 +311,7 @@ pub fn png_size(bytes: &[u8]) -> (u32, u32) {
 }
 
 pub async fn evaluate(cdp: &WsCdp, expression: &str) -> Value {
-    let result = cdp
-        .send("Runtime.evaluate", json!({ "expression": expression, "awaitPromise": true, "returnByValue": true }), None)
-        .await
-        .unwrap();
+    let result = cdp.send("Runtime.evaluate", json!({ "expression": expression, "awaitPromise": true, "returnByValue": true }), None).await.unwrap();
     result.pointer("/result/value").cloned().unwrap_or(Value::Null)
 }
 
@@ -333,7 +324,6 @@ pub fn ffprobe(path: &std::path::Path) -> Option<String> {
     assert!(output.status.success(), "ffprobe rejected {}: {}", path.display(), String::from_utf8_lossy(&output.stderr));
     Some(String::from_utf8_lossy(&output.stdout).to_string())
 }
-
 
 pub fn which(binary: &str) -> bool {
     std::process::Command::new(binary).arg("-version").output().is_ok_and(|output| output.status.success())
@@ -351,10 +341,7 @@ pub fn context(cdp: &Arc<WsCdp>) -> (ToolContext, PathBuf, Arc<Mutex<HashMap<Str
     let root = std::fs::canonicalize(&root).unwrap();
     let busy: Arc<Mutex<HashMap<String, bool>>> = Arc::default();
     let driver: Arc<dyn TabDriver> = browse_cdp::CdpTabDriver::new(cdp.clone());
-    let ctx = ToolContext {
-        browser: Arc::new(browse_core::testing::SingleTabBrowser::new(driver).with_busy(busy.clone())),
-        file_roots: vec![root.clone()],
-    };
+    let ctx = ToolContext { browser: Arc::new(browse_core::testing::SingleTabBrowser::new(driver).with_busy(busy.clone())), file_roots: vec![root.clone()] };
     (ctx, root, busy)
 }
 

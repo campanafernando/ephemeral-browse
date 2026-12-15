@@ -161,10 +161,7 @@ async fn finish(mut recording: Recording) -> anyhow::Result<Value> {
     let last = recording.sink.lock().unwrap().last.take();
     let last = match last {
         Some(last) => Some(last),
-        None => screencast::still(recording.driver.as_ref(), recording.quality)
-            .await
-            .ok()
-            .map(|jpeg| Last { jpeg: Arc::new(jpeg), frame_number: 0 }),
+        None => screencast::still(recording.driver.as_ref(), recording.quality).await.ok().map(|jpeg| Last { jpeg: Arc::new(jpeg), frame_number: 0 }),
     };
     let tx = recording.sink.lock().unwrap().tx.take();
     if let (Some(last), Some(tx)) = (last, tx) {
@@ -183,9 +180,7 @@ async fn finish(mut recording: Recording) -> anyhow::Result<Value> {
         }
     }
     let writer = recording.writer;
-    let written = tokio::task::spawn_blocking(move || writer.join())
-        .await?
-        .map_err(|_| anyhow::anyhow!("the recording writer crashed"))?;
+    let written = tokio::task::spawn_blocking(move || writer.join()).await?.map_err(|_| anyhow::anyhow!("the recording writer crashed"))?;
     let written = match written {
         Ok(written) => written,
         Err(error) => {
@@ -351,10 +346,7 @@ async fn start(ctx: &ToolContext, args: &Value) -> anyhow::Result<ToolOutput> {
     });
     // .mkv keeps the screencast's device pixels; .webm and .mp4 are scaled to the CSS viewport.
     let (width, height) = match container {
-        Container::Mkv => (
-            (viewport.width * viewport.device_pixel_ratio).round() as u32,
-            (viewport.height * viewport.device_pixel_ratio).round() as u32,
-        ),
+        Container::Mkv => ((viewport.width * viewport.device_pixel_ratio).round() as u32, (viewport.height * viewport.device_pixel_ratio).round() as u32),
         _ => size,
     };
     let recording = Recording {
@@ -421,7 +413,10 @@ impl Tool for RecordingTool {
                 "required": ["tab", "action"],
                 "additionalProperties": false
             }),
-            output_schema: Some(browse_core::output_schema(serde_json::json!({ "recording": { "type": "boolean" }, "path": { "type": "string", "description": "The video file, once stopped" }, "durationMs": { "type": "integer", "description": "stop: the file's duration; status: same as elapsedMs" }, "elapsedMs": { "type": "integer", "description": "Wall-clock time since start" }, "frameCount": { "type": "integer", "description": "stop: frames in the file" }, "averageFrameRate": { "type": "number", "description": "stop: the file's frames per second" }, "width": { "type": "integer", "description": "Video width in pixels; on stop, the file's" }, "height": { "type": "integer", "description": "Video height in pixels; on stop, the file's" }, "sizeEstimated": { "type": "boolean", "description": "start: width/height may differ from the file's (.mkv)" }, "format": { "type": "string" } }), &[])),
+            output_schema: Some(browse_core::output_schema(
+                serde_json::json!({ "recording": { "type": "boolean" }, "path": { "type": "string", "description": "The video file, once stopped" }, "durationMs": { "type": "integer", "description": "stop: the file's duration; status: same as elapsedMs" }, "elapsedMs": { "type": "integer", "description": "Wall-clock time since start" }, "frameCount": { "type": "integer", "description": "stop: frames in the file" }, "averageFrameRate": { "type": "number", "description": "stop: the file's frames per second" }, "width": { "type": "integer", "description": "Video width in pixels; on stop, the file's" }, "height": { "type": "integer", "description": "Video height in pixels; on stop, the file's" }, "sizeEstimated": { "type": "boolean", "description": "start: width/height may differ from the file's (.mkv)" }, "format": { "type": "string" } }),
+                &[],
+            )),
         }
     }
 

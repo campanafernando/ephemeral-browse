@@ -74,7 +74,10 @@ async fn a_chosen_tab_closes_when_idle_like_any_other() {
     register(&relay, &fake).await;
 
     // On a direct browser, the relay's own idle sweep treats chosen-id and plain tabs identically.
-    let direct_named = text(&serde_json::to_value(tool(&relay, "tabs", json!({ "action": "new", "id": "work-mail-ff", "browser": "firefox" })).await).unwrap())["tab"].as_i64().unwrap();
+    let direct_named = text(&serde_json::to_value(tool(&relay, "tabs", json!({ "action": "new", "id": "work-mail-ff", "browser": "firefox" })).await).unwrap())
+        ["tab"]
+        .as_i64()
+        .unwrap();
     let direct_plain = h.handle.browser().open_tab(None, &TabOptions { browser: Some("firefox".into()), ..TabOptions::default() }).await.unwrap().tab;
     {
         let mut st = relay.st();
@@ -148,11 +151,7 @@ async fn popup_from_busy_lent_tab_marks_debugger_attach_as_agent() {
     h.handle.browser().set_busy(426, "call", true);
     events.send(json!({ "method": "tabs.opened", "params": { "tabId": 427, "openerTabId": 426 } })).unwrap();
     eventually("popup adopted", || relay.st().tabs.contains_key(&427)).await;
-    let attach = seen
-        .commands("debugger.attach")
-        .into_iter()
-        .find(|c| c["params"]["tabId"] == json!(427))
-        .expect("popup debugger.attach");
+    let attach = seen.commands("debugger.attach").into_iter().find(|c| c["params"]["tabId"] == json!(427)).expect("popup debugger.attach");
     assert_eq!(attach["params"]["agent"], json!(true), "busy lent popup must ask extension to track it: {attach}");
 }
 
@@ -219,7 +218,11 @@ async fn keep_open_tabs_survive_idle_cleanup() {
     assert_eq!(entry["keepOpen"], true, "tabs list shows the option: {entry}");
 
     // On a direct browser, the relay's own idle sweep keeps keepOpen tabs and reaps normal ones.
-    let direct_kept = text(&serde_json::to_value(tool(&relay, "tabs", json!({ "action": "new", "id": "keep-ff", "browser": "firefox", "keepOpen": true })).await).unwrap())["tab"].as_i64().unwrap();
+    let direct_kept = text(
+        &serde_json::to_value(tool(&relay, "tabs", json!({ "action": "new", "id": "keep-ff", "browser": "firefox", "keepOpen": true })).await).unwrap(),
+    )["tab"]
+        .as_i64()
+        .unwrap();
     let direct_normal = h.handle.browser().open_tab(None, &TabOptions { browser: Some("firefox".into()), ..TabOptions::default() }).await.unwrap().tab;
     {
         let mut st = relay.st();
@@ -253,7 +256,11 @@ async fn keep_open_on_an_older_extension_warns_and_keeps_the_tab() {
     let opened = tool(&relay, "tabs", json!({ "action": "new", "id": "keep-me", "keepOpen": true })).await;
     assert!(!opened.is_error, "{}", tool_text(&opened));
     let kept = text(&serde_json::to_value(&opened).unwrap())["tab"].as_i64().unwrap();
-    assert!(seen.commands("tabs.create")[0]["params"].get("keepOpen").is_none(), "an old extension isn't sent a keepOpen it ignores: {:?}", seen.commands("tabs.create"));
+    assert!(
+        seen.commands("tabs.create")[0]["params"].get("keepOpen").is_none(),
+        "an old extension isn't sent a keepOpen it ignores: {:?}",
+        seen.commands("tabs.create")
+    );
     assert!(
         tool_text(&opened).contains("The connected browse extension (0.0.17) can't keep tabs open yet, so this tab still closes when idle. Update the extension to 0.1.2 or newer to keep it open."),
         "{}",
@@ -351,7 +358,8 @@ async fn a_reconnect_does_not_warn_about_keep_open_again() {
     // The extension goes away and comes back without announcing the tab again.
     let link = relay.st().links[0].clone();
     relay.link_closed(&link, "test");
-    eventually("the tab to be remembered", || !relay.st().tabs.contains_key(&kept) && relay.st().reconnect_owners.values().any(|known| known.tab == kept)).await;
+    eventually("the tab to be remembered", || !relay.st().tabs.contains_key(&kept) && relay.st().reconnect_owners.values().any(|known| known.tab == kept))
+        .await;
     drop(events);
     let socket = pair_versioned(port, &h.paths, profile, &[], "0.0.17").await;
     let (seen, events) = fake_extension(socket, 500);
@@ -445,10 +453,7 @@ async fn multi_browser_restart_preserves_colliding_tab_ids_in_reverse_reconnect_
     let (_seen_b, events_b) = fake_extension_with_urls(sock_b, 42, urls_b);
     events_b.send(json!({ "method": "debugger.attached", "params": { "tabId": 42, "agent": true } })).unwrap();
     events_b.send(json!({ "method": "ready" })).unwrap();
-    eventually("browser B restored on 1_000_000_000", || {
-        relay.st().tabs.get(&1_000_000_000).is_some_and(|t| t.chosen.as_deref() == Some("tab-b"))
-    })
-    .await;
+    eventually("browser B restored on 1_000_000_000", || relay.st().tabs.get(&1_000_000_000).is_some_and(|t| t.chosen.as_deref() == Some("tab-b"))).await;
     assert!(!relay.st().tabs.contains_key(&42), "browser B must not take browser A's relay tab id 42");
 
     // Browser A reconnects SECOND and announces its local tab 42. It gets its original relay tab id 42 back.
@@ -458,10 +463,7 @@ async fn multi_browser_restart_preserves_colliding_tab_ids_in_reverse_reconnect_
     let (_seen_a, events_a) = fake_extension_with_urls(sock_a, 42, urls_a);
     events_a.send(json!({ "method": "debugger.attached", "params": { "tabId": 42, "agent": true } })).unwrap();
     events_a.send(json!({ "method": "ready" })).unwrap();
-    eventually("browser A restored on 42", || {
-        relay.st().tabs.get(&42).is_some_and(|t| t.chosen.as_deref() == Some("tab-a"))
-    })
-    .await;
+    eventually("browser A restored on 42", || relay.st().tabs.get(&42).is_some_and(|t| t.chosen.as_deref() == Some("tab-a"))).await;
 }
 
 /// Issue #485: while a handoff is waiting on the user (e.g. a 1Password passkey prompt), Chrome detaching the
@@ -475,9 +477,7 @@ async fn target_closed_during_handoff_stays_detached_until_user_continues() {
     let tab = browser.open_tab(None, &TabOptions::default()).await.unwrap().tab;
 
     let handoff_relay = relay.clone();
-    let handoff = tokio::spawn(async move {
-        handoff_relay.run_handoff(tab, "Sign in with your passkey", Duration::from_secs(30)).await
-    });
+    let handoff = tokio::spawn(async move { handoff_relay.run_handoff(tab, "Sign in with your passkey", Duration::from_secs(30)).await });
     eventually("handoff to be waiting", || relay.st().handoffs.contains_key(&tab)).await;
     let handoff_id = relay.st().handoffs[&tab].id.clone();
 
@@ -487,10 +487,7 @@ async fn target_closed_during_handoff_stays_detached_until_user_continues() {
 
     // 1Password opens its passkey prompt and Chrome detaches with target_closed.
     events.send(json!({ "method": "debugger.detached", "params": { "tabId": tab, "reason": "target_closed", "waiting": true } })).unwrap();
-    eventually("tab to record deferred reattach", || {
-        relay.st().tabs.get(&tab).and_then(|t| t.extension()).is_some_and(|e| e.detached_during_handoff)
-    })
-    .await;
+    eventually("tab to record deferred reattach", || relay.st().tabs.get(&tab).and_then(|t| t.extension()).is_some_and(|e| e.detached_during_handoff)).await;
 
     // Wait past the old 50/100/150 ms probe window: the relay must not probe or reattach while waiting.
     tokio::time::sleep(Duration::from_millis(400)).await;
@@ -520,10 +517,7 @@ async fn tabs_list_follows_a_tab_detached_during_handoff() {
     let _handoff = tokio::spawn(async move { handoff_relay.run_handoff(tab, "Sign in", Duration::from_secs(30)).await });
     eventually("handoff to be waiting", || relay.st().handoffs.contains_key(&tab)).await;
     events.send(json!({ "method": "debugger.detached", "params": { "tabId": tab, "reason": "target_closed", "waiting": true } })).unwrap();
-    eventually("tab to record deferred reattach", || {
-        relay.st().tabs.get(&tab).and_then(|t| t.extension()).is_some_and(|e| e.detached_during_handoff)
-    })
-    .await;
+    eventually("tab to record deferred reattach", || relay.st().tabs.get(&tab).and_then(|t| t.extension()).is_some_and(|e| e.detached_during_handoff)).await;
     let attaches_before = seen.commands("debugger.attach").len();
     // Detached, the tab can't answer through CDP.
     answers.lock().unwrap().queued.insert(tab, VecDeque::from(["!error".to_string()]));
@@ -547,17 +541,12 @@ async fn handoff_reattach_retries_in_background_if_protected_ui_still_active() {
     let tab = browser.open_tab(None, &TabOptions::default()).await.unwrap().tab;
 
     let handoff_relay = relay.clone();
-    let handoff = tokio::spawn(async move {
-        handoff_relay.run_handoff(tab, "Sign in with your passkey", Duration::from_secs(30)).await
-    });
+    let handoff = tokio::spawn(async move { handoff_relay.run_handoff(tab, "Sign in with your passkey", Duration::from_secs(30)).await });
     eventually("handoff to be waiting", || relay.st().handoffs.contains_key(&tab)).await;
     let handoff_id = relay.st().handoffs[&tab].id.clone();
 
     events.send(json!({ "method": "debugger.detached", "params": { "tabId": tab, "reason": "target_closed", "waiting": true } })).unwrap();
-    eventually("tab to record deferred reattach", || {
-        relay.st().tabs.get(&tab).and_then(|t| t.extension()).is_some_and(|e| e.detached_during_handoff)
-    })
-    .await;
+    eventually("tab to record deferred reattach", || relay.st().tabs.get(&tab).and_then(|t| t.extension()).is_some_and(|e| e.detached_during_handoff)).await;
 
     let enables_before = seen.cdp("Page.enable").len();
     answers.lock().unwrap().refuse = Some("Cannot access a chrome-extension:// URL of different extension".into());
@@ -571,8 +560,7 @@ async fn handoff_reattach_retries_in_background_if_protected_ui_still_active() {
     // Once the password-manager UI finishes closing, background retry reattaches and clears protected_ui.
     answers.lock().unwrap().refuse = None;
     eventually_within("tab to reattach once popup clears", Duration::from_secs(5), || {
-        seen.cdp("Page.enable").len() > enables_before
-            && relay.st().tabs.get(&tab).and_then(|t| t.extension()).is_some_and(|e| !e.protected_ui)
+        seen.cdp("Page.enable").len() > enables_before && relay.st().tabs.get(&tab).and_then(|t| t.extension()).is_some_and(|e| !e.protected_ui)
     })
     .await;
 }
@@ -589,27 +577,19 @@ async fn handoff_reattach_enforces_domain_allowlist() {
     let tab = browser.open_tab(None, &options).await.unwrap().tab;
 
     let handoff_relay = relay.clone();
-    let handoff = tokio::spawn(async move {
-        handoff_relay.run_handoff(tab, "Sign in with passkey", Duration::from_secs(30)).await
-    });
+    let handoff = tokio::spawn(async move { handoff_relay.run_handoff(tab, "Sign in with passkey", Duration::from_secs(30)).await });
     eventually("handoff to be waiting", || relay.st().handoffs.contains_key(&tab)).await;
     let handoff_id = relay.st().handoffs[&tab].id.clone();
 
     events.send(json!({ "method": "debugger.detached", "params": { "tabId": tab, "reason": "target_closed", "waiting": true } })).unwrap();
-    eventually("tab to record deferred reattach", || {
-        relay.st().tabs.get(&tab).and_then(|t| t.extension()).is_some_and(|e| e.detached_during_handoff)
-    })
-    .await;
+    eventually("tab to record deferred reattach", || relay.st().tabs.get(&tab).and_then(|t| t.extension()).is_some_and(|e| e.detached_during_handoff)).await;
 
     // Simulate navigation onto a disallowed origin while detached.
     answers.lock().unwrap().queued.insert(tab, std::collections::VecDeque::from(["https://other.example/landed".to_string()]));
     relay.complete_handoff(tab, &handoff_id);
     let result = tokio::time::timeout(Duration::from_secs(5), handoff).await.unwrap().unwrap().unwrap();
     assert_eq!(result.outcome, "continued");
-    eventually("off-list page to be blanked", || {
-        seen.cdp("Page.navigate").iter().any(|c| c["params"]["params"]["url"] == "about:blank")
-    })
-    .await;
+    eventually("off-list page to be blanked", || seen.cdp("Page.navigate").iter().any(|c| c["params"]["params"]["url"] == "about:blank")).await;
 }
 
 #[tokio::test]

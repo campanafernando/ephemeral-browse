@@ -27,7 +27,18 @@ impl Browser for FakeBrowser {
     async fn tabs(&self) -> anyhow::Result<Vec<TabInfo>> {
         Ok([7, 8]
             .into_iter()
-            .map(|tab| TabInfo { tab, url: "https://example.com/".into(), title: "Example".into(), lent: false, opener: None, chosen: None, last_used: None, busy: false, handoff: None, options: TabOptions::default() })
+            .map(|tab| TabInfo {
+                tab,
+                url: "https://example.com/".into(),
+                title: "Example".into(),
+                lent: false,
+                opener: None,
+                chosen: None,
+                last_used: None,
+                busy: false,
+                handoff: None,
+                options: TabOptions::default(),
+            })
             .collect())
     }
     async fn close_tab(&self, _: TabId) -> anyhow::Result<()> {
@@ -70,7 +81,12 @@ fn context() -> ToolContext {
 async fn run(ctx: &ToolContext, code: &str, tab: i64) -> (String, ToolOutput) {
     let fakes: Vec<Arc<dyn Tool>> = ["eval", "status"].into_iter().map(|n| Arc::new(Fake(n)) as Arc<dyn Tool>).collect();
     let output = browse_script::tools(&fakes).remove(0).call(ctx.clone(), json!({ "code": code, "tab": tab })).await.unwrap();
-    let text = output.content.iter().filter_map(|c| if let browse_core::Content::Text { text } = c { Some(text.clone()) } else { None }).collect::<Vec<_>>().join("\n");
+    let text = output
+        .content
+        .iter()
+        .filter_map(|c| if let browse_core::Content::Text { text } = c { Some(text.clone()) } else { None })
+        .collect::<Vec<_>>()
+        .join("\n");
     (text, output)
 }
 
@@ -97,10 +113,16 @@ async fn execute_secret_guard() {
     // and the refusal never carries the filled value.
     for (code, refusal) in [
         ("return await page.evaluate(() => document.getElementById('pw').value)", "eval is refused on a tab where fill_secret filled a secret"),
-        ("return await page.evaluate(() => document.getElementById('pw').value, undefined, false)", "eval is refused on a tab where fill_secret filled a secret"),
+        (
+            "return await page.evaluate(() => document.getElementById('pw').value, undefined, false)",
+            "eval is refused on a tab where fill_secret filled a secret",
+        ),
         ("return await page.evaluate('document.getElementById(\"pw\").value')", "eval is refused on a tab where fill_secret filled a secret"),
         ("return await browse.eval({ expression: \"document.getElementById('pw').value\" })", "eval is refused on a tab where fill_secret filled a secret"),
-        ("return await browse.eval({ expression: \"document.getElementById('pw').value\", world: 'main' })", "eval is refused on a tab where fill_secret filled a secret"),
+        (
+            "return await browse.eval({ expression: \"document.getElementById('pw').value\", world: 'main' })",
+            "eval is refused on a tab where fill_secret filled a secret",
+        ),
         ("return await page.locator('#pw').evaluate((el) => el.value)", "eval is refused on a tab where fill_secret filled a secret"),
         ("return await page.$$eval('#pw', (els) => els.map((e) => e.value))", "query is refused on a tab where fill_secret filled a secret"),
         ("return await page.locator('#pw').evaluateAll((els) => els.map((e) => e.value))", "query is refused on a tab where fill_secret filled a secret"),

@@ -69,7 +69,9 @@ impl Drop for Guard {
             let _ = child.wait();
         }
         // A Firefox a failed assertion left behind: it's this test's own, in its own temporary profile.
-        if let ProfileState::Listening { pid: Some(pid), .. } | ProfileState::RunningNoBidi { pid: Some(pid) } = firefox::state(&self.1.join("browse-home/profiles/firefox")) {
+        if let ProfileState::Listening { pid: Some(pid), .. } | ProfileState::RunningNoBidi { pid: Some(pid) } =
+            firefox::state(&self.1.join("browse-home/profiles/firefox"))
+        {
             let _ = Command::new("kill").arg(pid.to_string()).status();
         }
         let _ = std::fs::remove_dir_all(&self.1);
@@ -88,11 +90,7 @@ fn browse_firefox_connects_reports_disconnects_and_uninstalls_a_headless_firefox
     std::fs::create_dir_all(&home).unwrap();
     let home = std::fs::canonicalize(&home).unwrap();
     #[cfg(windows)]
-    let home = home
-        .to_str()
-        .and_then(|s| s.strip_prefix("\\\\?\\"))
-        .map(PathBuf::from)
-        .unwrap_or(home);
+    let home = home.to_str().and_then(|s| s.strip_prefix("\\\\?\\")).map(PathBuf::from).unwrap_or(home);
     let mut guard = Guard(Vec::new(), home.clone());
     let paths = Paths::rooted(home.join("browse-home"));
     let port = free_port();
@@ -148,7 +146,12 @@ fn browse_firefox_connects_reports_disconnects_and_uninstalls_a_headless_firefox
     wait_for("Firefox to lock its profile", Duration::from_secs(60), || matches!(firefox::state(&plain), ProfileState::RunningNoBidi { .. }));
     let (code, out) = run(&home, port, &["firefox", "--app", &app, "--profile", plain.to_str().unwrap()]);
     assert_eq!(code, 2, "{out}");
-    assert!(out.contains("browse firefox --relaunch") && out.contains("browse firefox --dedicated") && out.contains("Agent: ask the user before running --relaunch"), "{out}");
+    assert!(
+        out.contains("browse firefox --relaunch")
+            && out.contains("browse firefox --dedicated")
+            && out.contains("Agent: ask the user before running --relaunch"),
+        "{out}"
+    );
     let prefs = std::fs::read_to_string(plain.join("prefs.js")).unwrap_or_default();
     assert!(!prefs.contains("remote.prefs.recommended"), "a running profile's prefs.js isn't touched");
 

@@ -82,7 +82,13 @@ pub async fn tab(ctx: &ToolContext, tab: TabId) -> Result<Arc<PageTab>> {
     let state = ctx.state(tab).await?;
     Ok(state
         .get_or_insert(|| {
-            Arc::new(PageTab { tab, slot: Mutex::new(None), refs: Mutex::new(RefRegistry::default()), hitl: Mutex::new(None), hitl_completed: Mutex::new(None) })
+            Arc::new(PageTab {
+                tab,
+                slot: Mutex::new(None),
+                refs: Mutex::new(RefRegistry::default()),
+                hitl: Mutex::new(None),
+                hitl_completed: Mutex::new(None),
+            })
         })
         .await)
 }
@@ -114,10 +120,8 @@ impl PageTab {
         let driver = ctx.browser.tab_driver(tab).await?;
         let slot = {
             let mut current = self.slot.lock().unwrap();
-            let usable = current
-                .as_ref()
-                .filter(|slot| same_driver(&slot.driver, &driver) && slot.page.get().map(|page| page.alive()).unwrap_or(true))
-                .cloned();
+            let usable =
+                current.as_ref().filter(|slot| same_driver(&slot.driver, &driver) && slot.page.get().map(|page| page.alive()).unwrap_or(true)).cloned();
             match usable {
                 Some(slot) => slot,
                 None => {
@@ -177,7 +181,8 @@ mod tests {
     async fn a_new_tab_reads_the_platform_without_the_helpers() {
         let cdp = Arc::new(BlankTab { sent: Mutex::new(Vec::new()), events: broadcast::channel(16).0 });
         let ctx = ToolContext { browser: Arc::new(SingleTabBrowser::new(CdpTabDriver::new(cdp.clone()))), file_roots: Vec::new() };
-        let tab = PageTab { tab: 1, slot: Mutex::new(None), refs: Mutex::new(RefRegistry::default()), hitl: Mutex::new(None), hitl_completed: Mutex::new(None) };
+        let tab =
+            PageTab { tab: 1, slot: Mutex::new(None), refs: Mutex::new(RefRegistry::default()), hitl: Mutex::new(None), hitl_completed: Mutex::new(None) };
         assert_eq!(tab.page(&ctx).await.unwrap().platform().as_deref(), Some("MacIntel"));
         let scripts: Vec<String> = cdp
             .sent

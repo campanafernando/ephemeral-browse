@@ -107,11 +107,7 @@ pub fn trajectory(from: Point, to: Point) -> Vec<(Point, f64)> {
     let c1 = Point { x: from.x + dx * random(0.2, 0.35) + normal.x * bow, y: from.y + dy * random(0.2, 0.35) + normal.y * bow };
     let c2 = Point { x: from.x + dx * random(0.65, 0.8) + normal.x * bow * 0.6, y: from.y + dy * random(0.65, 0.8) + normal.y * bow * 0.6 };
     let overshoot = distance > 250.0 && unit() < 0.25;
-    let end = if overshoot {
-        Point { x: to.x + (dx / distance) * random(4.0, 12.0), y: to.y + (dy / distance) * random(4.0, 12.0) }
-    } else {
-        to
-    };
+    let end = if overshoot { Point { x: to.x + (dx / distance) * random(4.0, 12.0), y: to.y + (dy / distance) * random(4.0, 12.0) } } else { to };
     let mut points = Vec::new();
     let mut elapsed = 0.0;
     while elapsed < duration {

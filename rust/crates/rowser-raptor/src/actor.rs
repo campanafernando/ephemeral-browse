@@ -29,9 +29,7 @@ use tokio::task::JoinSet;
 use tokio::time::Instant;
 
 use crate::cancel::CancellationToken;
-use crate::command::{
-    ControlCommand, SubmitCommand, Task, TaskError, TaskErrorKind, TaskExecutor, TaskOutput,
-};
+use crate::command::{ControlCommand, SubmitCommand, Task, TaskError, TaskErrorKind, TaskExecutor, TaskOutput};
 use crate::state::{FailureKind, RaptorState, Snapshot, can_transition};
 
 /// Default per-channel capacity (submit and control).
@@ -105,13 +103,7 @@ pub struct RaptorConfig {
 impl RaptorConfig {
     /// Defaults: queue 8 per channel, 5s shutdown grace, no driver.
     pub fn new(id: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            queue: DEFAULT_QUEUE,
-            shutdown_timeout: DEFAULT_SHUTDOWN_TIMEOUT,
-            executor: None,
-            parent_token: None,
-        }
+        Self { id: id.into(), queue: DEFAULT_QUEUE, shutdown_timeout: DEFAULT_SHUTDOWN_TIMEOUT, executor: None, parent_token: None }
     }
 
     /// Bound both channels to at least 1.
@@ -189,11 +181,7 @@ impl TaskHandle {
 
 impl std::fmt::Debug for TaskHandle {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("TaskHandle")
-            .field("id", &self.id)
-            .field("cancelled", &self.token.is_cancelled())
-            .finish()
+        formatter.debug_struct("TaskHandle").field("id", &self.id).field("cancelled", &self.token.is_cancelled()).finish()
     }
 }
 
@@ -224,11 +212,7 @@ impl RaptorHandle {
             None => CancellationToken::new(),
         };
         let id = config.id.clone();
-        let guard = ExitGuard {
-            snapshot_tx: snapshot_tx.clone(),
-            snapshot_rx: snapshot_rx.clone(),
-            exit_tx,
-        };
+        let guard = ExitGuard { snapshot_tx: snapshot_tx.clone(), snapshot_rx: snapshot_rx.clone(), exit_tx };
         tokio::spawn(async move {
             let _guard = guard;
             let mut actor = Actor {
@@ -244,14 +228,7 @@ impl RaptorHandle {
             };
             actor.run().await;
         });
-        Self {
-            id,
-            submit_tx,
-            control_tx,
-            snapshots: snapshot_rx,
-            exited: exit_rx,
-            token,
-        }
+        Self { id, submit_tx, control_tx, snapshots: snapshot_rx, exited: exit_rx, token }
     }
 
     /// The raptor id.
@@ -305,9 +282,7 @@ impl RaptorHandle {
             RaptorState::Ready => {}
             RaptorState::PausedForHuman => return Err(RaptorError::PausedForHuman),
             RaptorState::Failed => {
-                return Err(RaptorError::Failed {
-                    kind: snapshot.failure.unwrap_or(FailureKind::TaskFailed),
-                });
+                return Err(RaptorError::Failed { kind: snapshot.failure.unwrap_or(FailureKind::TaskFailed) });
             }
             RaptorState::Closed => return Err(RaptorError::Closed),
             RaptorState::Busy => {}
@@ -317,22 +292,14 @@ impl RaptorHandle {
         }
         let token = self.token.child_token();
         if token.is_cancelled() {
-            return Err(RaptorError::Task(TaskError::cancelled(
-                "task token cancelled before submit",
-            )));
+            return Err(RaptorError::Task(TaskError::cancelled("task token cancelled before submit")));
         }
         let (reply, result) = oneshot::channel();
         let id = task.id.clone();
-        self.submit_tx
-            .try_send(SubmitCommand {
-                task,
-                token: token.clone(),
-                reply,
-            })
-            .map_err(|error| match error {
-                mpsc::error::TrySendError::Full(_) => RaptorError::QueueFull,
-                mpsc::error::TrySendError::Closed(_) => RaptorError::Closed,
-            })?;
+        self.submit_tx.try_send(SubmitCommand { task, token: token.clone(), reply }).map_err(|error| match error {
+            mpsc::error::TrySendError::Full(_) => RaptorError::QueueFull,
+            mpsc::error::TrySendError::Closed(_) => RaptorError::Closed,
+        })?;
         Ok(TaskHandle { id, token, result })
     }
 
@@ -346,8 +313,7 @@ impl RaptorHandle {
     /// are unaffected.
     pub async fn pause(&self, reason: impl Into<String>) -> Result<Snapshot, RaptorError> {
         let reason = reason.into();
-        self.call(|reply| ControlCommand::Pause { reason, reply })
-            .await?
+        self.call(|reply| ControlCommand::Pause { reason, reply }).await?
     }
 
     /// Resume from `PausedForHuman`, or cancel a pause pending on a busy
@@ -358,21 +324,10 @@ impl RaptorHandle {
 
     /// Attach (or replace) the executor. Validates ids; from `Failed` this
     /// is the replacement path back to `Ready`.
-    pub async fn attach(
-        &self,
-        driver_id: impl Into<String>,
-        tab_id: impl Into<String>,
-        executor: Arc<dyn TaskExecutor>,
-    ) -> Result<Snapshot, RaptorError> {
+    pub async fn attach(&self, driver_id: impl Into<String>, tab_id: impl Into<String>, executor: Arc<dyn TaskExecutor>) -> Result<Snapshot, RaptorError> {
         let driver_id = driver_id.into();
         let tab_id = tab_id.into();
-        self.call(|reply| ControlCommand::Attach {
-            driver_id,
-            tab_id,
-            executor,
-            reply,
-        })
-        .await?
+        self.call(|reply| ControlCommand::Attach { driver_id, tab_id, executor, reply }).await?
     }
 
     /// Detach the executor (idle or failed only).
@@ -402,26 +357,16 @@ impl RaptorHandle {
         }
     }
 
-    async fn call<T>(
-        &self,
-        make: impl FnOnce(oneshot::Sender<T>) -> ControlCommand,
-    ) -> Result<T, RaptorError> {
+    async fn call<T>(&self, make: impl FnOnce(oneshot::Sender<T>) -> ControlCommand) -> Result<T, RaptorError> {
         let (reply, answer) = oneshot::channel();
-        self.control_tx
-            .send(make(reply))
-            .await
-            .map_err(|_| RaptorError::Closed)?;
+        self.control_tx.send(make(reply)).await.map_err(|_| RaptorError::Closed)?;
         answer.await.map_err(|_| RaptorError::ActorGone)
     }
 }
 
 impl std::fmt::Debug for RaptorHandle {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("RaptorHandle")
-            .field("id", &self.id)
-            .field("state", &self.snapshot().state)
-            .finish()
+        formatter.debug_struct("RaptorHandle").field("id", &self.id).field("state", &self.snapshot().state).finish()
     }
 }
 
@@ -431,11 +376,7 @@ struct Core {
 }
 
 impl Core {
-    fn transition(
-        &mut self,
-        tx: &watch::Sender<Snapshot>,
-        next: RaptorState,
-    ) -> Result<(), RaptorError> {
+    fn transition(&mut self, tx: &watch::Sender<Snapshot>, next: RaptorState) -> Result<(), RaptorError> {
         let from = self.snapshot.state;
         if !can_transition(from, next) {
             return Err(RaptorError::InvalidTransition { from, to: next });
@@ -510,9 +451,7 @@ impl Actor {
     fn start(&mut self, command: SubmitCommand) {
         let SubmitCommand { task, token, reply } = command;
         if token.is_cancelled() {
-            let _ = reply.send(Err(RaptorError::Task(TaskError::cancelled(
-                "task token cancelled before start",
-            ))));
+            let _ = reply.send(Err(RaptorError::Task(TaskError::cancelled("task token cancelled before start"))));
             return;
         }
         let Some(executor) = self.executor.clone() else {
@@ -520,21 +459,13 @@ impl Actor {
             return;
         };
         self.core.snapshot.current_task = Some(task.id.clone());
-        if self
-            .core
-            .transition(&self.snapshot_tx, RaptorState::Busy)
-            .is_err()
-        {
+        if self.core.transition(&self.snapshot_tx, RaptorState::Busy).is_err() {
             self.core.snapshot.current_task = None;
-            let _ = reply.send(Err(RaptorError::WrongState {
-                state: self.core.snapshot.state,
-                operation: "start task",
-            }));
+            let _ = reply.send(Err(RaptorError::WrongState { state: self.core.snapshot.state, operation: "start task" }));
             return;
         }
         let exec_token = token.clone();
-        self.tasks
-            .spawn(async move { executor.execute(task, exec_token).await });
+        self.tasks.spawn(async move { executor.execute(task, exec_token).await });
         self.running = Some(Running { token, reply });
     }
 
@@ -561,9 +492,7 @@ impl Actor {
                 }
             }
             Some(Err(_)) | None => {
-                let _ = running.reply.send(Err(RaptorError::Failed {
-                    kind: FailureKind::Panicked,
-                }));
+                let _ = running.reply.send(Err(RaptorError::Failed { kind: FailureKind::Panicked }));
                 self.enter_failed(FailureKind::Panicked);
             }
         }
@@ -578,9 +507,7 @@ impl Actor {
         let result = match joined {
             Some(Ok(Ok(output))) => Ok(output),
             Some(Ok(Err(error))) => Err(RaptorError::Task(error)),
-            Some(Err(_)) | None => Err(RaptorError::Failed {
-                kind: FailureKind::Panicked,
-            }),
+            Some(Err(_)) | None => Err(RaptorError::Failed { kind: FailureKind::Panicked }),
         };
         let _ = running.reply.send(result);
         self.core.publish(&self.snapshot_tx);
@@ -590,9 +517,7 @@ impl Actor {
         self.core.snapshot.current_task = None;
         if self.core.snapshot.pause_requested {
             self.core.snapshot.pause_requested = false;
-            let _ = self
-                .core
-                .transition(&self.snapshot_tx, RaptorState::PausedForHuman);
+            let _ = self.core.transition(&self.snapshot_tx, RaptorState::PausedForHuman);
         } else {
             let _ = self.core.transition(&self.snapshot_tx, RaptorState::Ready);
         }
@@ -623,12 +548,7 @@ impl Actor {
                 let _ = reply.send(result);
                 false
             }
-            ControlCommand::Attach {
-                driver_id,
-                tab_id,
-                executor,
-                reply,
-            } => {
+            ControlCommand::Attach { driver_id, tab_id, executor, reply } => {
                 let result = self.attach(driver_id, tab_id, executor);
                 let _ = reply.send(result);
                 false
@@ -657,8 +577,7 @@ impl Actor {
         match state {
             RaptorState::Ready => {
                 self.core.snapshot.pause_reason = reason;
-                self.core
-                    .transition(&self.snapshot_tx, RaptorState::PausedForHuman)?;
+                self.core.transition(&self.snapshot_tx, RaptorState::PausedForHuman)?;
                 Ok(self.core.snapshot.clone())
             }
             RaptorState::Busy => {
@@ -667,17 +586,8 @@ impl Actor {
                 self.core.publish(&self.snapshot_tx);
                 Ok(self.core.snapshot.clone())
             }
-            RaptorState::PausedForHuman => Err(RaptorError::InvalidTransition {
-                from: state,
-                to: RaptorState::PausedForHuman,
-            }),
-            RaptorState::Failed => Err(RaptorError::Failed {
-                kind: self
-                    .core
-                    .snapshot
-                    .failure
-                    .unwrap_or(FailureKind::TaskFailed),
-            }),
+            RaptorState::PausedForHuman => Err(RaptorError::InvalidTransition { from: state, to: RaptorState::PausedForHuman }),
+            RaptorState::Failed => Err(RaptorError::Failed { kind: self.core.snapshot.failure.unwrap_or(FailureKind::TaskFailed) }),
             RaptorState::Closed => Err(RaptorError::Closed),
         }
     }
@@ -688,8 +598,7 @@ impl Actor {
             RaptorState::PausedForHuman => {
                 self.core.snapshot.pause_reason = None;
                 self.core.snapshot.pause_requested = false;
-                self.core
-                    .transition(&self.snapshot_tx, RaptorState::Ready)?;
+                self.core.transition(&self.snapshot_tx, RaptorState::Ready)?;
                 Ok(self.core.snapshot.clone())
             }
             RaptorState::Busy if self.core.snapshot.pause_requested => {
@@ -699,19 +608,11 @@ impl Actor {
                 Ok(self.core.snapshot.clone())
             }
             RaptorState::Closed => Err(RaptorError::Closed),
-            _ => Err(RaptorError::InvalidTransition {
-                from: state,
-                to: RaptorState::Ready,
-            }),
+            _ => Err(RaptorError::InvalidTransition { from: state, to: RaptorState::Ready }),
         }
     }
 
-    fn attach(
-        &mut self,
-        driver_id: String,
-        tab_id: String,
-        executor: Arc<dyn TaskExecutor>,
-    ) -> Result<Snapshot, RaptorError> {
+    fn attach(&mut self, driver_id: String, tab_id: String, executor: Arc<dyn TaskExecutor>) -> Result<Snapshot, RaptorError> {
         if driver_id.trim().is_empty() {
             return Err(RaptorError::InvalidDriver);
         }
@@ -734,15 +635,11 @@ impl Actor {
                 self.core.snapshot.tab_id = Some(tab_id);
                 self.core.snapshot.has_driver = true;
                 self.core.snapshot.failure = None;
-                self.core
-                    .transition(&self.snapshot_tx, RaptorState::Ready)?;
+                self.core.transition(&self.snapshot_tx, RaptorState::Ready)?;
                 Ok(self.core.snapshot.clone())
             }
             RaptorState::Closed => Err(RaptorError::Closed),
-            _ => Err(RaptorError::WrongState {
-                state,
-                operation: "attach driver",
-            }),
+            _ => Err(RaptorError::WrongState { state, operation: "attach driver" }),
         }
     }
 
@@ -758,10 +655,7 @@ impl Actor {
                 Ok(self.core.snapshot.clone())
             }
             RaptorState::Closed => Err(RaptorError::Closed),
-            _ => Err(RaptorError::WrongState {
-                state,
-                operation: "detach driver",
-            }),
+            _ => Err(RaptorError::WrongState { state, operation: "detach driver" }),
         }
     }
 
@@ -773,15 +667,11 @@ impl Actor {
                     return Err(RaptorError::NoDriver);
                 }
                 self.core.snapshot.failure = None;
-                self.core
-                    .transition(&self.snapshot_tx, RaptorState::Ready)?;
+                self.core.transition(&self.snapshot_tx, RaptorState::Ready)?;
                 Ok(self.core.snapshot.clone())
             }
             RaptorState::Closed => Err(RaptorError::Closed),
-            _ => Err(RaptorError::InvalidTransition {
-                from: state,
-                to: RaptorState::Ready,
-            }),
+            _ => Err(RaptorError::InvalidTransition { from: state, to: RaptorState::Ready }),
         }
     }
 
@@ -825,11 +715,7 @@ impl Actor {
         while self.tasks.join_next().await.is_some() {}
         if let Some(running) = self.running.take() {
             self.core.snapshot.current_task = None;
-            let _ = running
-                .reply
-                .send(Err(RaptorError::Task(TaskError::cancelled(
-                    "shutdown timed out; task aborted",
-                ))));
+            let _ = running.reply.send(Err(RaptorError::Task(TaskError::cancelled("shutdown timed out; task aborted"))));
         }
     }
 }

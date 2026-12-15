@@ -92,11 +92,7 @@ impl PackLimits {
     /// Defaults: 16 Raptors, 32 contexts, 128 CDP in flight.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            max_raptors: 16,
-            max_contexts: 32,
-            max_cdp_inflight: 128,
-        }
+        Self { max_raptors: 16, max_contexts: 32, max_cdp_inflight: 128 }
     }
 
     /// Override the Raptor (process) limit.
@@ -132,11 +128,7 @@ impl PackLimits {
 
     /// Every limit must be >= 1.
     pub fn validate(self) -> Result<(), LimitError> {
-        for resource in [
-            LimitResource::Raptors,
-            LimitResource::Contexts,
-            LimitResource::CdpInflight,
-        ] {
+        for resource in [LimitResource::Raptors, LimitResource::Contexts, LimitResource::CdpInflight] {
             let value = self.max_for(resource);
             if value == 0 {
                 return Err(LimitError::Invalid { resource, value });
@@ -215,18 +207,10 @@ struct Slot {
 
 impl Slot {
     fn new(max: usize, resource_kind: LimitResource) -> Self {
-        Self {
-            semaphore: Arc::new(Semaphore::new(max)),
-            stats: Arc::new(ResourceStats::default()),
-            max,
-            resource_kind,
-        }
+        Self { semaphore: Arc::new(Semaphore::new(max)), stats: Arc::new(ResourceStats::default()), max, resource_kind }
     }
 
-    async fn acquire(
-        &self,
-        cancel: &CancellationToken,
-    ) -> Result<OwnedSemaphorePermit, LimitError> {
+    async fn acquire(&self, cancel: &CancellationToken) -> Result<OwnedSemaphorePermit, LimitError> {
         if cancel.is_cancelled() {
             return Err(LimitError::Cancelled);
         }
@@ -250,10 +234,7 @@ impl Slot {
                 self.stats.inc_active();
                 Ok(permit)
             }
-            Err(tokio::sync::TryAcquireError::NoPermits) => Err(LimitError::Full {
-                resource: self.resource(),
-                max: self.max,
-            }),
+            Err(tokio::sync::TryAcquireError::NoPermits) => Err(LimitError::Full { resource: self.resource(), max: self.max }),
             Err(tokio::sync::TryAcquireError::Closed) => Err(LimitError::Closed),
         }
     }
@@ -281,10 +262,7 @@ impl PackLimiters {
             limits,
             raptors: Arc::new(Slot::new(limits.max_raptors, LimitResource::Raptors)),
             contexts: Arc::new(Slot::new(limits.max_contexts, LimitResource::Contexts)),
-            cdp: Arc::new(Slot::new(
-                limits.max_cdp_inflight,
-                LimitResource::CdpInflight,
-            )),
+            cdp: Arc::new(Slot::new(limits.max_cdp_inflight, LimitResource::CdpInflight)),
         })
     }
 
@@ -306,60 +284,36 @@ impl PackLimiters {
 
     /// Wait for a Raptor slot, honouring `cancel`. Held for the Raptor's
     /// whole lifetime.
-    pub async fn acquire_raptor(
-        &self,
-        cancel: &CancellationToken,
-    ) -> Result<RaptorPermit, LimitError> {
+    pub async fn acquire_raptor(&self, cancel: &CancellationToken) -> Result<RaptorPermit, LimitError> {
         let permit = self.raptors.acquire(cancel).await?;
-        Ok(RaptorPermit {
-            _permit: permit,
-            stats: Arc::clone(&self.raptors.stats),
-        })
+        Ok(RaptorPermit { _permit: permit, stats: Arc::clone(&self.raptors.stats) })
     }
 
     /// Non-blocking Raptor slot attempt.
     pub fn try_acquire_raptor(&self) -> Result<RaptorPermit, LimitError> {
-        Ok(RaptorPermit {
-            _permit: self.raptors.try_acquire()?,
-            stats: Arc::clone(&self.raptors.stats),
-        })
+        Ok(RaptorPermit { _permit: self.raptors.try_acquire()?, stats: Arc::clone(&self.raptors.stats) })
     }
 
     /// Wait for a context/tab slot, honouring `cancel`.
-    pub async fn acquire_context(
-        &self,
-        cancel: &CancellationToken,
-    ) -> Result<ContextPermit, LimitError> {
+    pub async fn acquire_context(&self, cancel: &CancellationToken) -> Result<ContextPermit, LimitError> {
         let permit = self.contexts.acquire(cancel).await?;
-        Ok(ContextPermit {
-            _permit: permit,
-            stats: Arc::clone(&self.contexts.stats),
-        })
+        Ok(ContextPermit { _permit: permit, stats: Arc::clone(&self.contexts.stats) })
     }
 
     /// Non-blocking context slot attempt.
     pub fn try_acquire_context(&self) -> Result<ContextPermit, LimitError> {
-        Ok(ContextPermit {
-            _permit: self.contexts.try_acquire()?,
-            stats: Arc::clone(&self.contexts.stats),
-        })
+        Ok(ContextPermit { _permit: self.contexts.try_acquire()?, stats: Arc::clone(&self.contexts.stats) })
     }
 
     /// Wait for an in-flight CDP slot, honouring `cancel`.
     pub async fn acquire_cdp(&self, cancel: &CancellationToken) -> Result<CdpPermit, LimitError> {
         let permit = self.cdp.acquire(cancel).await?;
-        Ok(CdpPermit {
-            _permit: permit,
-            stats: Arc::clone(&self.cdp.stats),
-        })
+        Ok(CdpPermit { _permit: permit, stats: Arc::clone(&self.cdp.stats) })
     }
 
     /// Non-blocking CDP slot attempt.
     pub fn try_acquire_cdp(&self) -> Result<CdpPermit, LimitError> {
-        Ok(CdpPermit {
-            _permit: self.cdp.try_acquire()?,
-            stats: Arc::clone(&self.cdp.stats),
-        })
+        Ok(CdpPermit { _permit: self.cdp.try_acquire()?, stats: Arc::clone(&self.cdp.stats) })
     }
 }
 
@@ -380,27 +334,15 @@ macro_rules! permit_type {
 
         impl std::fmt::Debug for $name {
             fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter
-                    .debug_struct(stringify!($name))
-                    .field("active", &self.stats.active.load(Ordering::SeqCst))
-                    .finish()
+                formatter.debug_struct(stringify!($name)).field("active", &self.stats.active.load(Ordering::SeqCst)).finish()
             }
         }
     };
 }
 
-permit_type!(
-    RaptorPermit,
-    "RAII Raptor (process) slot. Dropping releases the semaphore permit."
-);
-permit_type!(
-    ContextPermit,
-    "RAII browser-context/tab slot. Dropping releases the semaphore permit."
-);
-permit_type!(
-    CdpPermit,
-    "RAII in-flight CDP slot. Dropping releases the semaphore permit."
-);
+permit_type!(RaptorPermit, "RAII Raptor (process) slot. Dropping releases the semaphore permit.");
+permit_type!(ContextPermit, "RAII browser-context/tab slot. Dropping releases the semaphore permit.");
+permit_type!(CdpPermit, "RAII in-flight CDP slot. Dropping releases the semaphore permit.");
 
 #[cfg(test)]
 mod tests {
@@ -413,21 +355,9 @@ mod tests {
     #[test]
     fn validate_rejects_zero_limits() {
         for limits in [
-            PackLimits {
-                max_raptors: 0,
-                max_contexts: 1,
-                max_cdp_inflight: 1,
-            },
-            PackLimits {
-                max_raptors: 1,
-                max_contexts: 0,
-                max_cdp_inflight: 1,
-            },
-            PackLimits {
-                max_raptors: 1,
-                max_contexts: 1,
-                max_cdp_inflight: 0,
-            },
+            PackLimits { max_raptors: 0, max_contexts: 1, max_cdp_inflight: 1 },
+            PackLimits { max_raptors: 1, max_contexts: 0, max_cdp_inflight: 1 },
+            PackLimits { max_raptors: 1, max_contexts: 1, max_cdp_inflight: 0 },
         ] {
             match limits.validate() {
                 Err(LimitError::Invalid { value: 0, .. }) => {}
@@ -444,10 +374,7 @@ mod tests {
         let first = limiters.try_acquire_raptor().expect("slot 1");
         let _second = limiters.try_acquire_raptor().expect("slot 2");
         match limiters.try_acquire_raptor() {
-            Err(LimitError::Full {
-                resource: LimitResource::Raptors,
-                max: 2,
-            }) => {}
+            Err(LimitError::Full { resource: LimitResource::Raptors, max: 2 }) => {}
             other => panic!("expected typed Full, got {other:?}"),
         }
         assert_eq!(limiters.snapshot().raptors.active, 2);
@@ -460,23 +387,11 @@ mod tests {
 
     #[tokio::test]
     async fn resources_are_independent() {
-        let limiters = PackLimiters::new(
-            PackLimits::new()
-                .with_max_raptors(1)
-                .with_max_contexts(1)
-                .with_max_cdp_inflight(1),
-        )
-        .expect("limits");
+        let limiters = PackLimiters::new(PackLimits::new().with_max_raptors(1).with_max_contexts(1).with_max_cdp_inflight(1)).expect("limits");
         let _raptor = limiters.try_acquire_raptor().expect("raptor");
         let _context = limiters.try_acquire_context().expect("context");
         let _cdp = limiters.try_acquire_cdp().expect("cdp unaffected");
-        assert!(matches!(
-            limiters.try_acquire_cdp().err(),
-            Some(LimitError::Full {
-                resource: LimitResource::CdpInflight,
-                ..
-            })
-        ));
+        assert!(matches!(limiters.try_acquire_cdp().err(), Some(LimitError::Full { resource: LimitResource::CdpInflight, .. })));
     }
 
     #[tokio::test]
@@ -495,22 +410,17 @@ mod tests {
             tokio::task::yield_now().await;
         }
         cancel.cancel();
-        tokio::time::timeout(std::time::Duration::from_secs(5), handle)
-            .await
-            .expect("waiter finishes")
-            .expect("waiter task ok");
+        tokio::time::timeout(std::time::Duration::from_secs(5), handle).await.expect("waiter finishes").expect("waiter task ok");
         assert_eq!(limiters.snapshot().contexts.waiting, 0);
         assert_eq!(limiters.snapshot().contexts.active, 1);
     }
 
     #[tokio::test]
     async fn acquire_blocks_until_release_then_proceeds() {
-        let limiters =
-            PackLimiters::new(PackLimits::new().with_max_cdp_inflight(1)).expect("limits");
+        let limiters = PackLimiters::new(PackLimits::new().with_max_cdp_inflight(1)).expect("limits");
         let held = limiters.acquire_cdp(&token()).await.expect("first permit");
         let waiting = limiters.clone();
-        let handle =
-            tokio::spawn(async move { waiting.acquire_cdp(&CancellationToken::new()).await });
+        let handle = tokio::spawn(async move { waiting.acquire_cdp(&CancellationToken::new()).await });
         while limiters.snapshot().cdp_inflight.waiting == 0 {
             tokio::task::yield_now().await;
         }

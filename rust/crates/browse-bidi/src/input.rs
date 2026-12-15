@@ -108,17 +108,11 @@ fn keyboard(actions: Vec<Value>) -> Value {
 }
 
 fn window_context(value: &Value) -> Option<&str> {
-    (value.get("type").and_then(Value::as_str) == Some("window"))
-        .then(|| value.pointer("/value/context").and_then(Value::as_str))
-        .flatten()
+    (value.get("type").and_then(Value::as_str) == Some("window")).then(|| value.pointer("/value/context").and_then(Value::as_str)).flatten()
 }
 
 async fn perform(shared: &Shared, context: &FrameId, actions: Vec<Value>) -> DriverResult<()> {
-    match shared
-        .transport
-        .send("input.performActions", json!({ "context": context.as_str(), "actions": actions }))
-        .await
-    {
+    match shared.transport.send("input.performActions", json!({ "context": context.as_str(), "actions": actions })).await {
         Ok(_) => Ok(()),
         Err(error) if error.code() == Some("move target out of bounds") => {
             Err(DriverError::Protocol(format!("the pointer can't go there: {}", error.message())))
@@ -144,9 +138,7 @@ async fn route(shared: &Shared, x: f64, y: f64) -> Route {
     let mut route = Route::top(&shared.top);
     for _ in 0..MAX_FRAME_DEPTH {
         let (lx, ly) = (x - route.dx, y - route.dy);
-        let Ok(Ok(result)) =
-            tokio::time::timeout(HIT_TIMEOUT, shared.sandbox_call(&route.context, HIT_TEST, &[json!(lx), json!(ly)])).await
-        else {
+        let Ok(Ok(result)) = tokio::time::timeout(HIT_TIMEOUT, shared.sandbox_call(&route.context, HIT_TEST, &[json!(lx), json!(ly)])).await else {
             break;
         };
         let Some(items) = result.get("value").and_then(Value::as_array) else { break };
@@ -264,13 +256,8 @@ pub(crate) async fn pointer(shared: &Arc<Shared>, event: PointerEvent) -> Driver
             };
             if let Some(press) = press {
                 let hold = press.at.elapsed().as_millis().min(MAX_HOLD_MS) as u64;
-                let mut actions: Vec<Value> =
-                    shared.input.lock().unwrap().move_to(&press.route.context, press.x, press.y).into_iter().collect();
-                actions.extend([
-                    button_action("pointerDown", button),
-                    json!({ "type": "pause", "duration": hold }),
-                    button_action("pointerUp", button),
-                ]);
+                let mut actions: Vec<Value> = shared.input.lock().unwrap().move_to(&press.route.context, press.x, press.y).into_iter().collect();
+                actions.extend([button_action("pointerDown", button), json!({ "type": "pause", "duration": hold }), button_action("pointerUp", button)]);
                 return perform(shared, &press.route.context, vec![mouse(actions)]).await;
             }
             flush(shared).await?;
@@ -410,13 +397,7 @@ pub(crate) async fn insert_text(shared: &Arc<Shared>, text: &str) -> DriverResul
     perform(shared, &context, vec![keyboard(actions)]).await
 }
 
-pub(crate) async fn drag(
-    shared: &Arc<Shared>,
-    from: (f64, f64),
-    to: (f64, f64),
-    steps: &[PointerStep],
-    _modifiers: Modifiers,
-) -> DriverResult<DragOutcome> {
+pub(crate) async fn drag(shared: &Arc<Shared>, from: (f64, f64), to: (f64, f64), steps: &[PointerStep], _modifiers: Modifiers) -> DriverResult<DragOutcome> {
     flush(shared).await?;
     {
         let mut state = shared.input.lock().unwrap();
@@ -443,9 +424,7 @@ pub(crate) async fn drag(
         return Ok(DragOutcome::NotDraggable);
     }
     perform(shared, &route.context, vec![mouse(vec![move_to(fx, fy, 0)])]).await?;
-    let outcome = shared
-        .sandbox_call(&route.context, SYNTHETIC_DRAG, &[json!(fx), json!(fy), json!(tx), json!(ty)])
-        .await?;
+    let outcome = shared.sandbox_call(&route.context, SYNTHETIC_DRAG, &[json!(fx), json!(fy), json!(tx), json!(ty)]).await?;
     perform(shared, &route.context, vec![mouse(vec![move_to(tx, ty, 0)])]).await?;
     Ok(match outcome.get("value").and_then(Value::as_str) {
         Some("not-draggable") => DragOutcome::NotDraggable,

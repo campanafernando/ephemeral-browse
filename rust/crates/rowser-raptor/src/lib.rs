@@ -23,9 +23,7 @@ pub mod cancel;
 pub mod command;
 pub mod state;
 
-pub use actor::{
-    DEFAULT_QUEUE, DEFAULT_SHUTDOWN_TIMEOUT, RaptorConfig, RaptorError, RaptorHandle, TaskHandle,
-};
+pub use actor::{DEFAULT_QUEUE, DEFAULT_SHUTDOWN_TIMEOUT, RaptorConfig, RaptorError, RaptorHandle, TaskHandle};
 pub use cancel::CancellationToken;
 pub use command::{Task, TaskError, TaskErrorKind, TaskExecutor, TaskOutput};
 pub use state::{FailureKind, RaptorState, Snapshot, can_transition};

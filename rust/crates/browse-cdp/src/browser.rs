@@ -13,9 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use browse_core::{
-    BrowserDriver, BrowserEvent, CloseReason, DriverError, DriverInfo, DriverResult, TabDriver, TabOptions, TargetId,
-};
+use browse_core::{BrowserDriver, BrowserEvent, CloseReason, DriverError, DriverInfo, DriverResult, TabDriver, TabOptions, TargetId};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -150,12 +148,7 @@ pub async fn launch_raptor_typed(flank: FlankConfig) -> Result<Arc<RaptorDriver>
     if no_sandbox() {
         command.arg("--no-sandbox");
     }
-    command
-        .arg("about:blank")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    command.arg("about:blank").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
     let child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
@@ -164,17 +157,10 @@ pub async fn launch_raptor_typed(flank: FlankConfig) -> Result<Arc<RaptorDriver>
         }
     };
     let mut guard = RaptorGuard { child: Some(child), profile: Some(profile) };
-    let stderr = guard
-        .child
-        .as_mut()
-        .and_then(|child| child.stderr.take())
-        .ok_or_else(|| unavailable(&flank, "Chromium stderr was not piped"))?;
+    let stderr = guard.child.as_mut().and_then(|child| child.stderr.take()).ok_or_else(|| unavailable(&flank, "Chromium stderr was not piped"))?;
     let endpoint = read_devtools_url(stderr).await.map_err(|error| unavailable(&flank, error))?;
     if !is_loopback_devtools(&endpoint) {
-        return Err(unavailable(
-            &flank,
-            format!("the DevTools endpoint {endpoint} is not loopback; refusing an unauthenticated remote socket"),
-        ));
+        return Err(unavailable(&flank, format!("the DevTools endpoint {endpoint} is not loopback; refusing an unauthenticated remote socket")));
     }
     let ws = WsConnection::connect(&endpoint).await.map_err(|error| unavailable(&flank, error))?;
     let (child, profile) = guard.take();
@@ -266,17 +252,11 @@ fn resolve_executable(flank: &FlankConfig) -> anyhow::Result<PathBuf> {
             }
         }
     }
-    anyhow::bail!(
-        "no Chromium/Chrome executable found: set FlankConfig::executable or OPENCODE_BROWSER_CHROME, or install google-chrome/chromium"
-    )
+    anyhow::bail!("no Chromium/Chrome executable found: set FlankConfig::executable or OPENCODE_BROWSER_CHROME, or install google-chrome/chromium")
 }
 
 fn require_file(path: &Path, source: &str) -> anyhow::Result<PathBuf> {
-    if path.is_file() {
-        Ok(path.to_path_buf())
-    } else {
-        anyhow::bail!("{source} points at {}, which is not a file", path.display())
-    }
+    if path.is_file() { Ok(path.to_path_buf()) } else { anyhow::bail!("{source} points at {}, which is not a file", path.display()) }
 }
 
 /// Chromium refuses to run as root with its sandbox; containers ask for that explicitly too.
@@ -292,11 +272,7 @@ fn unique_profile_dir() -> std::io::Result<PathBuf> {
     static NEXT: AtomicI64 = AtomicI64::new(0);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
     for _ in 0..8 {
-        let dir = std::env::temp_dir().join(format!(
-            "rowse-raptor-{}-{nanos}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let dir = std::env::temp_dir().join(format!("rowse-raptor-{}-{nanos}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         match std::fs::create_dir(&dir) {
             Ok(()) => {
                 restrict_profile(&dir)?;
@@ -344,20 +320,12 @@ async fn read_devtools_url(stderr: ChildStderr) -> anyhow::Result<String> {
             Ok(url)
         }
         Ok(None) => Err(anyhow::anyhow!("Chromium exited before printing its DevTools URL{}", stderr_tail(&tail))),
-        Err(_) => Err(anyhow::anyhow!(
-            "Chromium printed no DevTools URL within {} s{}",
-            LAUNCH_TIMEOUT.as_secs(),
-            stderr_tail(&tail)
-        )),
+        Err(_) => Err(anyhow::anyhow!("Chromium printed no DevTools URL within {} s{}", LAUNCH_TIMEOUT.as_secs(), stderr_tail(&tail))),
     }
 }
 
 fn stderr_tail(tail: &[String]) -> String {
-    if tail.is_empty() {
-        String::new()
-    } else {
-        format!("; stderr: {}", tail.join(" | "))
-    }
+    if tail.is_empty() { String::new() } else { format!("; stderr: {}", tail.join(" | ")) }
 }
 
 type Pending = std::collections::HashMap<i64, oneshot::Sender<Result<Value, CdpError>>>;
@@ -375,13 +343,10 @@ struct WsConnection {
 impl WsConnection {
     async fn connect(url: &str) -> anyhow::Result<Arc<WsConnection>> {
         let config = WebSocketConfig::default().max_message_size(Some(512 << 20)).max_frame_size(Some(512 << 20));
-        let (socket, _) = tokio::time::timeout(
-            CONNECT_TIMEOUT,
-            tokio_tungstenite::connect_async_with_config(url, Some(config), true),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("connecting to {url} timed out"))?
-        .map_err(|error| anyhow::anyhow!("connecting to {url}: {error}"))?;
+        let (socket, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async_with_config(url, Some(config), true))
+            .await
+            .map_err(|_| anyhow::anyhow!("connecting to {url} timed out"))?
+            .map_err(|error| anyhow::anyhow!("connecting to {url}: {error}"))?;
         let (mut write, mut read) = socket.split();
         let (out, mut rx) = mpsc::unbounded_channel::<Message>();
         let (events, _) = broadcast::channel(8192);
@@ -424,9 +389,7 @@ impl WsConnection {
         if let Some(id) = value.get("id").and_then(Value::as_i64) {
             let Some(tx) = self.pending.lock().unwrap().remove(&id) else { return };
             let result = match value.get("error") {
-                Some(error) => Err(CdpError::Protocol(
-                    error.get("message").and_then(Value::as_str).unwrap_or("protocol error").to_string(),
-                )),
+                Some(error) => Err(CdpError::Protocol(error.get("message").and_then(Value::as_str).unwrap_or("protocol error").to_string())),
                 None => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
             };
             let _ = tx.send(result);
@@ -544,13 +507,7 @@ impl RaptorDriver {
             let _ = sender.send(BrowserEvent::Disconnected);
         });
         let (child, profile) = guard.take();
-        let info = DriverInfo {
-            id: "rowser-raptor".into(),
-            name: "Rowser Raptor".into(),
-            protocol: "cdp".into(),
-            transport: "ws".into(),
-            browser,
-        };
+        let info = DriverInfo { id: "rowser-raptor".into(), name: "Rowser Raptor".into(), protocol: "cdp".into(), transport: "ws".into(), browser };
         Ok(Arc::new(Self {
             info,
             ws,
@@ -584,12 +541,7 @@ impl RaptorDriver {
         let targets = result
             .get("targetInfos")
             .and_then(Value::as_array)
-            .map(|infos| {
-                infos
-                    .iter()
-                    .filter_map(|info| info.get("targetId").and_then(Value::as_str).map(str::to_string))
-                    .collect()
-            })
+            .map(|infos| infos.iter().filter_map(|info| info.get("targetId").and_then(Value::as_str).map(str::to_string)).collect())
             .unwrap_or_default();
         Ok(targets)
     }
@@ -682,12 +634,8 @@ async fn apply_flank(ws: &WsConnection, session: &str, flank: &FlankConfig, defa
         ws.send("Emulation.setUserAgentOverride", params, Some(session)).await?;
     }
     if let Some((width, height)) = flank.viewport {
-        ws.send(
-            "Emulation.setDeviceMetricsOverride",
-            json!({ "width": width, "height": height, "deviceScaleFactor": 1, "mobile": false }),
-            Some(session),
-        )
-        .await?;
+        ws.send("Emulation.setDeviceMetricsOverride", json!({ "width": width, "height": height, "deviceScaleFactor": 1, "mobile": false }), Some(session))
+            .await?;
     }
     if let Some(geolocation) = &flank.geolocation {
         // `setGeolocationOverride` only supplies coordinates; the site still needs the permission, and a Raptor
@@ -728,11 +676,7 @@ impl BrowserDriver for RaptorDriver {
     }
 
     async fn open(&self, url: Option<&str>, _opts: &TabOptions) -> DriverResult<TargetId> {
-        let created = self
-            .ws
-            .send("Target.createTarget", json!({ "url": url.unwrap_or("about:blank") }), None)
-            .await
-            .map_err(map_cdp)?;
+        let created = self.ws.send("Target.createTarget", json!({ "url": url.unwrap_or("about:blank") }), None).await.map_err(map_cdp)?;
         created
             .get("targetId")
             .and_then(Value::as_str)
@@ -750,11 +694,7 @@ impl BrowserDriver for RaptorDriver {
     }
 
     async fn attach(&self, target: &TargetId) -> DriverResult<Arc<dyn TabDriver>> {
-        let attached = self
-            .ws
-            .send("Target.attachToTarget", json!({ "targetId": target.as_str(), "flatten": true }), None)
-            .await
-            .map_err(map_cdp)?;
+        let attached = self.ws.send("Target.attachToTarget", json!({ "targetId": target.as_str(), "flatten": true }), None).await.map_err(map_cdp)?;
         let session = attached
             .get("sessionId")
             .and_then(Value::as_str)
@@ -861,10 +801,8 @@ fn forward_event(
         Some(_) => None,
         None => {
             // Browser-level: only this tab's own detachment matters here.
-            let gone = (event.method == "Target.detachedFromTarget"
-                && event.params.get("sessionId").and_then(Value::as_str) == Some(base))
-                || (event.method == "Target.targetDestroyed"
-                    && event.params.get("targetId").and_then(Value::as_str) == Some(target.as_str()));
+            let gone = (event.method == "Target.detachedFromTarget" && event.params.get("sessionId").and_then(Value::as_str) == Some(base))
+                || (event.method == "Target.targetDestroyed" && event.params.get("targetId").and_then(Value::as_str) == Some(target.as_str()));
             if gone {
                 detached.store(true, Ordering::SeqCst);
                 Some(CdpEvent { method: "Inspector.detached".into(), params: json!({ "reason": "target closed" }), session_id: None })
@@ -928,4 +866,3 @@ mod tests {
         assert!(!is_loopback_devtools(""));
     }
 }
-

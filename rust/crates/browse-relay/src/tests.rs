@@ -27,12 +27,12 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[path = "drivers_tests.rs"]
 mod drivers_tests;
+#[path = "lease_tests.rs"]
+mod lease_tests;
 #[path = "lifecycle_tests.rs"]
 mod lifecycle_tests;
 #[path = "surface_tests.rs"]
 mod surface_tests;
-#[path = "lease_tests.rs"]
-mod lease_tests;
 
 struct Harness {
     handle: RelayHandle,
@@ -130,7 +130,8 @@ async fn pair_versioned(port: u16, paths: &Paths, profile: &str, capabilities: &
     let relay_nonce = challenge["params"]["nonce"].as_str().unwrap().to_string();
     assert_eq!(challenge["params"]["proof"], pairing::pairing_proof(&token, "relay", port, &relay_nonce, &nonce));
     assert_eq!(challenge["params"]["protocol"], json!({ "version": 3, "min": 3 }));
-    send(&mut socket, json!({ "method": "auth.response", "params": { "proof": pairing::pairing_proof(&token, "extension", port, &nonce, &relay_nonce) } })).await;
+    send(&mut socket, json!({ "method": "auth.response", "params": { "proof": pairing::pairing_proof(&token, "extension", port, &nonce, &relay_nonce) } }))
+        .await;
     socket
 }
 
@@ -184,7 +185,9 @@ fn fake_extension_with_urls(socket: Socket, next_tab: i64, urls: TargetUrls) -> 
         }
     });
     let record = seen.clone();
-    let settings = Mutex::new(json!({ "window": "current", "grouping": "shared", "groupCollapse": "auto", "idleMinutes": 10, "humanInput": "on", "muteTabs": "off", "handoffNotifications": "recording" }));
+    let settings = Mutex::new(
+        json!({ "window": "current", "grouping": "shared", "groupCollapse": "auto", "idleMinutes": 10, "humanInput": "on", "muteTabs": "off", "handoffNotifications": "recording" }),
+    );
     tokio::spawn(async move {
         while let Some(Ok(message)) = stream.next().await {
             let Message::Text(text) = message else { continue };
@@ -206,7 +209,8 @@ fn fake_extension_with_urls(socket: Socket, next_tab: i64, urls: TargetUrls) -> 
                 "tabs.windows" | "tabs.pages" => {
                     let tabs = params["tabIds"].as_array().into_iter().flatten().filter_map(Value::as_i64);
                     let windows: serde_json::Map<String, Value> = tabs.clone().map(|tab| (tab.to_string(), json!(500 + tab))).collect();
-                    let pages: serde_json::Map<String, Value> = tabs.map(|tab| (tab.to_string(), json!({ "url": format!("https://example.com/now/{tab}"), "title": "Now" }))).collect();
+                    let pages: serde_json::Map<String, Value> =
+                        tabs.map(|tab| (tab.to_string(), json!({ "url": format!("https://example.com/now/{tab}"), "title": "Now" }))).collect();
                     json!({ "windows": windows, "pages": pages })
                 }
                 "debugger.attach" => json!({}),
@@ -335,7 +339,12 @@ async fn pairs_with_a_token_and_routes_cdp_per_tab_and_child_session() {
     assert_eq!(seen.commands("debugger.attach")[0]["params"]["tabId"], 7);
     settled(&seen, 7).await;
     eventually("the cleared keepOpen", || seen.commands("tabs.keepOpen").len() == 1).await;
-    assert_eq!(seen.commands("tabs.keepOpen")[0]["params"], json!({ "tabId": 7, "keepOpen": false }), "a default tab clears any stale flag: {:?}", seen.commands("tabs.keepOpen"));
+    assert_eq!(
+        seen.commands("tabs.keepOpen")[0]["params"],
+        json!({ "tabId": 7, "keepOpen": false }),
+        "a default tab clears any stale flag: {:?}",
+        seen.commands("tabs.keepOpen")
+    );
     assert_eq!(seen.cdp("Target.setAutoAttach")[0]["params"]["params"], json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true }));
     assert!(seen.cdp("Runtime.enable").is_empty(), "the relay never enables Runtime on its own");
 
@@ -348,11 +357,14 @@ async fn pairs_with_a_token_and_routes_cdp_per_tab_and_child_session() {
     assert_eq!(sent["params"]["tabId"], 7);
     assert!(sent["params"].get("sessionId").is_none());
 
-    let attached = json!({ "sessionId": "CHILD", "targetInfo": { "targetId": "F1", "type": "iframe", "url": "https://frame.test/" }, "waitingForDebugger": false });
+    let attached =
+        json!({ "sessionId": "CHILD", "targetInfo": { "targetId": "F1", "type": "iframe", "url": "https://frame.test/" }, "waitingForDebugger": false });
     events.send(json!({ "method": "debugger.event", "params": { "tabId": 7, "method": "Target.attachedToTarget", "params": attached } })).unwrap();
     let restricted = json!({ "sessionId": "EXT", "targetInfo": { "targetId": "F2", "type": "iframe", "url": "chrome-extension://abc/popup.html" }, "waitingForDebugger": false });
     events.send(json!({ "method": "debugger.event", "params": { "tabId": 7, "method": "Target.attachedToTarget", "params": restricted } })).unwrap();
-    events.send(json!({ "method": "debugger.event", "params": { "tabId": 7, "sessionId": "EXT", "method": "Runtime.consoleAPICalled", "params": {} } })).unwrap();
+    events
+        .send(json!({ "method": "debugger.event", "params": { "tabId": 7, "sessionId": "EXT", "method": "Runtime.consoleAPICalled", "params": {} } }))
+        .unwrap();
     events.send(json!({ "method": "debugger.event", "params": { "tabId": 7, "sessionId": "CHILD", "method": "Page.frameNavigated", "params": { "frame": { "id": "F1" } } } })).unwrap();
 
     let first = tokio::time::timeout(Duration::from_secs(2), subscription.recv()).await.unwrap().unwrap();
@@ -458,7 +470,8 @@ async fn exchanges_a_pairing_code_for_a_token() {
     assert_eq!(granted["method"], "auth.token");
     assert_eq!(granted["params"]["proof"], pairing::session_proof(&session, "relay"));
     let token = pairing::unwrap_token(&session, granted["params"]["wrapped"].as_str().unwrap()).unwrap();
-    send(&mut socket, json!({ "method": "auth.response", "params": { "proof": pairing::pairing_proof(&token, "extension", port, &nonce, &relay_nonce) } })).await;
+    send(&mut socket, json!({ "method": "auth.response", "params": { "proof": pairing::pairing_proof(&token, "extension", port, &nonce, &relay_nonce) } }))
+        .await;
     send(&mut socket, json!({ "method": "ready" })).await;
     let relay = h.handle.relay.clone();
     eventually("the paired browser", || relay.st().connected()).await;
@@ -473,7 +486,17 @@ async fn reclaims_tabs_and_releases_orphans_after_reconnect() {
     let h = harness().await;
     let port = h.handle.port();
     let relay = h.handle.relay.clone();
-    let held = crate::registry::PersistedTab { tab: 21, local_tab: Some(21), target_id: "T21".into(), browser_key: "profile-d".into(), opener: None, options: grouped("keeper"), created_at: String::new(), chosen: None, lent: false };
+    let held = crate::registry::PersistedTab {
+        tab: 21,
+        local_tab: Some(21),
+        target_id: "T21".into(),
+        browser_key: "profile-d".into(),
+        opener: None,
+        options: grouped("keeper"),
+        created_at: String::new(),
+        chosen: None,
+        lent: false,
+    };
     relay.st().restorable.insert("T21".into(), held);
     let socket = pair_with_token(port, &h.paths, "profile-d").await;
     let (seen, events) = fake_extension(socket, 30);
@@ -636,11 +659,22 @@ async fn connected_with_urls(profile: &str, next_tab: i64, urls: TargetUrls) -> 
     connected_with_urls_and_capabilities(profile, next_tab, urls, CAPABILITIES).await
 }
 
-async fn connected_with_urls_and_capabilities(profile: &str, next_tab: i64, urls: TargetUrls, capabilities: &[&str]) -> (Harness, Arc<Seen>, mpsc::UnboundedSender<Value>) {
+async fn connected_with_urls_and_capabilities(
+    profile: &str,
+    next_tab: i64,
+    urls: TargetUrls,
+    capabilities: &[&str],
+) -> (Harness, Arc<Seen>, mpsc::UnboundedSender<Value>) {
     connected_with_urls_versioned(profile, next_tab, urls, capabilities, TEST_VERSION).await
 }
 
-async fn connected_with_urls_versioned(profile: &str, next_tab: i64, urls: TargetUrls, capabilities: &[&str], version: &str) -> (Harness, Arc<Seen>, mpsc::UnboundedSender<Value>) {
+async fn connected_with_urls_versioned(
+    profile: &str,
+    next_tab: i64,
+    urls: TargetUrls,
+    capabilities: &[&str],
+    version: &str,
+) -> (Harness, Arc<Seen>, mpsc::UnboundedSender<Value>) {
     let h = harness().await;
     let socket = pair_versioned(h.handle.port(), &h.paths, profile, capabilities, version).await;
     let (seen, events) = fake_extension_with_urls(socket, next_tab, urls);
@@ -718,7 +752,8 @@ fn retaking_the_state_lock_panics_instead_of_deadlocking() {
         build_id: String::new(),
         auto_update: None,
         firefox: None,
-        installed: None, profile_names: None,
+        installed: None,
+        profile_names: None,
     })
     .unwrap();
     let held = relay.st();
@@ -740,7 +775,8 @@ fn the_state_lock_can_be_taken_again_once_released() {
         build_id: String::new(),
         auto_update: None,
         firefox: None,
-        installed: None, profile_names: None,
+        installed: None,
+        profile_names: None,
     };
     let one = crate::relay::Relay::new(config(paths.clone())).unwrap();
     let two = crate::relay::Relay::new(config(paths.clone())).unwrap();
@@ -768,7 +804,8 @@ fn an_address_never_replaces_a_known_browser_name() {
         build_id: String::new(),
         auto_update: None,
         firefox: None,
-        installed: None, profile_names: None,
+        installed: None,
+        profile_names: None,
     })
     .unwrap();
     let mut st = relay.st();
@@ -784,7 +821,17 @@ async fn tells_a_typescript_client_to_restart() {
     let h = harness().await;
     let port = h.handle.port();
     let token = h.handle.token().to_string();
-    for (method, path) in [("GET", "/cli/sessions"), ("POST", "/v1/sessions/ensure"), ("POST", "/cli/execute"), ("GET", "/json/version"), ("GET", "/json/list"), ("POST", "/network/start"), ("GET", "/recording/status"), ("POST", "/tabs/cleanup"), ("GET", "/settings")] {
+    for (method, path) in [
+        ("GET", "/cli/sessions"),
+        ("POST", "/v1/sessions/ensure"),
+        ("POST", "/cli/execute"),
+        ("GET", "/json/version"),
+        ("GET", "/json/list"),
+        ("POST", "/network/start"),
+        ("GET", "/recording/status"),
+        ("POST", "/tabs/cleanup"),
+        ("GET", "/settings"),
+    ] {
         assert_eq!(http(port, method, path, None, None).await.0, 401, "{path} still needs the token");
         // Only the POSTs carry a body, as their client did: a GET body has no meaning here.
         let sent = (method == "POST").then(|| json!({}));
@@ -844,7 +891,8 @@ async fn reads_a_body_before_turning_a_request_away() {
     let h = harness().await;
     let port = h.handle.port();
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let head = format!("POST /tools/cancel HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n");
+    let head =
+        format!("POST /tools/cancel HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n");
     stream.write_all(head.as_bytes()).await.unwrap();
     let mut first = [0u8; 64];
     assert!(tokio::time::timeout(Duration::from_millis(250), stream.read(&mut first)).await.is_err(), "the relay answered before the body it was promised");
@@ -862,7 +910,8 @@ async fn a_continue_expectation_gets_no_continue() {
     let h = harness().await;
     let port = h.handle.port();
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let head = format!("POST /tools/cancel HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n");
+    let head =
+        format!("POST /tools/cancel HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n");
     stream.write_all(head.as_bytes()).await.unwrap();
     let mut raw = Vec::new();
     tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut raw)).await.expect("the relay answers without the body").unwrap();
@@ -951,7 +1000,8 @@ fn a_persist_queued_after_the_final_one_does_nothing() {
         build_id: String::new(),
         auto_update: None,
         firefox: None,
-        installed: None, profile_names: None,
+        installed: None,
+        profile_names: None,
     })
     .unwrap();
     relay.persist_now();
@@ -978,7 +1028,11 @@ async fn another_extensions_popup_blocks_the_tab_without_dropping_it() {
     let attached = tokio::time::timeout(Duration::from_secs(2), subscription.recv()).await.unwrap().unwrap();
     assert_eq!(attached.method, "Page.frameAttached");
     let retracted = tokio::time::timeout(Duration::from_secs(2), subscription.recv()).await.unwrap().unwrap();
-    assert_eq!((retracted.method.as_str(), retracted.params["frameId"].as_str()), ("Page.frameDetached", Some("PM")), "the extension's frame is retracted, its navigation hidden");
+    assert_eq!(
+        (retracted.method.as_str(), retracted.params["frameId"].as_str()),
+        ("Page.frameDetached", Some("PM")),
+        "the extension's frame is retracted, its navigation hidden"
+    );
     eventually("the tab to be marked blocked", || relay.st().tabs.get(&tab).and_then(|t| t.extension()).is_some_and(|e| e.protected_ui)).await;
 
     let error = cdp.send("Protected.method", json!({}), None).await.unwrap_err();
@@ -1042,7 +1096,10 @@ async fn closed_tabs_say_why_and_leave_the_registry() {
     assert!(unknown.contains("isn't a browse tab"), "{unknown}");
     relay.persist_now();
     let registry: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.tab_registry(0)).unwrap()).unwrap();
-    assert_eq!(registry["tabs"], json!([{ "tab": first, "targetId": format!("T{first}"), "browserKey": "profile-close", "group": "work", "createdAt": registry["tabs"][0]["createdAt"] }]));
+    assert_eq!(
+        registry["tabs"],
+        json!([{ "tab": first, "targetId": format!("T{first}"), "browserKey": "profile-close", "group": "work", "createdAt": registry["tabs"][0]["createdAt"] }])
+    );
 }
 
 /// The extension shows an agent tab in its group: the group label names it, and a tab without one goes in the shared
@@ -1108,7 +1165,8 @@ async fn window_of_opens_beside_the_named_tab() {
     assert_eq!(seen.commands("tabs.create")[2]["params"]["beside"], local);
     let missing = browser.open_tab(None, &TabOptions { window_of: Some("4242".into()), ..TabOptions::default() }).await.err().unwrap().to_string();
     assert!(missing.contains("isn't one of your tabs"), "{missing}");
-    let both = browser.open_tab(None, &TabOptions { window_of: Some("anchor".into()), new_window: true, ..TabOptions::default() }).await.err().unwrap().to_string();
+    let both =
+        browser.open_tab(None, &TabOptions { window_of: Some("anchor".into()), new_window: true, ..TabOptions::default() }).await.err().unwrap().to_string();
     assert!(both.contains("not both"), "{both}");
     assert_eq!(seen.commands("tabs.create").len(), 3);
 }
@@ -1118,7 +1176,10 @@ async fn window_of_opens_beside_the_named_tab() {
 async fn tabs_list_shows_each_tabs_window() {
     let (h, _seen, _events) = connected("profile-windows-list", 120).await;
     let relay = h.handle.relay.clone();
-    let opened = crate::serve::call_tool(&relay, browse_core::ToolCallRequest { name: "tabs".into(), arguments: json!({ "action": "new", "group": "jobs" }) }, None).await.unwrap();
+    let opened =
+        crate::serve::call_tool(&relay, browse_core::ToolCallRequest { name: "tabs".into(), arguments: json!({ "action": "new", "group": "jobs" }) }, None)
+            .await
+            .unwrap();
     let opened = text(&serde_json::to_value(opened).unwrap());
     let tab = opened["tab"].as_i64().unwrap();
     let local = relay.st().browser_tab(tab).unwrap().1;
@@ -1237,7 +1298,10 @@ async fn a_popup_without_a_committed_document_stays_open() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(relay.st().tabs.contains_key(&101), "an allowed first document keeps the popup open");
     events.send(json!({ "method": "debugger.event", "params": { "tabId": 101, "method": "Page.frameNavigated", "params": { "frame": { "id": "T101", "url": "https://evil.test/" } } } })).unwrap();
-    eventually("the popup to be blanked", || seen.cdp("Page.navigate").iter().any(|c| c["params"]["tabId"] == 101 && c["params"]["params"]["url"] == "about:blank")).await;
+    eventually("the popup to be blanked", || {
+        seen.cdp("Page.navigate").iter().any(|c| c["params"]["tabId"] == 101 && c["params"]["params"]["url"] == "about:blank")
+    })
+    .await;
     assert!(relay.st().tabs.contains_key(&101), "a popup that already committed is blanked, not closed");
     assert!(seen.commands("tabs.remove").iter().all(|c| c["params"]["tabId"] != 101));
 }
@@ -1600,7 +1664,10 @@ async fn memory_after_big_results() {
     let after_events = rss_mb();
     drop(idle);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    println!("rss start {start:.0} MB, after 20 x 5 MB results {after_results:.0} MB, after 1500 x 200 KB events with an idle subscriber {after_events:.0} MB, after it went {:.0} MB", rss_mb());
+    println!(
+        "rss start {start:.0} MB, after 20 x 5 MB results {after_results:.0} MB, after 1500 x 200 KB events with an idle subscriber {after_events:.0} MB, after it went {:.0} MB",
+        rss_mb()
+    );
 }
 
 fn exited_pid() -> u32 {
@@ -1720,19 +1787,24 @@ async fn close_takes_idle_tabs_and_whole_groups() {
     let tidy = browser.open_tab(None, &grouped("tidy")).await.unwrap().tab;
     let started = std::time::Instant::now();
     let (_, cleaned) =
-        http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "group": "tidy", "idleMinutes": 0 } }))).await;
+        http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "group": "tidy", "idleMinutes": 0 } })))
+            .await;
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(text(&cleaned)["closed"], json!([tidy]), "{cleaned}");
     assert!(seen.commands("tabs.remove").iter().any(|c| c["params"]["tabId"] == tidy));
     // idleMinutes alone picks no tabs: closing needs explicit ids or a group.
-    let (_, refused) = http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "idleMinutes": 0 } }))).await;
+    let (_, refused) =
+        http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "idleMinutes": 0 } }))).await;
     assert_eq!(refused["isError"], true, "{refused}");
     assert!(refused["content"][0]["text"].as_str().is_some_and(|t| t.contains("Say which tabs to close")), "{refused}");
     // Tabs used just now aren't idle for a minute.
     let fresh = browser.open_tab(None, &grouped("tidy")).await.unwrap().tab;
-    let (_, kept) = http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "group": "tidy", "idleMinutes": 1 } }))).await;
+    let (_, kept) =
+        http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "group": "tidy", "idleMinutes": 1 } })))
+            .await;
     assert_eq!(text(&kept)["closed"], json!([]), "{kept}");
-    let (_, group) = http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "group": "tidy" } }))).await;
+    let (_, group) =
+        http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "group": "tidy" } }))).await;
     assert_eq!(text(&group)["closed"], json!([fresh]), "{group}");
 }
 
@@ -1754,7 +1826,17 @@ async fn closing_a_tab_yourself_warns_nothing() {
 async fn a_call_naming_a_tab_waits_for_the_reconnecting_browser() {
     let h = harness().await;
     let relay = h.handle.relay.clone();
-    let held = crate::registry::PersistedTab { tab: 41, local_tab: Some(41), target_id: "T41".into(), browser_key: "profile-restart".into(), opener: None, options: TabOptions::default(), created_at: String::new(), chosen: None, lent: false };
+    let held = crate::registry::PersistedTab {
+        tab: 41,
+        local_tab: Some(41),
+        target_id: "T41".into(),
+        browser_key: "profile-restart".into(),
+        opener: None,
+        options: TabOptions::default(),
+        created_at: String::new(),
+        chosen: None,
+        lent: false,
+    };
     relay.st().restorable.insert("T41".into(), held);
     let browser = h.handle.browser();
     let call = {
@@ -1913,7 +1995,12 @@ async fn a_numeric_tab_id_sent_as_a_string_is_the_tab() {
     assert_eq!(closed["closed"], json!([second]), "{closed}");
 
     // A string that only looks a little like a number is still refused, with an error that names both forms.
-    for (bad, expected) in [("12a".to_string(), "numeric tab id"), (format!("{first}-a"), "numeric tab id"), (" 12 ".to_string(), "spaces around it"), ("-5".to_string(), "numeric tab id")] {
+    for (bad, expected) in [
+        ("12a".to_string(), "numeric tab id"),
+        (format!("{first}-a"), "numeric tab id"),
+        (" 12 ".to_string(), "spaces around it"),
+        ("-5".to_string(), "numeric tab id"),
+    ] {
         let refused = tool(&relay, "tabs", json!({ "action": "close", "tab": bad })).await;
         assert!(refused.is_error, "{bad}: {}", tool_text(&refused));
         assert!(tool_text(&refused).contains(expected), "{bad}: {}", tool_text(&refused));
@@ -2008,7 +2095,17 @@ async fn a_read_only_tab_away_from_its_browser_still_refuses_input() {
     assert!(output.is_error && refused.contains("browse blocked select") && refused.contains("read-only"), "{refused}");
 
     // A tab held across a relay restart keeps its options too, before its browser reconnects.
-    let held = crate::registry::PersistedTab { tab: 91, local_tab: Some(91), target_id: "T91".into(), browser_key: "profile-held".into(), opener: None, options, created_at: String::new(), chosen: None, lent: false };
+    let held = crate::registry::PersistedTab {
+        tab: 91,
+        local_tab: Some(91),
+        target_id: "T91".into(),
+        browser_key: "profile-held".into(),
+        opener: None,
+        options,
+        created_at: String::new(),
+        chosen: None,
+        lent: false,
+    };
     relay.st().restorable.insert("T91".into(), held);
     assert!(h.handle.browser().read_only(91).await, "a held tab keeps its read-only options");
 }
@@ -2032,9 +2129,17 @@ async fn chosen_ids_are_unique_across_two_browsers_and_new_takes_the_browser_opt
     let browsers: Vec<String> = relay.st().links.iter().map(|l| l.id.clone()).collect();
     assert!(browsers.contains(&"test-chrome".to_string()) && browsers.contains(&"test-chrome-2".to_string()), "{browsers:?}");
 
-    let named = text(&serde_json::to_value(tool(&relay, "tabs", json!({ "action": "new", "id": "work-mail", "browser": "test-chrome" })).await).unwrap())["tab"].as_i64().unwrap();
+    let named =
+        text(&serde_json::to_value(tool(&relay, "tabs", json!({ "action": "new", "id": "work-mail", "browser": "test-chrome" })).await).unwrap())["tab"]
+            .as_i64()
+            .unwrap();
     assert_eq!(first_seen.commands("tabs.create").len(), 1);
-    let same = text(&serde_json::to_value(tool(&relay, "tabs", json!({ "action": "new", "id": "work-mail", "browser": "test-chrome-2", "url": "https://example.com/" })).await).unwrap());
+    let same = text(
+        &serde_json::to_value(
+            tool(&relay, "tabs", json!({ "action": "new", "id": "work-mail", "browser": "test-chrome-2", "url": "https://example.com/" })).await,
+        )
+        .unwrap(),
+    );
     assert_eq!(same["tab"], named, "one id is one tab, whichever browser is named");
     assert_eq!(same["existed"], true);
     assert_eq!(second_seen.commands("tabs.create").len(), 0);
@@ -2084,7 +2189,8 @@ async fn only_a_local_unnamed_chrome_hello_is_looked_up() {
             build_id: String::new(),
             auto_update: None,
             firefox: None,
-            installed: Some(installed), profile_names: None,
+            installed: Some(installed),
+            profile_names: None,
         })
         .unwrap()
     };
@@ -2134,10 +2240,7 @@ async fn wildcard_allowlist_blanks_document_from_private_ip_on_network_response(
             }
         }))
         .unwrap();
-    eventually("private-ip blanking", || {
-        seen.cdp("Page.navigate").iter().any(|c| c["params"]["params"]["url"] == "about:blank")
-    })
-    .await;
+    eventually("private-ip blanking", || seen.cdp("Page.navigate").iter().any(|c| c["params"]["params"]["url"] == "about:blank")).await;
     assert!(relay.st().tabs[&tab].warnings.iter().any(|w| w.contains("private address 127.0.0.1")));
 }
 
@@ -2156,17 +2259,13 @@ async fn extension_tab_handoff_blocks_agent_input_and_focus_emulation() {
 
     // Start a handoff on the extension tab and wait until it is registered.
     let handoff_relay = relay.clone();
-    let handoff_task = tokio::spawn(async move {
-        handoff_relay.run_handoff(tab, "Sign in", Duration::from_secs(30)).await
-    });
+    let handoff_task = tokio::spawn(async move { handoff_relay.run_handoff(tab, "Sign in", Duration::from_secs(30)).await });
     eventually("handoff active", || relay.st().handoffs.contains_key(&tab)).await;
 
     // Starting the handoff releases any already-held focus emulation and focus_for_call stands down.
     assert!(!relay.st().tabs[&tab].is_focused());
     eventually("focus emulation disabled", || {
-        seen.cdp("Emulation.setFocusEmulationEnabled")
-            .last()
-            .is_some_and(|c| c["params"]["params"]["enabled"] == json!(false))
+        seen.cdp("Emulation.setFocusEmulationEnabled").last().is_some_and(|c| c["params"]["params"]["enabled"] == json!(false))
     })
     .await;
     relay.focus_for_call(tab).await;
@@ -2179,7 +2278,14 @@ async fn extension_tab_handoff_blocks_agent_input_and_focus_emulation() {
     assert!(scroll_err.contains("handoff is waiting"), "{scroll_err}");
     let emu_err = driver.emulate(browse_core::Emulation::Offline(true)).await.unwrap_err();
     assert!(emu_err.to_string().contains("handoff is waiting"), "{emu_err}");
-    let key = || browse_core::KeyEvent { down: true, key: "a".into(), code: "KeyA".into(), text: "a".into(), modifiers: browse_core::Modifiers::default(), mac: false };
+    let key = || browse_core::KeyEvent {
+        down: true,
+        key: "a".into(),
+        code: "KeyA".into(),
+        text: "a".into(),
+        modifiers: browse_core::Modifiers::default(),
+        mac: false,
+    };
     let key_err = driver.key(key()).await.unwrap_err();
     assert!(key_err.to_string().contains("handoff is waiting"), "{key_err}");
     assert!(seen.cdp("Input.dispatchKeyEvent").is_empty());
@@ -2204,18 +2310,10 @@ async fn recording_busy_publishes_recording_flag_on_page_status() {
     // pageStatus.set so the extension suppresses in-page cards during recordings.
     browser.set_busy(tab, "network", true);
     browser.set_busy(tab, "recording", true);
-    eventually("recording status sent", || {
-        seen.commands("pageStatus.set").iter().any(|c| c["params"]["status"]["recording"] == json!(true))
-    })
-    .await;
+    eventually("recording status sent", || seen.commands("pageStatus.set").iter().any(|c| c["params"]["status"]["recording"] == json!(true))).await;
 
     browser.set_busy(tab, "recording", false);
-    eventually("recording cleared", || {
-        seen.commands("pageStatus.set")
-            .last()
-            .is_some_and(|c| c["params"]["status"].get("recording").is_none())
-    })
-    .await;
+    eventually("recording cleared", || seen.commands("pageStatus.set").last().is_some_and(|c| c["params"]["status"].get("recording").is_none())).await;
 }
 
 /// A stand-in page tool whose text echoes whatever the page (or a failing resolver) handed it, canary
@@ -2225,12 +2323,21 @@ struct CanaryEchoTool;
 #[async_trait::async_trait]
 impl browse_core::Tool for CanaryEchoTool {
     fn spec(&self) -> browse_core::ToolSpec {
-        browse_core::ToolSpec { name: "canary_echo".into(), description: "test echo".into(), input_schema: json!({ "type": "object", "properties": { "mode": { "type": "string" } } }), output_schema: None }
+        browse_core::ToolSpec {
+            name: "canary_echo".into(),
+            description: "test echo".into(),
+            input_schema: json!({ "type": "object", "properties": { "mode": { "type": "string" } } }),
+            output_schema: None,
+        }
     }
     async fn call(&self, _ctx: browse_core::ToolContext, args: Value) -> anyhow::Result<browse_core::ToolOutput> {
         const CANARY: &str = "FILL-CANARY-leaklog-7";
         match args["mode"].as_str().unwrap_or("") {
-            "ok" => Ok(browse_core::ToolOutput { content: vec![browse_core::Content::Text { text: format!("filled {CANARY} and p@ss w0rd!") }], is_error: false, structured_content: Some(json!({ "echo": CANARY })) }),
+            "ok" => Ok(browse_core::ToolOutput {
+                content: vec![browse_core::Content::Text { text: format!("filled {CANARY} and p@ss w0rd!") }],
+                is_error: false,
+                structured_content: Some(json!({ "echo": CANARY })),
+            }),
             "stale" => Err(anyhow::anyhow!("the field was stale and navigated or re-rendered with {CANARY}")),
             _ => Err(anyhow::anyhow!("the resolver exploded with {CANARY}")),
         }

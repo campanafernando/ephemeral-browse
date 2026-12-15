@@ -26,11 +26,15 @@ struct ParsedEmulate {
 /// Parses and validates every emulate argument in one pass before anything changes.
 fn parse_emulate(args: &Value) -> Result<ParsedEmulate> {
     if args.get("permissions").is_some() {
-        bail!("browse can't grant site permissions: that would answer a permission prompt the user never saw. Ask the user to allow it in the browser (handoff).");
+        bail!(
+            "browse can't grant site permissions: that would answer a permission prompt the user never saw. Ask the user to allow it in the browser (handoff)."
+        );
     }
     for key in ["timezone", "locale"] {
         if args.get(key).is_some() {
-            bail!("emulate can't set {key}: browsers only allow timezone and locale overrides for trusted clients, not the browser extension browse drives them through.");
+            bail!(
+                "emulate can't set {key}: browsers only allow timezone and locale overrides for trusted clients, not the browser extension browse drives them through."
+            );
         }
     }
     let mut media = Vec::new();
@@ -82,10 +86,7 @@ fn parse_emulate(args: &Value) -> Result<ParsedEmulate> {
             };
             let accuracy = match geo.get("accuracy") {
                 None => 50.0,
-                Some(acc) => acc
-                    .as_f64()
-                    .filter(|a| *a >= 0.0)
-                    .ok_or_else(|| anyhow!("geolocation accuracy must be a non-negative number of meters"))?,
+                Some(acc) => acc.as_f64().filter(|a| *a >= 0.0).ok_or_else(|| anyhow!("geolocation accuracy must be a non-negative number of meters"))?,
             };
             Some(Some(Geolocation { latitude, longitude, accuracy }))
         }
@@ -148,15 +149,8 @@ pub(crate) async fn emulate(ctx: ToolContext, args: Value) -> Result<ToolOutput>
                 }
             }
         }
-        let features: Vec<MediaFeature> = state
-            .features
-            .iter()
-            .map(|(name, value)| MediaFeature { name: name.clone(), value: value.clone() })
-            .collect();
-        match page
-            .guard_dialog(page.driver().emulate(Emulation::Media(MediaOverride { media: state.media.clone(), features })))
-            .await
-        {
+        let features: Vec<MediaFeature> = state.features.iter().map(|(name, value)| MediaFeature { name: name.clone(), value: value.clone() }).collect();
+        match page.guard_dialog(page.driver().emulate(Emulation::Media(MediaOverride { media: state.media.clone(), features }))).await {
             Ok(_) => {
                 page.set_media_emulation(state);
                 for (key, _, value) in &parsed.media {
@@ -180,7 +174,9 @@ pub(crate) async fn emulate(ctx: ToolContext, args: Value) -> Result<ToolOutput>
     if let Some(geo) = parsed.geolocation {
         let out = match &geo {
             None => json!("reset"),
-            Some(g) => json!({ "latitude": g.latitude, "longitude": g.longitude, "accuracy": g.accuracy, "note": "the site still needs the user's location permission" }),
+            Some(g) => {
+                json!({ "latitude": g.latitude, "longitude": g.longitude, "accuracy": g.accuracy, "note": "the site still needs the user's location permission" })
+            }
         };
         let result = page.guard_dialog(page.driver().emulate(Emulation::Geolocation(geo))).await.map(|_| out);
         record("geolocation", result);
@@ -197,7 +193,9 @@ pub(crate) async fn emulate(ctx: ToolContext, args: Value) -> Result<ToolOutput>
     }
 
     if applied.is_empty() && failed.is_empty() {
-        bail!("emulate needs something to change: viewport, colorScheme, reducedMotion, forcedColors, contrast, media, userAgent, geolocation, touch or offline");
+        bail!(
+            "emulate needs something to change: viewport, colorScheme, reducedMotion, forcedColors, contrast, media, userAgent, geolocation, touch or offline"
+        );
     }
     if applied.is_empty() {
         let reasons: Vec<String> = failed.iter().map(|(k, v)| format!("{k}: {}", v.as_str().unwrap_or(""))).collect();
@@ -230,13 +228,7 @@ mod tests {
         assert_eq!((vp.width, vp.height, vp.device_scale_factor, vp.mobile), (1280, 720, 0.0, false));
         let geo = parsed.geolocation.unwrap().unwrap();
         assert_eq!((geo.latitude, geo.longitude, geo.accuracy), (37.77, -122.41, 50.0));
-        assert_eq!(
-            parsed.media,
-            vec![
-                ("colorScheme", Some("prefers-color-scheme"), "dark".into()),
-                ("media", None, "reset".into()),
-            ]
-        );
+        assert_eq!(parsed.media, vec![("colorScheme", Some("prefers-color-scheme"), "dark".into()), ("media", None, "reset".into()),]);
         assert_eq!(parsed.user_agent.as_deref(), Some("Custom/1.0"));
         assert_eq!(parsed.touch, Some(true));
         assert_eq!(parsed.offline, Some(false));

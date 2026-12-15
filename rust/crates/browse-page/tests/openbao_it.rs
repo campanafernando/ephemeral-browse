@@ -157,14 +157,8 @@ impl SecretResolver for OpenBaoResolver {
         if status != 200 {
             bail!("the vault read failed (status {status})");
         }
-        let value = body
-            .pointer("/data/data/value")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("the vault entry has no value field"))?;
-        let origin = body
-            .pointer("/data/data/origin")
-            .and_then(Value::as_str)
-            .ok_or_else(|| anyhow!("the vault entry has no origin field"))?;
+        let value = body.pointer("/data/data/value").and_then(Value::as_str).ok_or_else(|| anyhow!("the vault entry has no value field"))?;
+        let origin = body.pointer("/data/data/origin").and_then(Value::as_str).ok_or_else(|| anyhow!("the vault entry has no origin field"))?;
         ResolvedSecret::new(SecretValue::new(value.to_string())?, vec![origin.to_string()])
     }
 }
@@ -281,9 +275,10 @@ impl LabHarness {
     async fn call(&self, name: &str, mut args: Value) -> ToolOutput {
         let tool = self.tools.iter().find(|t| t.spec().name == name).unwrap_or_else(|| panic!("no tool {name}"));
         if let Some(map) = args.as_object_mut()
-            && !map.contains_key("tab") {
-                map.insert("tab".into(), json!(1));
-            }
+            && !map.contains_key("tab")
+        {
+            map.insert("tab".into(), json!(1));
+        }
         tool.call(self.ctx.clone(), args).await.unwrap()
     }
 
@@ -299,11 +294,7 @@ impl LabHarness {
         use browse_cdp::Cdp;
         let result = self
             .tab
-            .send(
-                "Runtime.evaluate",
-                json!({ "expression": format!("document.getElementById('{id}').value"), "returnByValue": true }),
-                None,
-            )
+            .send("Runtime.evaluate", json!({ "expression": format!("document.getElementById('{id}').value"), "returnByValue": true }), None)
             .await
             .expect("raw CDP evaluate");
         result.pointer("/result/value").and_then(Value::as_str).unwrap_or_default().to_string()
@@ -478,7 +469,8 @@ async fn fill_secret_with_capability_carriage_into_a_real_page() {
                     }
                     let header_end = header_end.unwrap();
                     let head = String::from_utf8_lossy(&raw[..header_end]).to_lowercase();
-                    let wanted: usize = head.lines().find_map(|line| line.strip_prefix("content-length:")).and_then(|value| value.trim().parse().ok()).unwrap_or(0);
+                    let wanted: usize =
+                        head.lines().find_map(|line| line.strip_prefix("content-length:")).and_then(|value| value.trim().parse().ok()).unwrap_or(0);
                     while raw.len() < header_end + wanted {
                         match socket.read(&mut chunk).await {
                             Ok(0) | Err(_) => break,
@@ -510,12 +502,8 @@ async fn fill_secret_with_capability_carriage_into_a_real_page() {
     })
     .await;
 
-    let resolver: Arc<dyn SecretResolver> = Arc::new(
-        browse_relay::http_resolver::HttpSecretResolver::new(adapter_url, None)
-            .unwrap()
-            .with_capability_mint(mint_url.clone(), None)
-            .unwrap(),
-    );
+    let resolver: Arc<dyn SecretResolver> =
+        Arc::new(browse_relay::http_resolver::HttpSecretResolver::new(adapter_url, None).unwrap().with_capability_mint(mint_url.clone(), None).unwrap());
     let h = lab_harness!(Some(resolver), Allowed::Page);
     *bound_origin.lock().unwrap() = h.page_origin.clone();
 
@@ -686,9 +674,7 @@ async fn fill_secret_resolver_timeout_fails_closed() {
     let url = h.server.page("/login", FORM);
     h.ok("navigate", json!({ "url": url })).await;
 
-    let output = h
-        .call("fill_secret", json!({ "secret_ref": "vault://browser/lab-it-timeout", "selector": "#pw", "timeout": 200 }))
-        .await;
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://browser/lab-it-timeout", "selector": "#pw", "timeout": 200 })).await;
     let text = output_text(&output);
     assert!(output.is_error, "{text}");
     assert!(text.contains("timed out"), "{text}");

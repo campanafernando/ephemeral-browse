@@ -8,17 +8,17 @@ use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail};
 use browse_core::{
-    BrowserDriver, BrowserEvent, CallOptions, CloseReason, DriverError, Evaluated, GuardedTabDriver, LoadState, PageEvent, Realm, Returns,
-    TabDriver, TabOptions, TargetId, WindowPlacement, World,
+    BrowserDriver, BrowserEvent, CallOptions, CloseReason, DriverError, Evaluated, GuardedTabDriver, LoadState, PageEvent, Realm, Returns, TabDriver,
+    TabOptions, TargetId, WindowPlacement, World,
 };
 use hyper::StatusCode;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, oneshot};
 
 use crate::browser::RelayTabPolicy;
+use crate::observe::url_allowed;
 use crate::relay::{DirectTab, DriverEntry, Owner, Relay, Tab, TabTransport};
 use crate::rlog;
-use crate::observe::url_allowed;
 use crate::tabs::{Release, real_url};
 
 /// How many browsers the relay drives directly at once.
@@ -118,7 +118,9 @@ pub(crate) async fn direct_target_windows(entry: &DriverEntry, targets: &[Target
 fn split_warning(entry: &DriverEntry, group: &str, windows: &[String]) -> String {
     let list = windows.iter().map(|window| entry.window_id(window).to_string()).collect::<Vec<_>>().join(", ");
     let into = windows.first().map(|window| format!(" window {}", entry.window_id(window))).unwrap_or_default();
-    format!("Tabs labelled `{group}` are in several windows ({list}); this one opened in{into}, where the user used one last. If that may be wrong, ask the user which window to use, then open with windowOf set to a tab in it.")
+    format!(
+        "Tabs labelled `{group}` are in several windows ({list}); this one opened in{into}, where the user used one last. If that may be wrong, ask the user which window to use, then open with windowOf set to a tab in it."
+    )
 }
 
 impl Relay {
@@ -178,7 +180,7 @@ impl Relay {
 
     /// `create_tab_direct` with an explicit placement: a window of its own, beside a tab the agent named, or wherever
     /// the label's tabs and the agent window setting put it.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "placement arguments are the tab-creation contract")]
     pub(crate) async fn create_tab_direct_placed(
         self: &Arc<Self>,
         entry: Arc<DriverEntry>,
@@ -329,9 +331,7 @@ impl Relay {
                     .map_err(|error| anyhow!("Couldn't open a tab in {}: {error}", entry.name))?;
                 return Ok(DirectOpened { target, window: None, warning: None });
             };
-            let registered = |target: &TargetId| {
-                self.st().tabs.values().any(|tab| is_entry(tab, entry) && tab.target_id == target.as_str() && !tab.closing)
-            };
+            let registered = |target: &TargetId| self.st().tabs.values().any(|tab| is_entry(tab, entry) && tab.target_id == target.as_str() && !tab.closing);
             let reference = live
                 .iter()
                 .filter(|(_, client)| **client == window)
@@ -399,8 +399,7 @@ impl Relay {
         if !labelled.is_empty() {
             let targets: Vec<TargetId> = labelled.iter().map(|(target, _)| (*target).clone()).collect();
             let windows = direct_target_windows(entry, &targets).await.unwrap_or_default();
-            let live: Vec<(&TargetId, &String)> =
-                labelled.iter().filter_map(|(target, _)| windows.get(target).map(|window| (target, window))).collect();
+            let live: Vec<(&TargetId, &String)> = labelled.iter().filter_map(|(target, _)| windows.get(target).map(|window| (target, window))).collect();
             if let Some((best, best_window)) = live.first().copied() {
                 let mut distinct: Vec<String> = Vec::new();
                 for (_, window) in &live {
@@ -431,7 +430,7 @@ impl Relay {
 
     /// Registers an attached direct tab and starts following its page events (subscribed before anything else, so no
     /// commit is missed).
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "direct-tab insertion arguments mirror create_tab_direct_placed")]
     async fn insert_direct_tab(
         self: &Arc<Self>,
         entry: &Arc<DriverEntry>,
@@ -558,12 +557,8 @@ impl Relay {
 
     /// Events were missed: drop the tabs whose page is gone.
     async fn probe_direct_tabs(self: &Arc<Self>, entry: &Arc<DriverEntry>) {
-        let tabs: Vec<(i64, Arc<dyn TabDriver>)> = self
-            .st()
-            .tabs
-            .values()
-            .filter_map(|t| t.direct().filter(|d| Arc::ptr_eq(&d.entry, entry)).map(|d| (t.id, d.raw_driver.clone())))
-            .collect();
+        let tabs: Vec<(i64, Arc<dyn TabDriver>)> =
+            self.st().tabs.values().filter_map(|t| t.direct().filter(|d| Arc::ptr_eq(&d.entry, entry)).map(|d| (t.id, d.raw_driver.clone()))).collect();
         for (tab, raw) in tabs {
             if let Ok(Err(DriverError::Closed(_) | DriverError::Stale)) = tokio::time::timeout(Duration::from_secs(2), raw.frames()).await {
                 self.direct_tab_closed(tab, &CloseReason::Closed);
@@ -596,7 +591,9 @@ impl Relay {
     pub async fn disconnect_driver(self: &Arc<Self>, entry: &Arc<DriverEntry>, quit: bool) {
         entry.disconnect();
         let tabs: HashSet<i64> = self.st().tabs.values().filter(|t| is_entry(t, entry)).map(|t| t.id).collect();
-        self.stop_calls_where(&format!("{} was disconnected from browse while this ran, so it was stopped.", entry.name), |call| call.tabs.iter().any(|tab| tabs.contains(tab)));
+        self.stop_calls_where(&format!("{} was disconnected from browse while this ran, so it was stopped.", entry.name), |call| {
+            call.tabs.iter().any(|tab| tabs.contains(tab))
+        });
         if quit {
             if let Ok(Err(error)) = tokio::time::timeout(Duration::from_secs(5), entry.driver.quit()).await {
                 rlog!("driver.quit_failed", browser = entry.id.clone(), error = error.to_string());
@@ -773,7 +770,9 @@ async fn refresh_title(relay: &Arc<Relay>, tab: i64) {
     let Some((raw, main)) = found else { return };
     let realm = Realm { frame: browse_core::FrameId::from(main), world: World::Isolated };
     let opts = CallOptions { returns: Returns::Json, await_promise: false, user_activation: false };
-    let Ok(Ok(Ok(Evaluated::Json(Value::Array(values))))) = tokio::time::timeout(Duration::from_secs(2), raw.evaluate(&realm, "[location.href, document.title]", opts)).await else {
+    let Ok(Ok(Ok(Evaluated::Json(Value::Array(values))))) =
+        tokio::time::timeout(Duration::from_secs(2), raw.evaluate(&realm, "[location.href, document.title]", opts)).await
+    else {
         return;
     };
     if let Some(entry) = relay.st().tabs.get_mut(&tab) {
@@ -868,7 +867,9 @@ async fn connect_now(relay: &Arc<Relay>, url: &str, host: &str, port: u16, key: 
         failure(
             StatusCode::FORBIDDEN,
             "driver-not-local",
-            format!("{url} is not on this computer: browse connects only to loopback WebDriver BiDi endpoints unless the relay runs with OPENCODE_BROWSER_ALLOW_REMOTE_DRIVERS=1"),
+            format!(
+                "{url} is not on this computer: browse connects only to loopback WebDriver BiDi endpoints unless the relay runs with OPENCODE_BROWSER_ALLOW_REMOTE_DRIVERS=1"
+            ),
         )
     };
     let lookup = tokio::time::timeout(Duration::from_secs(5), tokio::net::lookup_host(format!("{host}:{port}"))).await;
@@ -895,12 +896,15 @@ async fn connect_now(relay: &Arc<Relay>, url: &str, host: &str, port: u16, key: 
         Ok(driver) => driver,
         Err(error) => {
             let message = error.to_string();
-            let busy = message.contains("Maximum number of active sessions") || message.contains("is busy") || message.contains("refused a WebDriver BiDi session");
+            let busy =
+                message.contains("Maximum number of active sessions") || message.contains("is busy") || message.contains("refused a WebDriver BiDi session");
             return if busy {
                 failure(
                     StatusCode::CONFLICT,
                     "driver-session-busy",
-                    format!("The browser at {url} already has a WebDriver BiDi session (another client holds it, or one wasn't ended). Close that client or restart Firefox, then connect again. ({message})"),
+                    format!(
+                        "The browser at {url} already has a WebDriver BiDi session (another client holds it, or one wasn't ended). Close that client or restart Firefox, then connect again. ({message})"
+                    ),
                 )
             } else {
                 failure(StatusCode::BAD_GATEWAY, "driver-connect-failed", message)

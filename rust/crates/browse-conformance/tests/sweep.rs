@@ -31,9 +31,7 @@ fn selected(all: &[Scenario]) -> Vec<&Scenario> {
         Some(only) => {
             let unknown: Vec<&String> = only.iter().filter(|name| !all.iter().any(|s| s.name == name.as_str())).collect();
             assert!(unknown.is_empty(), "BROWSE_CONFORMANCE_ONLY names unknown scenarios: {unknown:?}");
-            all.iter()
-                .filter(|s| only.iter().any(|o| o == s.name) || (s.name == "baseline" && only.iter().any(|o| o == "leak_canary")))
-                .collect()
+            all.iter().filter(|s| only.iter().any(|o| o == s.name) || (s.name == "baseline" && only.iter().any(|o| o == "leak_canary"))).collect()
         }
     }
 }
@@ -101,8 +99,7 @@ async fn conformance_sweep() {
     }
 
     let known = divergences::known();
-    let tolerated: HashSet<String> =
-        known.iter().filter(|k| k.pointer == "/error").map(|k| format!("{}/{}", k.scenario, k.step)).collect();
+    let tolerated: HashSet<String> = known.iter().filter(|k| k.pointer == "/error").map(|k| format!("{}/{}", k.scenario, k.step)).collect();
     let mut transcripts: Vec<(&str, Vec<StepRecord>)> = Vec::new();
     for (backend, result) in runs {
         match result {
@@ -183,10 +180,8 @@ async fn get(port: u16, request: &str) -> String {
         out.extend_from_slice(&chunk[..n]);
         let text = String::from_utf8_lossy(&out).to_string();
         if let Some((head, body)) = text.split_once("\r\n\r\n") {
-            let length = head
-                .lines()
-                .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap()))
-                .unwrap_or(0);
+            let length =
+                head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())).unwrap_or(0);
             if body.len() >= length {
                 break;
             }

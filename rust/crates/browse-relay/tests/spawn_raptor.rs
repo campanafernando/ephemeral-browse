@@ -24,8 +24,7 @@ const PROBE_ENV: &str = "BROWSE_SPAWN_RAPTOR_PROBE";
 const SURFACE_PROBE: &str = "surface";
 const MISSING_CHROME_PROBE: &str = "missing-chrome";
 const NOT_EXECUTABLE_PROBE: &str = "not-executable";
-const ROWSE_NAMES: [&str; 7] =
-    ["spawn_raptor", "destroy_raptor", "ax_snapshot", "imprint_save", "imprint_clone", "request_flare", "vault_fill"];
+const ROWSE_NAMES: [&str; 7] = ["spawn_raptor", "destroy_raptor", "ax_snapshot", "imprint_save", "imprint_clone", "request_flare", "vault_fill"];
 const DEFAULT_NAMES: [&str; 6] = ["status", "tabs", "handoff", "demonstrate", "settings", "lease"];
 
 fn chrome_available() -> bool {
@@ -98,10 +97,7 @@ fn own_raptor_processes() -> Vec<u32> {
         let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else { continue };
         let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else { continue };
         let cmdline = String::from_utf8_lossy(&cmdline);
-        if cmdline.contains("--remote-debugging-port=0")
-            && cmdline.contains(prefix.as_str())
-            && cmdline.contains("--headless")
-            && !cmdline.contains("--type=")
+        if cmdline.contains("--remote-debugging-port=0") && cmdline.contains(prefix.as_str()) && cmdline.contains("--headless") && !cmdline.contains("--type=")
         {
             found.push(pid);
         }
@@ -112,11 +108,7 @@ fn own_raptor_processes() -> Vec<u32> {
 fn own_profile_dirs() -> Vec<PathBuf> {
     let prefix = profile_prefix();
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return Vec::new() };
-    entries
-        .flatten()
-        .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with(&prefix)))
-        .map(|entry| entry.path())
-        .collect()
+    entries.flatten().filter(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with(&prefix))).map(|entry| entry.path()).collect()
 }
 
 /// The `--user-data-dir` a browser process was launched with.
@@ -192,10 +184,8 @@ fn fixture(body: &'static str) -> String {
                 } else {
                     ("404 Not Found", "<!doctype html><html><head><title>Not found</title></head><body>no</body></html>")
                 };
-                let response = format!(
-                    "HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
-                    page.len()
-                );
+                let response =
+                    format!("HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}", page.len());
                 let _ = stream.write_all(response.as_bytes());
                 let _ = stream.flush();
             });
@@ -283,11 +273,7 @@ async fn spawn_raptor_surface_keeps_the_default_off_and_adds_eight_rowse_tools_w
     assert_eq!(output["properties"]["tab"]["type"], "integer", "{output}");
 
     // A child process proves the real env-triggered surface without `std::env::set_var`.
-    run_self(
-        "spawn_raptor_surface_keeps_the_default_off_and_adds_eight_rowse_tools_when_on",
-        SURFACE_PROBE,
-        &[("OPENCODE_BROWSER_ROWSER_TOOLS", "1")],
-    );
+    run_self("spawn_raptor_surface_keeps_the_default_off_and_adds_eight_rowse_tools_when_on", SURFACE_PROBE, &[("OPENCODE_BROWSER_ROWSER_TOOLS", "1")]);
 }
 
 // ---------------------------------------------------------------------------

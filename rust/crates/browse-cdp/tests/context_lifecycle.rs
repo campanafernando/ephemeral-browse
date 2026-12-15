@@ -46,16 +46,11 @@ fn skip() -> bool {
 }
 
 fn flank() -> FlankConfig {
-    FlankConfig {
-        executable: chrome(),
-        ..Default::default()
-    }
+    FlankConfig { executable: chrome(), ..Default::default() }
 }
 
 fn fd_count() -> usize {
-    std::fs::read_dir("/proc/self/fd")
-        .map(|entries| entries.count())
-        .unwrap_or(0)
+    std::fs::read_dir("/proc/self/fd").map(|entries| entries.count()).unwrap_or(0)
 }
 
 /// PIDs whose command line contains `needle`.
@@ -65,11 +60,7 @@ fn processes_with(needle: &str) -> Vec<u32> {
         return pids;
     };
     for entry in entries.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u32>().ok())
-        else {
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else {
             continue;
         };
         let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
@@ -83,13 +74,7 @@ fn processes_with(needle: &str) -> Vec<u32> {
 }
 
 async fn eval_one_plus_one(tab: &dyn TabDriver) -> Option<i64> {
-    let result = tab
-        .protocol_send(
-            "Runtime.evaluate",
-            json!({ "expression": "1+1", "returnByValue": true }),
-        )
-        .await
-        .ok()?;
+    let result = tab.protocol_send("Runtime.evaluate", json!({ "expression": "1+1", "returnByValue": true })).await.ok()?;
     result["result"]["value"].as_i64()
 }
 
@@ -114,31 +99,16 @@ async fn create_dispose_100_targets_returns_to_baseline() {
     if skip() {
         return;
     }
-    let driver = launch_raptor_typed(flank())
-        .await
-        .expect("a Raptor launches");
+    let driver = launch_raptor_typed(flank()).await.expect("a Raptor launches");
     let baseline = stable_target_count(&driver).await;
     let fds_before = fd_count();
 
     for iteration in 0..100 {
-        let target = driver
-            .open(None, &TabOptions::default())
-            .await
-            .unwrap_or_else(|error| panic!("iteration {iteration}: open failed: {error}"));
-        let tab = driver
-            .attach(&target)
-            .await
-            .unwrap_or_else(|error| panic!("iteration {iteration}: attach failed: {error}"));
-        assert_eq!(
-            eval_one_plus_one(tab.as_ref()).await,
-            Some(2),
-            "iteration {iteration}: tab must evaluate"
-        );
+        let target = driver.open(None, &TabOptions::default()).await.unwrap_or_else(|error| panic!("iteration {iteration}: open failed: {error}"));
+        let tab = driver.attach(&target).await.unwrap_or_else(|error| panic!("iteration {iteration}: attach failed: {error}"));
+        assert_eq!(eval_one_plus_one(tab.as_ref()).await, Some(2), "iteration {iteration}: tab must evaluate");
         drop(tab);
-        driver
-            .close(&target)
-            .await
-            .unwrap_or_else(|error| panic!("iteration {iteration}: close failed: {error}"));
+        driver.close(&target).await.unwrap_or_else(|error| panic!("iteration {iteration}: close failed: {error}"));
         // Target destruction is asynchronous inside Chrome; wait
         // until this target is really gone before the next cycle.
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -147,30 +117,16 @@ async fn create_dispose_100_targets_returns_to_baseline() {
             if !live.iter().any(|id| id == target.as_str()) {
                 break;
             }
-            assert!(
-                Instant::now() < deadline,
-                "iteration {iteration}: target {target} never disappeared"
-            );
+            assert!(Instant::now() < deadline, "iteration {iteration}: target {target} never disappeared");
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
 
     let after = stable_target_count(&driver).await;
     let fds_after = fd_count();
-    eprintln!(
-        "100 create/dispose cycles: getTargets baseline={} after={} fds {fds_before}->{fds_after}",
-        baseline.len(),
-        after.len()
-    );
-    assert_eq!(
-        after.len(),
-        baseline.len(),
-        "Target.getTargets grew: baseline {baseline:?} after {after:?}"
-    );
-    assert!(
-        fds_after <= fds_before + 8,
-        "fds grew across 100 cycles: {fds_before} -> {fds_after}"
-    );
+    eprintln!("100 create/dispose cycles: getTargets baseline={} after={} fds {fds_before}->{fds_after}", baseline.len(), after.len());
+    assert_eq!(after.len(), baseline.len(), "Target.getTargets grew: baseline {baseline:?} after {after:?}");
+    assert!(fds_after <= fds_before + 8, "fds grew across 100 cycles: {fds_before} -> {fds_after}");
 
     driver.shutdown().await;
 }
@@ -180,36 +136,17 @@ async fn killing_raptor_chrome_mid_work_fails_driver_and_relaunch_replaces() {
     if skip() {
         return;
     }
-    let driver = launch_raptor_typed(flank())
-        .await
-        .expect("a Raptor launches");
+    let driver = launch_raptor_typed(flank()).await.expect("a Raptor launches");
     let mut browser_events = driver.events();
-    let target = driver
-        .open(None, &TabOptions::default())
-        .await
-        .expect("open a tab");
+    let target = driver.open(None, &TabOptions::default()).await.expect("open a tab");
     let tab = driver.attach(&target).await.expect("attach to the tab");
-    assert_eq!(
-        eval_one_plus_one(tab.as_ref()).await,
-        Some(2),
-        "tab works before the kill"
-    );
+    assert_eq!(eval_one_plus_one(tab.as_ref()).await, Some(2), "tab works before the kill");
 
-    let pid = driver
-        .process_id()
-        .expect("typed driver exposes the chrome pid");
-    let profile = driver
-        .profile_dir()
-        .expect("typed driver exposes its profile");
-    assert!(
-        Path::new(&format!("/proc/{pid}")).exists(),
-        "chrome runs before the kill"
-    );
+    let pid = driver.process_id().expect("typed driver exposes the chrome pid");
+    let profile = driver.profile_dir().expect("typed driver exposes its profile");
+    assert!(Path::new(&format!("/proc/{pid}")).exists(), "chrome runs before the kill");
 
-    let status = Command::new("kill")
-        .args(["-KILL", &pid.to_string()])
-        .status()
-        .expect("kill binary runs");
+    let status = Command::new("kill").args(["-KILL", &pid.to_string()]).status().expect("kill binary runs");
     assert!(status.success(), "kill -KILL {pid} must succeed");
 
     // Detection: the tab command starts failing and/or the browser
@@ -230,10 +167,7 @@ async fn killing_raptor_chrome_mid_work_fails_driver_and_relaunch_replaces() {
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     };
-    assert!(
-        detected,
-        "driver never noticed the killed chrome within 30 s"
-    );
+    assert!(detected, "driver never noticed the killed chrome within 30 s");
     if !saw_disconnect_event {
         // The browser pump publishes Disconnected once the socket
         // stream ends; give it a bounded window to arrive.
@@ -249,9 +183,7 @@ async fn killing_raptor_chrome_mid_work_fails_driver_and_relaunch_replaces() {
             }
         }
     }
-    eprintln!(
-        "killed chrome pid={pid}: tab failure detected, disconnect_event={saw_disconnect_event}"
-    );
+    eprintln!("killed chrome pid={pid}: tab failure detected, disconnect_event={saw_disconnect_event}");
 
     drop(tab);
     driver.shutdown().await;
@@ -260,45 +192,20 @@ async fn killing_raptor_chrome_mid_work_fails_driver_and_relaunch_replaces() {
     // No zombie: shutdown's wait() reaps the killed child.
     let deadline = Instant::now() + Duration::from_secs(10);
     while Path::new(&format!("/proc/{pid}")).exists() {
-        assert!(
-            Instant::now() < deadline,
-            "chrome pid {pid} still present (zombie?)"
-        );
+        assert!(Instant::now() < deadline, "chrome pid {pid} still present (zombie?)");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    assert!(
-        !profile.exists(),
-        "orphan profile left behind: {}",
-        profile.display()
-    );
+    assert!(!profile.exists(), "orphan profile left behind: {}", profile.display());
     let holders = processes_with(profile.to_string_lossy().as_ref());
-    assert!(
-        holders.is_empty(),
-        "processes still hold the dead profile: {holders:?}"
-    );
+    assert!(holders.is_empty(), "processes still hold the dead profile: {holders:?}");
 
     // Supervisor replacement at this layer: a fresh process works.
-    let replacement = launch_raptor_typed(flank())
-        .await
-        .expect("replacement Raptor launches");
-    let target = replacement
-        .open(None, &TabOptions::default())
-        .await
-        .expect("replacement opens a tab");
-    let tab = replacement
-        .attach(&target)
-        .await
-        .expect("replacement attaches");
-    assert_eq!(
-        eval_one_plus_one(tab.as_ref()).await,
-        Some(2),
-        "replacement tab works"
-    );
+    let replacement = launch_raptor_typed(flank()).await.expect("replacement Raptor launches");
+    let target = replacement.open(None, &TabOptions::default()).await.expect("replacement opens a tab");
+    let tab = replacement.attach(&target).await.expect("replacement attaches");
+    assert_eq!(eval_one_plus_one(tab.as_ref()).await, Some(2), "replacement tab works");
     let replacement_pid = replacement.process_id().expect("replacement pid");
     drop(tab);
     replacement.shutdown().await;
-    assert!(
-        !Path::new(&format!("/proc/{replacement_pid}")).exists(),
-        "replacement chrome {replacement_pid} still running after shutdown"
-    );
+    assert!(!Path::new(&format!("/proc/{replacement_pid}")).exists(), "replacement chrome {replacement_pid} still running after shutdown");
 }

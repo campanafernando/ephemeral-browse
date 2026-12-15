@@ -24,11 +24,7 @@ pub fn validate_host_header(host_header: Option<&str>, host: &str, port: u16) ->
         return Err("Invalid Host header port");
     }
     let normalized = host.trim().trim_start_matches('[').trim_end_matches(']').to_lowercase();
-    if ["localhost", "127.0.0.1", "::1", normalized.as_str()].contains(&hostname.as_str()) {
-        Ok(())
-    } else {
-        Err("Invalid Host header")
-    }
+    if ["localhost", "127.0.0.1", "::1", normalized.as_str()].contains(&hostname.as_str()) { Ok(()) } else { Err("Invalid Host header") }
 }
 
 fn parse_host_header(header: Option<&str>) -> Option<(String, Option<u16>)> {

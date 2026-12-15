@@ -151,8 +151,6 @@ pub async fn launch_with_prefs(extra: &str) -> Option<Firefox> {
     Some(Firefox { child, ws, _profile: profile, _slot: slot })
 }
 
-
-
 pub struct Harness {
     pub server: Server,
     pub files: TempDir,
@@ -312,10 +310,8 @@ async fn read_request(stream: &mut tokio::net::TcpStream) -> Option<(String, Vec
         }
     };
     let head = String::from_utf8_lossy(&buffer[..header_end]).to_string();
-    let length = head
-        .lines()
-        .find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
-        .unwrap_or(0);
+    let length =
+        head.lines().find_map(|line| line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
     while buffer.len() < header_end + length {
         let read = stream.read(&mut chunk).await.ok()?;
         if read == 0 {
@@ -332,11 +328,7 @@ async fn respond(mut stream: tokio::net::TcpStream, pages: Arc<Mutex<HashMap<Str
     let path = target.split('?').next().unwrap_or("/").to_string();
     hits.lock().unwrap().push(target.clone());
     let reply = |status: &str, kind: &str, extra: &str, body: &[u8]| {
-        let mut out = format!(
-            "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n",
-            body.len()
-        )
-        .into_bytes();
+        let mut out = format!("HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nContent-Length: {}\r\n{extra}Connection: close\r\n\r\n", body.len()).into_bytes();
         out.extend_from_slice(body);
         out
     };

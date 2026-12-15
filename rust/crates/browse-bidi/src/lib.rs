@@ -26,9 +26,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use browse_core::{
-    BrowserDriver, BrowserEvent, DriverError, DriverInfo, DriverResult, TabDriver, TabOptions, TargetId, WindowPlacement,
-};
+use browse_core::{BrowserDriver, BrowserEvent, DriverError, DriverInfo, DriverResult, TabDriver, TabOptions, TargetId, WindowPlacement};
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
 
@@ -43,11 +41,7 @@ const ACTIVATE_WAIT: Duration = Duration::from_secs(3);
 
 /// Browser-wide events: tabs opening and closing. `fragmentNavigated` only reaches Firefox clients through a
 /// subscription that isn't scoped to contexts, so it is here too (tabs pick it up from the shared event stream).
-const BROWSER_EVENTS: &[&str] = &[
-    "browsingContext.contextCreated",
-    "browsingContext.contextDestroyed",
-    "browsingContext.fragmentNavigated",
-];
+const BROWSER_EVENTS: &[&str] = &["browsingContext.contextCreated", "browsingContext.contextDestroyed", "browsingContext.fragmentNavigated"];
 
 /// Browser-level WebDriver BiDi driver (`protocol: "webdriver-bidi"`, `transport: "ws"`).
 pub struct BiDiBrowserDriver {
@@ -103,16 +97,9 @@ impl BiDiBrowserDriver {
         Self::start(info, transport, None).await
     }
 
-    async fn start(
-        info: DriverInfo,
-        transport: Arc<dyn BiDiTransport>,
-        client: Option<Arc<BiDiClient>>,
-    ) -> DriverResult<Arc<BiDiBrowserDriver>> {
+    async fn start(info: DriverInfo, transport: Arc<dyn BiDiTransport>, client: Option<Arc<BiDiClient>>) -> DriverResult<Arc<BiDiBrowserDriver>> {
         let mut raw = transport.events();
-        let subscribed = transport
-            .send("session.subscribe", json!({ "events": BROWSER_EVENTS }))
-            .await
-            .map_err(map_error)?;
+        let subscribed = transport.send("session.subscribe", json!({ "events": BROWSER_EVENTS })).await.map_err(map_error)?;
         let subscription = subscribed.get("subscription").and_then(Value::as_str).map(str::to_string);
         let (events, _) = broadcast::channel(256);
         let sender = events.clone();
@@ -130,14 +117,7 @@ impl BiDiBrowserDriver {
             }
             let _ = sender.send(BrowserEvent::Disconnected);
         });
-        Ok(Arc::new(BiDiBrowserDriver {
-            info,
-            transport,
-            client,
-            events,
-            subscription: Mutex::new(subscription),
-            pump: pump.abort_handle(),
-        }))
+        Ok(Arc::new(BiDiBrowserDriver { info, transport, client, events, subscription: Mutex::new(subscription), pump: pump.abort_handle() }))
     }
 
     pub fn transport(&self) -> &Arc<dyn BiDiTransport> {
@@ -153,11 +133,7 @@ impl BiDiBrowserDriver {
     pub async fn shutdown(&self) {
         let subscription = self.subscription.lock().unwrap().take();
         if let Some(id) = subscription {
-            let _ = tokio::time::timeout(
-                Duration::from_secs(2),
-                self.transport.send("session.unsubscribe", json!({ "subscriptions": [id] })),
-            )
-            .await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), self.transport.send("session.unsubscribe", json!({ "subscriptions": [id] }))).await;
         }
         if let Some(client) = &self.client {
             client.shutdown().await;
@@ -216,9 +192,7 @@ impl BrowserDriver for BiDiBrowserDriver {
         let created = self.transport.send("browsingContext.create", params).await.map_err(|error| {
             // A vanished referenceContext makes Firefox answer "no such frame" or "invalid argument": report it as
             // Stale so callers can distinguish a gone reference from a protocol failure.
-            if matches!(placement, WindowPlacement::Beside(_))
-                && matches!(error.code(), Some("no such frame" | "invalid argument"))
-            {
+            if matches!(placement, WindowPlacement::Beside(_)) && matches!(error.code(), Some("no such frame" | "invalid argument")) {
                 return DriverError::Stale;
             }
             map_error(error)
@@ -272,21 +246,13 @@ impl BrowserDriver for BiDiBrowserDriver {
             return Ok(());
         }
         if contexts.len() <= 1 {
-            return match self
-                .transport
-                .send("browsingContext.navigate", json!({ "context": target.as_str(), "url": "about:blank", "wait": "none" }))
-                .await
-            {
+            return match self.transport.send("browsingContext.navigate", json!({ "context": target.as_str(), "url": "about:blank", "wait": "none" })).await {
                 Ok(_) => Ok(()),
                 Err(error) if error.code() == Some("no such frame") => Ok(()),
                 Err(error) => Err(map_error(error)),
             };
         }
-        match self
-            .transport
-            .send("browsingContext.close", json!({ "context": target.as_str(), "promptUnload": false }))
-            .await
-        {
+        match self.transport.send("browsingContext.close", json!({ "context": target.as_str(), "promptUnload": false })).await {
             Ok(_) => Ok(()),
             Err(error) if error.code() == Some("no such frame") => Ok(()),
             Err(error) => Err(map_error(error)),

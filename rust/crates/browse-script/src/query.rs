@@ -50,12 +50,5 @@ pub async fn run(ctx: &ToolContext, payload: &Value) -> Result<Value> {
     let declaration = format!(
         "async function (selector, argJson) {{\nconst elements = this.queryAll(selector);\nconst inj = this.inj;\nconst helpers = {{ visible: (el) => inj.elementState(el, 'visible').matches }};\nconst value = await ({function})(elements, JSON.parse(argJson), helpers);\nreturn ({SERIALIZE})(value) ?? null;\n}}"
     );
-    page.call_helpers_fn(
-        &frame,
-        &declaration,
-        &[Arg::Json(Value::String(rest)), Arg::Json(Value::String(arg.to_string()))],
-        true,
-        true,
-    )
-    .await
+    page.call_helpers_fn(&frame, &declaration, &[Arg::Json(Value::String(rest)), Arg::Json(Value::String(arg.to_string()))], true, true).await
 }

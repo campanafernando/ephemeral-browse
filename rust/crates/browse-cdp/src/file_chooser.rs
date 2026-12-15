@@ -26,15 +26,11 @@ pub(crate) fn file_chooser_frame(st: &DriverState, named: &str, session: &Option
 pub(crate) fn file_chooser_session_gone(error: &CdpError) -> bool {
     match error {
         CdpError::TargetClosed | CdpError::Disconnected => true,
-        CdpError::Protocol(message) => [
-            "No session with given id",
-            "Session closed",
-            "Target closed",
-            "No target with given id",
-            "Detached while handling command",
-        ]
-        .iter()
-        .any(|needle| message.contains(needle)),
+        CdpError::Protocol(message) => {
+            ["No session with given id", "Session closed", "Target closed", "No target with given id", "Detached while handling command"]
+                .iter()
+                .any(|needle| message.contains(needle))
+        }
         CdpError::Timeout(_) => false,
     }
 }
@@ -49,13 +45,7 @@ pub(crate) struct PendingFileChooser {
 impl Shared {
     /// The element behind a file chooser, as a handle in its frame's isolated world.
     pub(crate) async fn resolve_backend_node(&self, chooser: &PendingFileChooser, backend_node_id: i64) -> DriverResult<RemoteRef> {
-        let current = self
-            .state
-            .lock()
-            .unwrap()
-            .frames
-            .get(&chooser.frame)
-            .map(|entry| entry.frame.document);
+        let current = self.state.lock().unwrap().frames.get(&chooser.frame).map(|entry| entry.frame.document);
         if current != Some(chooser.document) {
             return Err(DriverError::Stale);
         }
@@ -65,11 +55,7 @@ impl Shared {
         }
         let resolved = self
             .cdp
-            .send(
-                "DOM.resolveNode",
-                json!({ "backendNodeId": backend_node_id, "executionContextId": context }),
-                session.as_deref(),
-            )
+            .send("DOM.resolveNode", json!({ "backendNodeId": backend_node_id, "executionContextId": context }), session.as_deref())
             .await
             .map_err(map_cdp_error)?;
         let object_id = str_of(&resolved["object"], "objectId");
@@ -82,11 +68,7 @@ impl Shared {
 
 impl CdpTabDriver {
     pub(crate) async fn set_chooser_dialog(&self, enabled: bool, session: Option<&str>) -> Result<(), CdpError> {
-        self.shared
-            .cdp
-            .send("Page.setInterceptFileChooserDialog", json!({ "enabled": enabled }), session)
-            .await
-            .map(|_| ())
+        self.shared.cdp.send("Page.setInterceptFileChooserDialog", json!({ "enabled": enabled }), session).await.map(|_| ())
     }
 
     pub(crate) fn reset_file_chooser_arm(&self, arm: FileChooserArm) {
@@ -222,13 +204,7 @@ mod tests {
 
     fn entry(id: &str, session: Option<&str>, document: u64) -> FrameEntry {
         FrameEntry {
-            frame: Frame {
-                id: FrameId::from(id),
-                parent: None,
-                url: String::new(),
-                name: String::new(),
-                document: DocumentId(document),
-            },
+            frame: Frame { id: FrameId::from(id), parent: None, url: String::new(), name: String::new(), document: DocumentId(document) },
             loader_id: String::new(),
             session: session.map(str::to_string),
         }

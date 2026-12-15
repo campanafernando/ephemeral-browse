@@ -52,8 +52,12 @@ fn desired(st: &State, tab: i64) -> Option<(Value, Value, Value)> {
         status["handoffId"] = handoff.id.clone().into();
     }
     let badge = match (state, handoff) {
-        ("waiting", Some(h)) => json!({ "text": "WAIT", "color": "#2563eb", "title": format!("browse is waiting for you: {} Click here when you're done.", h.message) }),
-        ("running", _) if !read_only => json!({ "text": "RUN", "color": "#f59e0b", "title": "browse is working in this tab. Click to stop it and take this tab back." }),
+        ("waiting", Some(h)) => {
+            json!({ "text": "WAIT", "color": "#2563eb", "title": format!("browse is waiting for you: {} Click here when you're done.", h.message) })
+        }
+        ("running", _) if !read_only => {
+            json!({ "text": "RUN", "color": "#f59e0b", "title": "browse is working in this tab. Click to stop it and take this tab back." })
+        }
         _ => json!({ "text": "ON", "color": "#7c3aed", "title": "Detach from browse" }),
     };
     let group = match (agent, &entry.options.group) {
@@ -421,9 +425,10 @@ impl Relay {
     fn finish_handoff_id(&self, tab: i64, id: &str, outcome: &'static str) {
         let mut st = self.st();
         if st.handoffs.get(&tab).is_some_and(|h| h.id == id)
-            && let Some(mut handoff) = st.handoffs.remove(&tab) {
-                handoff.done.take().map(|d| d.send(outcome));
-            }
+            && let Some(mut handoff) = st.handoffs.remove(&tab)
+        {
+            handoff.done.take().map(|d| d.send(outcome));
+        }
     }
 
     /// Cancels the handoffs process `pid` waits for (it exited).
@@ -477,7 +482,10 @@ impl Relay {
             (tab, st.tabs.get(&tab).map(|t| t.url.clone()).unwrap_or_default(), handoff)
         };
         if self.is_direct_tab(tab) {
-            return Err((422, format!("Tab {tab} is in a browser browse drives directly, which can't be brought to the front from here; switch to it in that browser")));
+            return Err((
+                422,
+                format!("Tab {tab} is in a browser browse drives directly, which can't be brought to the front from here; switch to it in that browser"),
+            ));
         }
         // The relay's own command, not an agent's: the guardrail on agents' Page.bringToFront doesn't apply.
         if let Err(error) = self.debugger(tab, None, "Page.bringToFront", json!({}), Some(Duration::from_secs(5))).await {
@@ -511,9 +519,12 @@ impl Relay {
             _ if std::env::var("OPENCODE_BROWSER_UPDATE_CHECK").is_ok_and(|v| v == "0") => Some("off"),
             _ => None,
         };
-        let mut status = json!({ "install": "binary", "cli": "browse", "mode": stored, "effective": override_mode.unwrap_or(&stored), "version": self.version });
+        let mut status =
+            json!({ "install": "binary", "cli": "browse", "mode": stored, "effective": override_mode.unwrap_or(&stored), "version": self.version });
         if override_mode.is_some() {
-            status["overriddenBy"] = if std::env::var_os("OPENCODE_BROWSER_AUTO_UPDATE").is_some() { "OPENCODE_BROWSER_AUTO_UPDATE" } else { "OPENCODE_BROWSER_UPDATE_CHECK" }.into();
+            status["overriddenBy"] =
+                if std::env::var_os("OPENCODE_BROWSER_AUTO_UPDATE").is_some() { "OPENCODE_BROWSER_AUTO_UPDATE" } else { "OPENCODE_BROWSER_UPDATE_CHECK" }
+                    .into();
         }
         status
     }
@@ -570,11 +581,8 @@ impl Relay {
             _ => {}
         }
         if let Some(labs) = params.get("labs").and_then(Value::as_object) {
-            *link.labs.lock().unwrap() = crate::settings::LABS
-                .iter()
-                .filter(|lab| labs.get(**lab).and_then(Value::as_str) == Some("on"))
-                .map(|lab| lab.to_string())
-                .collect();
+            *link.labs.lock().unwrap() =
+                crate::settings::LABS.iter().filter(|lab| labs.get(**lab).and_then(Value::as_str) == Some("on")).map(|lab| lab.to_string()).collect();
         }
         if let Some(minutes) = params.get("idleMinutes").and_then(Value::as_u64) {
             link.set_idle_ttl((minutes > 0).then(|| Duration::from_secs(minutes.saturating_mul(60))));

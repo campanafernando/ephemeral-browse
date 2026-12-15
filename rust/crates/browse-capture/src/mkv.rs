@@ -109,12 +109,8 @@ impl<W: Write + Seek> MjpegWriter<W> {
         out.write_all(&[0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF])?;
         let segment_data_at = out.stream_position()?;
         let timestamp_scale = element(TIMESTAMP_SCALE, &uint(1_000_000));
-        let info_payload = concat(&[
-            timestamp_scale.clone(),
-            element(DURATION, &0f64.to_be_bytes()),
-            element(MUXING_APP, b"browse"),
-            element(WRITING_APP, b"browse"),
-        ]);
+        let info_payload =
+            concat(&[timestamp_scale.clone(), element(DURATION, &0f64.to_be_bytes()), element(MUXING_APP, b"browse"), element(WRITING_APP, b"browse")]);
         let info_header = concat(&[id_bytes(INFO), vint(info_payload.len() as u64)]);
         let info_start = out.stream_position()?;
         out.write_all(&info_header)?;

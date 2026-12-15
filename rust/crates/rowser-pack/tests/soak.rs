@@ -26,12 +26,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use rowser_pack::{
-    FactoryError, FailpointRegistry, Hunt, HuntMode, HuntStatus, HuntTask, PackLimits,
-    PackScheduler, RaptorFactory, RaptorSpec, ReplacementPolicy, TaskOutcome, run_supervised,
+    FactoryError, FailpointRegistry, Hunt, HuntMode, HuntStatus, HuntTask, PackLimits, PackScheduler, RaptorFactory, RaptorSpec, ReplacementPolicy,
+    TaskOutcome, run_supervised,
 };
 use rowser_raptor::{
-    CancellationToken, FailureKind, RaptorConfig, RaptorError, RaptorHandle, RaptorState, Task,
-    TaskError, TaskErrorKind, TaskExecutor, TaskOutput,
+    CancellationToken, FailureKind, RaptorConfig, RaptorError, RaptorHandle, RaptorState, Task, TaskError, TaskErrorKind, TaskExecutor, TaskOutput,
 };
 use tokio::sync::watch;
 
@@ -45,9 +44,7 @@ const THREAD_TOLERANCE: usize = 2;
 const RSS_TOLERANCE_KB: u64 = 8 * 1024;
 
 async fn within<F: Future>(future: F) -> F::Output {
-    tokio::time::timeout(TIMEOUT, future)
-        .await
-        .expect("timed out (deadlock?)")
+    tokio::time::timeout(TIMEOUT, future).await.expect("timed out (deadlock?)")
 }
 
 // --- executors -------------------------------------------------------------
@@ -55,11 +52,7 @@ async fn within<F: Future>(future: F) -> F::Output {
 struct EchoExecutor;
 
 impl TaskExecutor for EchoExecutor {
-    fn execute(
-        &self,
-        task: Task,
-        _cancel: CancellationToken,
-    ) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
+    fn execute(&self, task: Task, _cancel: CancellationToken) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
         Box::pin(async move { Ok(TaskOutput::new(task.id, "echo")) })
     }
 }
@@ -69,17 +62,9 @@ impl TaskExecutor for EchoExecutor {
 struct DriverLostExecutor;
 
 impl TaskExecutor for DriverLostExecutor {
-    fn execute(
-        &self,
-        task: Task,
-        _cancel: CancellationToken,
-    ) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
+    fn execute(&self, task: Task, _cancel: CancellationToken) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
         Box::pin(async move {
-            if task.id == "kill" {
-                Err(TaskError::driver_lost("chrome process gone (failpoint)"))
-            } else {
-                Ok(TaskOutput::new(task.id, "echo"))
-            }
+            if task.id == "kill" { Err(TaskError::driver_lost("chrome process gone (failpoint)")) } else { Ok(TaskOutput::new(task.id, "echo")) }
         })
     }
 }
@@ -91,11 +76,7 @@ struct GateExecutor {
 }
 
 impl TaskExecutor for GateExecutor {
-    fn execute(
-        &self,
-        task: Task,
-        cancel: CancellationToken,
-    ) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
+    fn execute(&self, task: Task, cancel: CancellationToken) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
         let mut gate_rx = self.gate.subscribe();
         Box::pin(async move {
             tokio::select! {
@@ -126,11 +107,7 @@ struct CountingFactory {
 
 impl CountingFactory {
     fn new(executor: Arc<dyn TaskExecutor>) -> Self {
-        Self {
-            calls: Arc::new(AtomicUsize::new(0)),
-            handles: Arc::new(Mutex::new(Vec::new())),
-            executor,
-        }
+        Self { calls: Arc::new(AtomicUsize::new(0)), handles: Arc::new(Mutex::new(Vec::new())), executor }
     }
 
     fn calls(&self) -> usize {
@@ -156,10 +133,7 @@ impl CountingFactory {
 }
 
 impl RaptorFactory for CountingFactory {
-    fn create(
-        &self,
-        spec: RaptorSpec,
-    ) -> Pin<Box<dyn Future<Output = Result<RaptorHandle, FactoryError>> + Send + '_>> {
+    fn create(&self, spec: RaptorSpec) -> Pin<Box<dyn Future<Output = Result<RaptorHandle, FactoryError>> + Send + '_>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let handle = RaptorHandle::spawn(
             RaptorConfig::new(spec.raptor_id)
@@ -167,19 +141,12 @@ impl RaptorFactory for CountingFactory {
                 .with_shutdown_timeout(Duration::from_millis(300))
                 .with_parent_token(spec.parent_token),
         );
-        self.handles
-            .lock()
-            .expect("handles mutex")
-            .push(handle.clone());
+        self.handles.lock().expect("handles mutex").push(handle.clone());
         Box::pin(async move { Ok(handle) })
     }
 }
 
-fn scheduler_with(
-    factory: Arc<CountingFactory>,
-    limits: PackLimits,
-    failpoints: Option<Arc<FailpointRegistry>>,
-) -> PackScheduler {
+fn scheduler_with(factory: Arc<CountingFactory>, limits: PackLimits, failpoints: Option<Arc<FailpointRegistry>>) -> PackScheduler {
     let dyn_factory: Arc<dyn RaptorFactory> = factory;
     let scheduler = PackScheduler::new(dyn_factory, limits).expect("scheduler builds");
     match failpoints {
@@ -202,34 +169,16 @@ async fn failpoint_factory_failure_fails_one_task_siblings_continue() {
     let failpoints = Arc::new(FailpointRegistry::new());
     failpoints.fail_factory_on_call(2);
     let factory = Arc::new(CountingFactory::new(dyn_exec(EchoExecutor)));
-    let scheduler = scheduler_with(
-        Arc::clone(&factory),
-        PackLimits::new().with_max_raptors(3),
-        Some(Arc::clone(&failpoints)),
-    );
+    let scheduler = scheduler_with(Arc::clone(&factory), PackLimits::new().with_max_raptors(3), Some(Arc::clone(&failpoints)));
     // Concurrency 1 makes factory call order deterministic: a=1, b=2, c=3.
-    let hunt = Hunt::new(
-        "factory-fail",
-        vec![
-            HuntTask::new("a", "A"),
-            HuntTask::new("b", "B"),
-            HuntTask::new("c", "C"),
-        ],
-    )
-    .with_concurrency(1)
-    .with_mode(HuntMode::CollectAll);
+    let hunt = Hunt::new("factory-fail", vec![HuntTask::new("a", "A"), HuntTask::new("b", "B"), HuntTask::new("c", "C")])
+        .with_concurrency(1)
+        .with_mode(HuntMode::CollectAll);
     let report = within(scheduler.run_hunt(hunt)).await.expect("hunt runs");
     assert_eq!(report.status, HuntStatus::PartialFailure, "{report:?}");
     assert!(report.results[0].ok && report.results[2].ok, "{report:?}");
     assert_eq!(report.results[1].outcome, TaskOutcome::Failed);
-    assert!(
-        report.results[1]
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("factory")),
-        "{:?}",
-        report.results[1]
-    );
+    assert!(report.results[1].error.as_deref().is_some_and(|error| error.contains("factory")), "{:?}", report.results[1]);
     assert_eq!(failpoints.factory_calls(), 3);
     // The failed creation never reached the real factory.
     assert_eq!(factory.calls(), 2);
@@ -242,33 +191,15 @@ async fn failpoint_task_failure_reports_failed_siblings_ok() {
     let failpoints = Arc::new(FailpointRegistry::new());
     failpoints.fail_task("bad");
     let factory = Arc::new(CountingFactory::new(dyn_exec(EchoExecutor)));
-    let scheduler = scheduler_with(
-        Arc::clone(&factory),
-        PackLimits::new().with_max_raptors(3),
-        Some(Arc::clone(&failpoints)),
-    );
-    let hunt = Hunt::new(
-        "task-fail",
-        vec![
-            HuntTask::new("ok1", "fine"),
-            HuntTask::new("bad", "broken"),
-            HuntTask::new("ok2", "fine too"),
-        ],
-    )
-    .with_concurrency(3)
-    .with_mode(HuntMode::CollectAll);
+    let scheduler = scheduler_with(Arc::clone(&factory), PackLimits::new().with_max_raptors(3), Some(Arc::clone(&failpoints)));
+    let hunt = Hunt::new("task-fail", vec![HuntTask::new("ok1", "fine"), HuntTask::new("bad", "broken"), HuntTask::new("ok2", "fine too")])
+        .with_concurrency(3)
+        .with_mode(HuntMode::CollectAll);
     let report = within(scheduler.run_hunt(hunt)).await.expect("hunt runs");
     assert_eq!(report.status, HuntStatus::PartialFailure, "{report:?}");
     assert!(report.results[0].ok && report.results[2].ok, "{report:?}");
     assert_eq!(report.results[1].outcome, TaskOutcome::Failed);
-    assert!(
-        report.results[1]
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("task_failed")),
-        "{:?}",
-        report.results[1]
-    );
+    assert!(report.results[1].error.as_deref().is_some_and(|error| error.contains("task_failed")), "{:?}", report.results[1]);
     assert_eq!(failpoints.task_fails_fired(), 1);
     factory.assert_all_exited().await;
     assert_permits_drained(&scheduler);
@@ -279,45 +210,19 @@ async fn driver_lost_mid_hunt_fails_task_then_supervisor_replaces_raptor() {
     let failpoints = Arc::new(FailpointRegistry::new());
     failpoints.kill_driver_for_task("victim");
     let factory = Arc::new(CountingFactory::new(dyn_exec(EchoExecutor)));
-    let scheduler = scheduler_with(
-        Arc::clone(&factory),
-        PackLimits::new().with_max_raptors(3),
-        Some(Arc::clone(&failpoints)),
-    );
+    let scheduler = scheduler_with(Arc::clone(&factory), PackLimits::new().with_max_raptors(3), Some(Arc::clone(&failpoints)));
 
     // Without supervision the killed Raptor's task reports Failed with
     // a driver_lost error; siblings are unaffected (CollectAll).
-    let hunt = Hunt::new(
-        "crash",
-        vec![
-            HuntTask::new("ok1", "fine"),
-            HuntTask::new("victim", "loses its driver"),
-            HuntTask::new("ok2", "fine too"),
-        ],
-    )
-    .with_concurrency(3)
-    .with_mode(HuntMode::CollectAll);
-    let unsupervised = within(run_supervised(
-        &scheduler,
-        hunt,
-        ReplacementPolicy {
-            max_replacements_per_task: 0,
-        },
-    ))
-    .await
-    .expect("supervised run returns");
+    let hunt = Hunt::new("crash", vec![HuntTask::new("ok1", "fine"), HuntTask::new("victim", "loses its driver"), HuntTask::new("ok2", "fine too")])
+        .with_concurrency(3)
+        .with_mode(HuntMode::CollectAll);
+    let unsupervised = within(run_supervised(&scheduler, hunt, ReplacementPolicy { max_replacements_per_task: 0 })).await.expect("supervised run returns");
     assert_eq!(unsupervised.replacements, 0);
     assert_eq!(unsupervised.report.status, HuntStatus::PartialFailure);
     assert!(unsupervised.report.results[0].ok && unsupervised.report.results[2].ok);
     assert_eq!(unsupervised.report.results[1].outcome, TaskOutcome::Failed);
-    assert!(
-        unsupervised.report.results[1]
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("driver_lost")),
-        "{:?}",
-        unsupervised.report.results[1]
-    );
+    assert!(unsupervised.report.results[1].error.as_deref().is_some_and(|error| error.contains("driver_lost")), "{:?}", unsupervised.report.results[1]);
     assert_eq!(failpoints.driver_kills_fired(), 1);
     factory.assert_all_exited().await;
     assert_permits_drained(&scheduler);
@@ -325,40 +230,15 @@ async fn driver_lost_mid_hunt_fails_task_then_supervisor_replaces_raptor() {
     // Re-arm the same one-shot kill: the supervisor must replace the
     // Raptor (fresh factory call) and the retried task must succeed.
     failpoints.kill_driver_for_task("victim");
-    let hunt = Hunt::new(
-        "crash-fixed",
-        vec![
-            HuntTask::new("ok1", "fine"),
-            HuntTask::new("victim", "loses its driver"),
-            HuntTask::new("ok2", "fine too"),
-        ],
-    )
-    .with_concurrency(3)
-    .with_mode(HuntMode::CollectAll);
-    let supervised = within(run_supervised(
-        &scheduler,
-        hunt,
-        ReplacementPolicy::default(),
-    ))
-    .await
-    .expect("supervised run returns");
+    let hunt = Hunt::new("crash-fixed", vec![HuntTask::new("ok1", "fine"), HuntTask::new("victim", "loses its driver"), HuntTask::new("ok2", "fine too")])
+        .with_concurrency(3)
+        .with_mode(HuntMode::CollectAll);
+    let supervised = within(run_supervised(&scheduler, hunt, ReplacementPolicy::default())).await.expect("supervised run returns");
     assert_eq!(supervised.replacements, 1);
     assert_eq!(supervised.replacement_attempts, 1);
-    assert_eq!(
-        supervised.report.status,
-        HuntStatus::Completed,
-        "{:?}",
-        supervised.report
-    );
+    assert_eq!(supervised.report.status, HuntStatus::Completed, "{:?}", supervised.report);
     assert!(supervised.report.all_ok(), "{:?}", supervised.report);
-    assert!(
-        supervised.report.results[1]
-            .detail
-            .as_deref()
-            .is_some_and(|detail| detail.contains("replaced raptor")),
-        "{:?}",
-        supervised.report.results[1]
-    );
+    assert!(supervised.report.results[1].detail.as_deref().is_some_and(|detail| detail.contains("replaced raptor")), "{:?}", supervised.report.results[1]);
     // 3 (first hunt) + 3 + 1 replacement factory-side creations.
     assert_eq!(factory.calls(), 7);
     assert_eq!(failpoints.driver_kills_fired(), 2);
@@ -372,46 +252,20 @@ async fn failpoint_fail_fast_cancels_siblings_and_supervisor_never_replaces() {
     let failpoints = Arc::new(FailpointRegistry::new());
     failpoints.kill_driver_for_task("victim");
     let factory = Arc::new(CountingFactory::new(dyn_exec(GateExecutor { gate })));
-    let scheduler = scheduler_with(
-        Arc::clone(&factory),
-        PackLimits::new().with_max_raptors(3),
-        Some(Arc::clone(&failpoints)),
-    );
+    let scheduler = scheduler_with(Arc::clone(&factory), PackLimits::new().with_max_raptors(3), Some(Arc::clone(&failpoints)));
     let hunt = Hunt::new(
         "failfast-crash",
-        vec![
-            HuntTask::new("victim", "loses its driver"),
-            HuntTask::new("slow", "waits at the gate"),
-            HuntTask::new("never", "never spawns"),
-        ],
+        vec![HuntTask::new("victim", "loses its driver"), HuntTask::new("slow", "waits at the gate"), HuntTask::new("never", "never spawns")],
     )
     .with_concurrency(2)
     .with_mode(HuntMode::FailFast);
-    let supervised = within(run_supervised(
-        &scheduler,
-        hunt,
-        ReplacementPolicy::default(),
-    ))
-    .await
-    .expect("supervised run returns");
+    let supervised = within(run_supervised(&scheduler, hunt, ReplacementPolicy::default())).await.expect("supervised run returns");
     // FailFast contract: no replacement; the failure stands.
     assert_eq!(supervised.replacements, 0);
     assert_eq!(supervised.replacement_attempts, 0);
-    assert_eq!(
-        supervised.report.status,
-        HuntStatus::FailedFast,
-        "{:?}",
-        supervised.report
-    );
+    assert_eq!(supervised.report.status, HuntStatus::FailedFast, "{:?}", supervised.report);
     assert_eq!(supervised.report.results[0].outcome, TaskOutcome::Failed);
-    assert!(
-        supervised.report.results[0]
-            .error
-            .as_deref()
-            .is_some_and(|error| error.contains("driver_lost")),
-        "{:?}",
-        supervised.report.results[0]
-    );
+    assert!(supervised.report.results[0].error.as_deref().is_some_and(|error| error.contains("driver_lost")), "{:?}", supervised.report.results[0]);
     assert_eq!(supervised.report.results[1].outcome, TaskOutcome::Cancelled);
     assert_eq!(supervised.report.results[2].outcome, TaskOutcome::NotRun);
     factory.assert_all_exited().await;
@@ -425,21 +279,9 @@ async fn supervisor_exhaustion_keeps_failed_and_releases_permits() {
     failpoints.fail_factory_on_call(1);
     failpoints.fail_factory_on_call(2);
     let factory = Arc::new(CountingFactory::new(dyn_exec(EchoExecutor)));
-    let scheduler = scheduler_with(
-        Arc::clone(&factory),
-        PackLimits::new().with_max_raptors(1),
-        Some(Arc::clone(&failpoints)),
-    );
-    let hunt = Hunt::new("hopeless", vec![HuntTask::new("only", "no luck")])
-        .with_concurrency(1)
-        .with_mode(HuntMode::CollectAll);
-    let supervised = within(run_supervised(
-        &scheduler,
-        hunt,
-        ReplacementPolicy::default(),
-    ))
-    .await
-    .expect("supervised run returns");
+    let scheduler = scheduler_with(Arc::clone(&factory), PackLimits::new().with_max_raptors(1), Some(Arc::clone(&failpoints)));
+    let hunt = Hunt::new("hopeless", vec![HuntTask::new("only", "no luck")]).with_concurrency(1).with_mode(HuntMode::CollectAll);
+    let supervised = within(run_supervised(&scheduler, hunt, ReplacementPolicy::default())).await.expect("supervised run returns");
     assert_eq!(supervised.replacements, 0);
     assert_eq!(supervised.replacement_attempts, 1);
     assert_eq!(supervised.report.status, HuntStatus::PartialFailure);
@@ -452,14 +294,9 @@ async fn supervisor_exhaustion_keeps_failed_and_releases_permits() {
 
 #[tokio::test]
 async fn actor_driver_lost_goes_failed_then_attach_replacement_recovers() {
-    let handle = RaptorHandle::spawn(
-        RaptorConfig::new("actor-crash")
-            .with_executor(dyn_exec(DriverLostExecutor))
-            .with_shutdown_timeout(Duration::from_millis(300)),
-    );
-    let error = within(handle.run(Task::new("kill", "dies")))
-        .await
-        .expect_err("driver-lost task must fail");
+    let handle =
+        RaptorHandle::spawn(RaptorConfig::new("actor-crash").with_executor(dyn_exec(DriverLostExecutor)).with_shutdown_timeout(Duration::from_millis(300)));
+    let error = within(handle.run(Task::new("kill", "dies"))).await.expect_err("driver-lost task must fail");
     match &error {
         RaptorError::Task(task_error) => {
             assert_eq!(task_error.kind, TaskErrorKind::DriverLost);
@@ -471,13 +308,9 @@ async fn actor_driver_lost_goes_failed_then_attach_replacement_recovers() {
     assert_eq!(snapshot.failure, Some(FailureKind::DriverLost));
 
     // Replacement path: attach a fresh executor -> Ready -> task runs.
-    let snapshot = within(handle.attach("driver-2", "tab-2", dyn_exec(EchoExecutor)))
-        .await
-        .expect("attach replaces the dead driver");
+    let snapshot = within(handle.attach("driver-2", "tab-2", dyn_exec(EchoExecutor))).await.expect("attach replaces the dead driver");
     assert_eq!(snapshot.state, RaptorState::Ready);
-    let output = within(handle.run(Task::new("again", "works")))
-        .await
-        .expect("replacement raptor runs");
+    let output = within(handle.run(Task::new("again", "works"))).await.expect("replacement raptor runs");
     assert_eq!(output.detail, "echo");
     within(handle.shutdown()).await.expect("shutdown");
     within(handle.exited()).await;
@@ -492,11 +325,7 @@ fn soak_seconds() -> u64 {
     {
         return seconds;
     }
-    if std::env::var("SOAK_FULL").is_ok_and(|value| value == "1") {
-        3600
-    } else {
-        3
-    }
+    if std::env::var("SOAK_FULL").is_ok_and(|value| value == "1") { 3600 } else { 3 }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -508,11 +337,7 @@ struct ResourceSample {
 }
 
 fn status_value(status: &str, key: &str) -> Option<u64> {
-    status.lines().find_map(|line| {
-        line.strip_prefix(key)
-            .and_then(|rest| rest.split_whitespace().next())
-            .and_then(|number| number.parse().ok())
-    })
+    status.lines().find_map(|line| line.strip_prefix(key).and_then(|rest| rest.split_whitespace().next()).and_then(|number| number.parse().ok()))
 }
 
 fn linux_status() -> Option<String> {
@@ -520,23 +345,15 @@ fn linux_status() -> Option<String> {
 }
 
 fn rss_kb() -> u64 {
-    linux_status()
-        .as_deref()
-        .and_then(|status| status_value(status, "VmRSS:"))
-        .unwrap_or(0)
+    linux_status().as_deref().and_then(|status| status_value(status, "VmRSS:")).unwrap_or(0)
 }
 
 fn thread_count() -> usize {
-    linux_status()
-        .as_deref()
-        .and_then(|status| status_value(status, "Threads:"))
-        .unwrap_or(0) as usize
+    linux_status().as_deref().and_then(|status| status_value(status, "Threads:")).unwrap_or(0) as usize
 }
 
 fn fd_count() -> usize {
-    std::fs::read_dir("/proc/self/fd")
-        .map(|entries| entries.count())
-        .unwrap_or(0)
+    std::fs::read_dir("/proc/self/fd").map(|entries| entries.count()).unwrap_or(0)
 }
 
 fn zombie_children() -> usize {
@@ -546,24 +363,14 @@ fn zombie_children() -> usize {
     };
     let mut zombies = 0;
     for entry in entries.flatten() {
-        if entry
-            .file_name()
-            .to_str()
-            .is_none_or(|name| name.parse::<u32>().is_err())
-        {
+        if entry.file_name().to_str().is_none_or(|name| name.parse::<u32>().is_err()) {
             continue;
         }
         let Ok(status) = std::fs::read_to_string(entry.path().join("status")) else {
             continue;
         };
-        let state_zombie = status
-            .lines()
-            .find(|line| line.starts_with("State:"))
-            .is_some_and(|line| line.split_whitespace().nth(1) == Some("Z"));
-        let mine = status
-            .lines()
-            .find(|line| line.starts_with("PPid:"))
-            .is_some_and(|line| line.split_whitespace().nth(1) == Some(me.as_str()));
+        let state_zombie = status.lines().find(|line| line.starts_with("State:")).is_some_and(|line| line.split_whitespace().nth(1) == Some("Z"));
+        let mine = status.lines().find(|line| line.starts_with("PPid:")).is_some_and(|line| line.split_whitespace().nth(1) == Some(me.as_str()));
         if state_zombie && mine {
             zombies += 1;
         }
@@ -572,26 +379,13 @@ fn zombie_children() -> usize {
 }
 
 fn sample() -> ResourceSample {
-    ResourceSample {
-        rss_kb: rss_kb(),
-        fds: fd_count(),
-        threads: thread_count(),
-        zombie_children: zombie_children(),
-    }
+    ResourceSample { rss_kb: rss_kb(), fds: fd_count(), threads: thread_count(), zombie_children: zombie_children() }
 }
 
-async fn run_echo_hunt(
-    scheduler: &PackScheduler,
-    factory: &CountingFactory,
-    hunt_id: &str,
-) -> usize {
-    let tasks: Vec<HuntTask> = (0..8)
-        .map(|index| HuntTask::new(format!("t{index}"), format!("soak-{index}")))
-        .collect();
+async fn run_echo_hunt(scheduler: &PackScheduler, factory: &CountingFactory, hunt_id: &str) -> usize {
+    let tasks: Vec<HuntTask> = (0..8).map(|index| HuntTask::new(format!("t{index}"), format!("soak-{index}"))).collect();
     let hunt = Hunt::new(hunt_id.to_string(), tasks).with_concurrency(4);
-    let report = within(scheduler.run_hunt(hunt))
-        .await
-        .expect("soak hunt runs");
+    let report = within(scheduler.run_hunt(hunt)).await.expect("soak hunt runs");
     assert!(report.all_ok(), "soak hunt must stay green: {report:?}");
     factory.drain_exited().await;
     report.results.len()
@@ -601,11 +395,7 @@ async fn run_echo_hunt(
 async fn soak_short_run_resources_flat() {
     let seconds = soak_seconds();
     let factory = Arc::new(CountingFactory::new(dyn_exec(EchoExecutor)));
-    let scheduler = scheduler_with(
-        Arc::clone(&factory),
-        PackLimits::new().with_max_raptors(8).with_max_contexts(8),
-        None,
-    );
+    let scheduler = scheduler_with(Arc::clone(&factory), PackLimits::new().with_max_raptors(8).with_max_contexts(8), None);
 
     // Warmup (~1.5 s of hunts): runtime pools and allocator arenas
     // must reach their plateau before the baseline sample, otherwise
@@ -642,11 +432,7 @@ async fn soak_short_run_resources_flat() {
     let after = sample();
 
     let rss_delta_kb = after.rss_kb as i64 - before.rss_kb as i64;
-    let rss_slope_kb_per_sec = if elapsed.as_secs_f64() > 0.0 {
-        rss_delta_kb as f64 / elapsed.as_secs_f64()
-    } else {
-        0.0
-    };
+    let rss_slope_kb_per_sec = if elapsed.as_secs_f64() > 0.0 { rss_delta_kb as f64 / elapsed.as_secs_f64() } else { 0.0 };
     let rss_allowed_kb = RSS_TOLERANCE_KB.max(before.rss_kb / 10);
     eprintln!(
         "soak: requested={seconds}s elapsed={elapsed:?} hunts={hunts} tasks={tasks_done} \
@@ -665,18 +451,8 @@ async fn soak_short_run_resources_flat() {
 
     assert!(hunts >= 1, "soak must run at least one hunt");
     assert_eq!(after.zombie_children, 0, "zombie child processes leaked");
-    assert!(
-        after.fds <= before.fds + FD_TOLERANCE,
-        "fds grew {} -> {} (tolerance +{FD_TOLERANCE})",
-        before.fds,
-        after.fds
-    );
-    assert!(
-        after.threads <= before.threads + THREAD_TOLERANCE,
-        "threads grew {} -> {} (tolerance +{THREAD_TOLERANCE})",
-        before.threads,
-        after.threads
-    );
+    assert!(after.fds <= before.fds + FD_TOLERANCE, "fds grew {} -> {} (tolerance +{FD_TOLERANCE})", before.fds, after.fds);
+    assert!(after.threads <= before.threads + THREAD_TOLERANCE, "threads grew {} -> {} (tolerance +{THREAD_TOLERANCE})", before.threads, after.threads);
     assert!(
         rss_delta_kb <= rss_allowed_kb as i64,
         "rss grew by {rss_delta_kb} kB (allowed +{rss_allowed_kb} kB; before={}, after={})",

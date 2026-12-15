@@ -68,7 +68,8 @@ async fn listening(profile: &Path) -> (String, Option<u32>) {
 async fn http(port: u16, token: &str, method: &str, path: &str, body: Value) -> (u16, Value) {
     let auth = format!("Bearer {token}");
     let body = body.to_string();
-    let response = browse_relay::client::request(port, method, path, &[("Authorization", auth.as_str())], Some(body.as_bytes()), Duration::from_secs(60)).await.unwrap();
+    let response =
+        browse_relay::client::request(port, method, path, &[("Authorization", auth.as_str())], Some(body.as_bytes()), Duration::from_secs(60)).await.unwrap();
     (response.status, response.json().unwrap_or(Value::Null))
 }
 
@@ -123,11 +124,7 @@ async fn the_relay_drives_lets_go_of_and_quits_a_headless_firefox() {
     std::fs::create_dir_all(&root).unwrap();
     let root = std::fs::canonicalize(&root).unwrap();
     #[cfg(windows)]
-    let root = root
-        .to_str()
-        .and_then(|s| s.strip_prefix("\\\\?\\"))
-        .map(PathBuf::from)
-        .unwrap_or(root);
+    let root = root.to_str().and_then(|s| s.strip_prefix("\\\\?\\")).map(PathBuf::from).unwrap_or(root);
     let scratch = Scratch(root.clone());
     let home = scratch.0.join("home");
     let profile = scratch.0.join("profile");

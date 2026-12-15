@@ -164,15 +164,9 @@ async fn read_request(stream: &mut TcpStream, buffer: &mut Vec<u8>) -> Option<(S
     let mut request_line = lines.next()?.split(' ');
     let method = request_line.next()?.to_string();
     let target = request_line.next()?.to_string();
-    let headers: Vec<(String, String)> = lines
-        .filter_map(|line| line.split_once(':'))
-        .map(|(name, value)| (name.trim().to_string(), value.trim().to_string()))
-        .collect();
-    let length = headers
-        .iter()
-        .find(|(n, _)| n.eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.parse::<usize>().ok())
-        .unwrap_or(0);
+    let headers: Vec<(String, String)> =
+        lines.filter_map(|line| line.split_once(':')).map(|(name, value)| (name.trim().to_string(), value.trim().to_string())).collect();
+    let length = headers.iter().find(|(n, _)| n.eq_ignore_ascii_case("content-length")).and_then(|(_, v)| v.parse::<usize>().ok()).unwrap_or(0);
     while buffer.len() < header_end + length {
         let read = stream.read(&mut chunk).await.ok()?;
         if read == 0 {
@@ -309,29 +303,38 @@ async fn route(request: &Logged, shared: &Shared) -> Option<Response> {
         "/download" => Response::new("200 OK", "application/octet-stream", b"conformance download\n".to_vec())
             .header("Content-Disposition", "attachment; filename=\"conformance.bin\""),
         "/bf/a" => page(shared, "BF A", "", BF_A).header("Cache-Control", "private, max-age=0"),
-        "/bf/b" => page(shared, "BF B", "", "<main><h1>Page B</h1><a href=\"/bf/a\">To A</a></main>")
-            .header("Cache-Control", "private, max-age=0"),
+        "/bf/b" => page(shared, "BF B", "", "<main><h1>Page B</h1><a href=\"/bf/a\">To A</a></main>").header("Cache-Control", "private, max-age=0"),
         "/frames" => page(shared, "Frames", "", FRAMES_BODY),
         "/frames/same" => page(shared, "Same frame", "", FRAME_SAME),
         "/frames/cross" => page(shared, "Cross frame", "", FRAME_CROSS),
         "/frames/n1" => page(shared, "Nest 1", "", "<p>Level 1</p><iframe title=\"Level two\" src=\"/frames/n2\" width=\"300\" height=\"120\"></iframe>"),
-        "/frames/n2" => page(shared, "Nest 2", "", "<p>Level 2</p><iframe title=\"Level three\" src=\"{CROSS}/frames/n3\" width=\"260\" height=\"60\"></iframe>"),
+        "/frames/n2" => {
+            page(shared, "Nest 2", "", "<p>Level 2</p><iframe title=\"Level three\" src=\"{CROSS}/frames/n3\" width=\"260\" height=\"60\"></iframe>")
+        }
         "/frames/n3" => page(shared, "Nest 3", "", "<button onclick=\"this.textContent='Deep clicked'\">Deep button</button>"),
         "/dialogs" => page(shared, "Dialogs", "", DIALOGS_BODY),
         "/dialogs/onload" => page(shared, "Alert on load", "", "<main><h1>Loaded with an alert</h1></main><script>alert('during load')</script>"),
-        "/dialogs/frame" => page(shared, "Dialog frame", "", "<button id=\"fa\" onclick=\"document.getElementById('fr').textContent=String(confirm('frame confirm'))\">Frame confirm</button><p id=\"fr\"></p>"),
+        "/dialogs/frame" => page(
+            shared,
+            "Dialog frame",
+            "",
+            "<button id=\"fa\" onclick=\"document.getElementById('fr').textContent=String(confirm('frame confirm'))\">Frame confirm</button><p id=\"fr\"></p>",
+        ),
         "/upload" => page(shared, "Upload", "", UPLOAD_BODY),
         "/drag" => page(shared, "Drag", DRAG_HEAD, DRAG_BODY),
-        "/csp" => page(shared, "CSP", "<link rel=\"stylesheet\" href=\"/csp.css\">", CSP_BODY).header(
-            "Content-Security-Policy",
-            "default-src 'self'; style-src 'self'; script-src 'none'; require-trusted-types-for 'script'",
-        ),
+        "/csp" => page(shared, "CSP", "<link rel=\"stylesheet\" href=\"/csp.css\">", CSP_BODY)
+            .header("Content-Security-Policy", "default-src 'self'; style-src 'self'; script-src 'none'; require-trusted-types-for 'script'"),
         "/csp.css" => Response::new("200 OK", "text/css", "main{padding:8px} #styled{color:rgb(0, 128, 0)}"),
         "/network" => page(shared, "Network", "", NETWORK_BODY),
         "/network/frame" => page(shared, "Network frame", "", NETWORK_FRAME),
         "/worker.js" => Response::new("200 OK", "text/javascript", WORKER_JS),
         "/console" => page(shared, "Console", "", CONSOLE_BODY),
-        "/console/frame" => page(shared, "Console frame", "", "<p>frame</p><script>setTimeout(function () { throw new Error('frame-error') }, 0); setTimeout(function () { parent.postMessage('frame-ready', '*') }, 0)</script>"),
+        "/console/frame" => page(
+            shared,
+            "Console frame",
+            "",
+            "<p>frame</p><script>setTimeout(function () { throw new Error('frame-error') }, 0); setTimeout(function () { parent.postMessage('frame-ready', '*') }, 0)</script>",
+        ),
         "/console/broken" => page(shared, "Broken", "", "<main><h1>Broken resources</h1><img alt=\"missing\" src=\"/missing.png\"></main>"),
         "/visual" => page(shared, "Visual", VISUAL_HEAD, VISUAL_BODY),
         "/data.json" => Response::json(r#"{"kind":"json","n":1}"#),
@@ -342,7 +345,12 @@ async fn route(request: &Logged, shared: &Shared) -> Option<Response> {
             .header("WWW-Authenticate", "Basic realm=\"conformance\""),
         "/popups" => page(shared, "Popups", "", POPUPS_BODY),
         "/popups/child" => page(shared, "Popup child", "", "<main><h1>Popup child</h1><button onclick=\"window.close()\">Close me</button></main>"),
-        "/policy" => page(shared, "Policy", "", "<main><h1>Policy</h1><button id=\"b\" onclick=\"this.textContent='pressed'\">Press</button><a href=\"{CROSS}/\">Cross link</a></main>"),
+        "/policy" => page(
+            shared,
+            "Policy",
+            "",
+            "<main><h1>Policy</h1><button id=\"b\" onclick=\"this.textContent='pressed'\">Press</button><a href=\"{CROSS}/\">Cross link</a></main>",
+        ),
         "/script" => page(shared, "Script", "", SCRIPT_BODY),
         "/background" => page(shared, "Background", "", BACKGROUND_BODY),
         "/api/login" => {
@@ -354,8 +362,7 @@ async fn route(request: &Logged, shared: &Shared) -> Option<Response> {
                 .header("X-Conformance-Route", "login")
         }
         "/api/profile" => {
-            let authorized = request.header("authorization") == Some(&format!("Bearer {BEARER}"))
-                && query == format!("access_token={ACCESS_TOKEN}");
+            let authorized = request.header("authorization") == Some(&format!("Bearer {BEARER}")) && query == format!("access_token={ACCESS_TOKEN}");
             let cookie = request.header("cookie").unwrap_or("").contains(SESSION_COOKIE);
             Response::json(&format!("{{\"name\":\"Ada\",\"authorized\":{authorized},\"cookie\":{cookie}}}"))
         }
@@ -371,10 +378,9 @@ async fn route(request: &Logged, shared: &Shared) -> Option<Response> {
             let parts = String::from_utf8_lossy(&request.body).matches("Content-Disposition: form-data").count();
             Response::json(&format!("{{\"parts\":{parts}}}"))
         }
-        "/api/worker" | "/api/frame" => Response::json(&format!("{{\"from\":\"{}\"}}", path.trim_start_matches("/api/"))).header(
-            "Access-Control-Allow-Origin",
-            "*",
-        ),
+        "/api/worker" | "/api/frame" => {
+            Response::json(&format!("{{\"from\":\"{}\"}}", path.trim_start_matches("/api/"))).header("Access-Control-Allow-Origin", "*")
+        }
         "/api/slow" => {
             let mut gate = shared.gate("abort");
             let _ = tokio::time::timeout(Duration::from_secs(60), gate.wait_for(|open| *open)).await;

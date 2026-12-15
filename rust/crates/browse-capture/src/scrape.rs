@@ -13,9 +13,7 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use base64::Engine as _;
 use browse_core::sha256::{Sha256, hex, sha256_hex};
-use browse_core::{
-    CallOptions, Evaluated, Realm, Returns, TabDriver, TabId, Tool, ToolContext, ToolOutput, ToolSpec, World,
-};
+use browse_core::{CallOptions, Evaluated, Realm, Returns, TabDriver, TabId, Tool, ToolContext, ToolOutput, ToolSpec, World};
 use serde_json::{Value, json};
 
 use crate::network::CapturedEntry;
@@ -51,7 +49,7 @@ impl CancelToken {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // InputRequired is part of the status contract (login-wall/captcha), unused in v1 paths.
+#[expect(dead_code, reason = "InputRequired is part of the status contract (login-wall/captcha), unused in v1 paths")]
 enum JobStatus {
     Running,
     Completed,
@@ -102,17 +100,10 @@ impl JobStore {
     }
 
     /// Registers a job (and its tab lease) before execution. Err is the actionable busy message.
-    fn register(
-        &self,
-        kind: &str,
-        tab: TabId,
-        idem: Option<(String, String)>,
-    ) -> Result<(String, CancelToken), String> {
+    fn register(&self, kind: &str, tab: TabId, idem: Option<(String, String)>) -> Result<(String, CancelToken), String> {
         let mut inner = self.0.lock().unwrap();
         if let Some(owner) = inner.leases.get(&tab) {
-            return Err(format!(
-                "tab {tab} is busy: scrape job {owner} is running on it; wait for it with job_status or cancel it with job_cancel"
-            ));
+            return Err(format!("tab {tab} is busy: scrape job {owner} is running on it; wait for it with job_status or cancel it with job_cancel"));
         }
         while inner.jobs.len() >= MAX_REGISTRY {
             let Some(old) = inner.order.pop_front() else { break };
@@ -161,7 +152,8 @@ impl JobStore {
         }
         job.result = result;
         if let Some(tab) = tab
-            && inner.leases.get(&tab).is_some_and(|owner| owner == job_id) {
+            && inner.leases.get(&tab).is_some_and(|owner| owner == job_id)
+        {
             inner.leases.remove(&tab);
         }
     }
@@ -177,7 +169,8 @@ impl JobStore {
                 job.finished_at = Some(browse_core::time::iso(browse_core::time::now_ms()));
                 let tab = job.tab;
                 if let Some(tab) = tab
-                    && inner.leases.get(&tab).is_some_and(|owner| owner == job_id) {
+                    && inner.leases.get(&tab).is_some_and(|owner| owner == job_id)
+                {
                     inner.leases.remove(&tab);
                 }
                 Some(JobStatus::Cancelled.as_str())
@@ -223,11 +216,7 @@ impl JobStore {
             return None;
         }
         let job = inner.jobs.get(job_id)?;
-        if job.status == JobStatus::Completed {
-            job.result.clone()
-        } else {
-            None
-        }
+        if job.status == JobStatus::Completed { job.result.clone() } else { None }
     }
 
     #[cfg(test)]
@@ -267,9 +256,7 @@ async fn run_job<Fut>(
 where
     Fut: std::future::Future<Output = anyhow::Result<Value>> + Send + 'static,
 {
-    let (job_id, token) = store
-        .register(kind, tab, idem)
-        .map_err(|message| anyhow::anyhow!("{message}"))?;
+    let (job_id, token) = store.register(kind, tab, idem).map_err(|message| anyhow::anyhow!("{message}"))?;
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     if is_async {
         let spawned_store = store.clone();
@@ -305,10 +292,9 @@ where
 fn strings_arg(args: &Value, name: &str) -> anyhow::Result<Vec<String>> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| item.as_str().map(str::to_string).ok_or_else(|| anyhow::anyhow!("{name} must be strings")))
-            .collect(),
+        Some(Value::Array(items)) => {
+            items.iter().map(|item| item.as_str().map(str::to_string).ok_or_else(|| anyhow::anyhow!("{name} must be strings"))).collect()
+        }
         Some(_) => {
             bail_user!("{name} must be an array of strings");
         }
@@ -334,14 +320,7 @@ fn is_cancelled_or_timed_out(token: &CancelToken, deadline: Instant, label: &str
 }
 
 /// Evaluates in the tab's main frame (driver level: no eval-tool 100k cap), honoring cancel/deadline.
-async fn eval_json(
-    driver: &dyn TabDriver,
-    expression: &str,
-    world: World,
-    label: &str,
-    token: &CancelToken,
-    deadline: Instant,
-) -> anyhow::Result<Value> {
+async fn eval_json(driver: &dyn TabDriver, expression: &str, world: World, label: &str, token: &CancelToken, deadline: Instant) -> anyhow::Result<Value> {
     is_cancelled_or_timed_out(token, deadline, label)?;
     let frames = driver.frames().await?;
     let main = frames.first().ok_or_else(|| anyhow::anyhow!("the page has no main frame"))?.id.clone();
@@ -453,7 +432,8 @@ fn validate_css_selector(sel: &str, ctx: &str) -> anyhow::Result<()> {
         bail_user!("{ctx} invalid css selector {sel:?}: unclosed '('");
     }
     if let Some(last) = trimmed.chars().last()
-        && matches!(last, '>' | '+' | '~' | ',') {
+        && matches!(last, '>' | '+' | '~' | ',')
+    {
         bail_user!("{ctx} invalid css selector {sel:?}: trailing combinator or selector-list terminator {last:?}");
     }
     Ok(())
@@ -479,9 +459,9 @@ fn parse_extract(args: &Value) -> anyhow::Result<ExtractReq> {
                         bail_user!("fields: unknown key {key:?}; use name, selector, attr");
                     }
                 }
-                let name = arg_str(item, "name")?.filter(|text| !text.is_empty()).ok_or_else(|| {
-                    anyhow::Error::new(crate::UserError("fields[].name is required and must be non-empty".into()))
-                })?;
+                let name = arg_str(item, "name")?
+                    .filter(|text| !text.is_empty())
+                    .ok_or_else(|| anyhow::Error::new(crate::UserError("fields[].name is required and must be non-empty".into())))?;
                 if parsed.iter().any(|field: &FieldSpec| field.name == name) {
                     bail_user!("fields: duplicate name {name:?}");
                 }
@@ -537,8 +517,7 @@ fn parse_extract(args: &Value) -> anyhow::Result<ExtractReq> {
         required: strings_arg(args, "required")?,
         dedupe_key: arg_str(args, "dedupe_key")?.map(str::to_string),
         limit: arg_int(args, "limit", 1, MAX_ROWS as i64)?.unwrap_or(100) as usize,
-        max_bytes: arg_int(args, "max_bytes", 1, MAX_OUTPUT_BYTES as i64)?.unwrap_or(DEFAULT_OUTPUT_BYTES as i64)
-            as usize,
+        max_bytes: arg_int(args, "max_bytes", 1, MAX_OUTPUT_BYTES as i64)?.unwrap_or(DEFAULT_OUTPUT_BYTES as i64) as usize,
         world,
         timeout_ms: arg_int(args, "timeout_ms", 1, 120_000)?.unwrap_or(30_000) as u64,
         is_async: arg_bool(args, "async")?.unwrap_or(false),
@@ -564,11 +543,7 @@ fn validate_schema_subset(schema: &Value) -> anyhow::Result<()> {
                     }
                     _ => bail_user!("schema.type must be a string or array of strings"),
                 };
-                if types.is_empty()
-                    || types.iter().any(|kind| {
-                        !matches!(*kind, "object" | "array" | "string" | "number" | "integer" | "boolean" | "null")
-                    })
-                {
+                if types.is_empty() || types.iter().any(|kind| !matches!(*kind, "object" | "array" | "string" | "number" | "integer" | "boolean" | "null")) {
                     bail_user!("schema.type must be one of object/array/string/number/integer/boolean/null");
                 }
             }
@@ -598,11 +573,7 @@ fn norm_ws(text: &str) -> String {
 }
 
 fn trunc_chars(text: String, max: usize) -> (String, bool) {
-    if text.chars().count() <= max {
-        (text, false)
-    } else {
-        (text.chars().take(max).collect(), true)
-    }
+    if text.chars().count() <= max { (text, false) } else { (text.chars().take(max).collect(), true) }
 }
 
 fn normalize_value(value: Value) -> (Value, bool) {
@@ -657,29 +628,18 @@ struct Processed {
     cell_truncated: bool,
 }
 
-fn process_rows(
-    raw: Value,
-    limit: usize,
-    schema: Option<&Value>,
-    required: &[String],
-    dedupe_key: Option<&str>,
-) -> anyhow::Result<Processed> {
+fn process_rows(raw: Value, limit: usize, schema: Option<&Value>, required: &[String], dedupe_key: Option<&str>) -> anyhow::Result<Processed> {
     let Some(rows) = raw.as_array() else { bail_user!("extract source did not return a list of rows") };
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
-    let mut processed = Processed {
-        rows: Vec::new(),
-        dropped_schema: 0,
-        dropped_required: 0,
-        duplicates_removed: 0,
-        cell_truncated: false,
-    };
+    let mut processed = Processed { rows: Vec::new(), dropped_schema: 0, dropped_required: 0, duplicates_removed: 0, cell_truncated: false };
     for row in rows.iter().take(limit) {
         let (normalized, truncated) = normalize_value(row.clone());
         processed.cell_truncated |= truncated;
         let row = if normalized.is_object() { normalized } else { json!({ "text": normalized }) };
         if let Some(schema) = schema
-            && browse_core::schema_mismatch(schema, &row).is_some() {
+            && browse_core::schema_mismatch(schema, &row).is_some()
+        {
             processed.dropped_schema += 1;
             continue;
         }
@@ -711,12 +671,7 @@ fn unpack_rows(raw: &Value, errors_key: &str, label: &str) -> anyhow::Result<(Ve
         let errors = object
             .get(errors_key)
             .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .map(|item| item.as_str().map(str::to_string).unwrap_or_else(|| item.to_string()))
-                    .collect()
-            })
+            .map(|items| items.iter().map(|item| item.as_str().map(str::to_string).unwrap_or_else(|| item.to_string())).collect())
             .unwrap_or_default();
         return Ok((rows, errors));
     }
@@ -744,11 +699,7 @@ fn json_ld_rows(raw: &Value) -> anyhow::Result<(Vec<Value>, Vec<String>)> {
 fn css_rows(raw: &Value) -> anyhow::Result<(Vec<Value>, Vec<String>)> {
     let (rows, field_errors) = unpack_rows(raw, "field_errors", "css")?;
     if rows.is_empty() && !field_errors.is_empty() {
-        bail_user!(
-            "css: {} field selector(s) invalid (first: {}); fix fields[].selector and retry",
-            field_errors.len(),
-            field_errors[0]
-        )
+        bail_user!("css: {} field selector(s) invalid (first: {}); fix fields[].selector and retry", field_errors.len(), field_errors[0])
     }
     Ok((rows, field_errors))
 }
@@ -781,12 +732,7 @@ fn extract_expr(req: &ExtractReq) -> anyhow::Result<String> {
     let mut expr = String::from("(()=>{");
     match &req.source {
         Source::Css(selector) => {
-            expr.push_str(&format!(
-                "const sel={};const lim={};const fields={};const ferrs=[];",
-                lit(&json!(selector)),
-                req.limit,
-                fields
-            ));
+            expr.push_str(&format!("const sel={};const lim={};const fields={};const ferrs=[];", lit(&json!(selector)), req.limit, fields));
             expr.push_str(ROW_JS);
             // Chrome querySelector(All) error-recovers some invalid selectors (e.g. an
             // unbalanced quote) to 0 matches instead of throwing, so validate syntax with
@@ -823,12 +769,7 @@ async fn tab_has_filled_secret(ctx: &ToolContext, tab: TabId) -> bool {
 
 const EXTRACT_MAIN_REFUSAL: &str = "extract with world \"main\" is refused on a tab where fill_secret filled a secret: main-world script could transform the filled value past redaction. Use isolated-world extract instead.";
 
-async fn execute_extract(
-    ctx: &ToolContext,
-    req: &ExtractReq,
-    token: &CancelToken,
-    deadline: Instant,
-) -> anyhow::Result<Value> {
+async fn execute_extract(ctx: &ToolContext, req: &ExtractReq, token: &CancelToken, deadline: Instant) -> anyhow::Result<Value> {
     is_cancelled_or_timed_out(token, deadline, "extract")?;
     // G03: main-world extract is refused while a secret is registered, checked again at run time (an async
     // job may start after a fill that postdated the call-time check). The refusal precedes any page eval.
@@ -870,21 +811,13 @@ async fn execute_extract(
             "dropped_required": processed.dropped_required,
             "duplicates_removed": processed.duplicates_removed,
         });
-        if is_json_ld
-            && let Some(object) = out.as_object_mut() {
+        if is_json_ld && let Some(object) = out.as_object_mut() {
             object.insert("parse_errors".into(), json!(parse_errors.len()));
-            object.insert(
-                "parse_error_first".into(),
-                parse_errors.first().map_or(Value::Null, |first| json!(first)),
-            );
+            object.insert("parse_error_first".into(), parse_errors.first().map_or(Value::Null, |first| json!(first)));
         }
-        if is_css
-            && let Some(object) = out.as_object_mut() {
+        if is_css && let Some(object) = out.as_object_mut() {
             object.insert("field_errors".into(), json!(field_errors.len()));
-            object.insert(
-                "field_error_first".into(),
-                field_errors.first().map_or(Value::Null, |first| json!(first)),
-            );
+            object.insert("field_error_first".into(), field_errors.first().map_or(Value::Null, |first| json!(first)));
         }
         if let Some(registry) = &registry {
             registry.redact_value(&mut out);
@@ -940,7 +873,8 @@ fn cookies_json(headers: &[crate::redaction::Header], set_cookie: bool) -> Value
         let lower = header.name.to_ascii_lowercase();
         if set_cookie && lower == "set-cookie" {
             if let Some(pair) = header.value.split(';').next()
-                && let Some((name, value)) = pair.split_once('=') {
+                && let Some((name, value)) = pair.split_once('=')
+            {
                 cookies.push(json!({ "name": name.trim(), "value": value.trim() }));
             }
         } else if !set_cookie && lower == "cookie" {
@@ -958,14 +892,16 @@ fn query_json(url: &str) -> Value {
     let Some(query) = url.split_once('?').map(|(_, query)| query.split('#').next().unwrap_or("")) else {
         return json!([]);
     };
-    json!(query
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-        .map(|pair| {
-            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-            json!({ "name": name, "value": value })
-        })
-        .collect::<Vec<_>>())
+    json!(
+        query
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+                json!({ "name": name, "value": value })
+            })
+            .collect::<Vec<_>>()
+    )
 }
 
 fn entry_to_har(entry: &CapturedEntry) -> Value {
@@ -978,7 +914,8 @@ fn entry_to_har(entry: &CapturedEntry) -> Value {
         "queryString": query_json(&entry.request.url),
     });
     if let Some(body) = &entry.request.body
-        && let Some(text) = &body.text {
+        && let Some(text) = &body.text
+    {
         request["postData"] = json!({ "mimeType": body.mime_type, "text": text });
     }
     let response = match &entry.response {
@@ -1023,12 +960,7 @@ fn har_bytes(entries: &[CapturedEntry], seed: &[String]) -> anyhow::Result<(Vec<
     let mut har_entries: Vec<Value> = redacted.iter().map(entry_to_har).collect();
     let mut truncated = false;
     loop {
-        let first = har_entries
-            .first()
-            .and_then(|entry| entry.get("startedDateTime"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
+        let first = har_entries.first().and_then(|entry| entry.get("startedDateTime")).and_then(Value::as_str).unwrap_or("").to_string();
         let mut har = json!({
             "log": {
                 "version": "1.2",
@@ -1080,12 +1012,7 @@ where
     }
 }
 
-async fn execute_har(
-    ctx: &ToolContext,
-    req: &HarReq,
-    token: &CancelToken,
-    deadline: Instant,
-) -> anyhow::Result<Value> {
+async fn execute_har(ctx: &ToolContext, req: &HarReq, token: &CancelToken, deadline: Instant) -> anyhow::Result<Value> {
     is_cancelled_or_timed_out(token, deadline, "network_har")?;
     // Drain-before-export: a finished request is committed asynchronously (finalizer fetches bodies, then
     // pushes), so an immediate snapshot can silently miss it under load. Wait (bounded) for the capture to
@@ -1163,17 +1090,16 @@ fn parse_download(args: &Value) -> anyhow::Result<DownloadReq> {
     if url.is_some() == selector.is_some() {
         bail_user!("pass exactly one of url or selector");
     }
-    let path = arg_str(args, "path")?.filter(|text| !text.is_empty()).ok_or_else(|| {
-        anyhow::Error::new(crate::UserError("path is required: where to save the download".into()))
-    })?;
+    let path = arg_str(args, "path")?
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| anyhow::Error::new(crate::UserError("path is required: where to save the download".into())))?;
     Ok(DownloadReq {
         tab,
         url,
         selector,
         path: path.to_string(),
         overwrite: arg_bool(args, "overwrite")?.unwrap_or(false),
-        max_bytes: arg_int(args, "max_bytes", 1, MAX_DOWNLOAD_BYTES as i64)?.unwrap_or(MAX_DOWNLOAD_BYTES as i64)
-            as usize,
+        max_bytes: arg_int(args, "max_bytes", 1, MAX_DOWNLOAD_BYTES as i64)?.unwrap_or(MAX_DOWNLOAD_BYTES as i64) as usize,
         timeout_ms: arg_int(args, "timeout_ms", 1, 120_000)?.unwrap_or(30_000) as u64,
         is_async: arg_bool(args, "async")?.unwrap_or(false),
         idempotency_key: idem_arg(args)?,
@@ -1199,11 +1125,7 @@ fn resolve_url(tab_url: &str, input: &str) -> anyhow::Result<String> {
         let scheme = tab_url.split_once("://").map(|(scheme, _)| scheme).unwrap_or("https");
         return Ok(format!("{scheme}://{stripped}"));
     }
-    if input.starts_with('/') {
-        Ok(format!("{origin}{input}"))
-    } else {
-        Ok(format!("{origin}/{input}"))
-    }
+    if input.starts_with('/') { Ok(format!("{origin}{input}")) } else { Ok(format!("{origin}/{input}")) }
 }
 
 fn ensure_same_origin(tab_url: &str, resolved: &str) -> anyhow::Result<()> {
@@ -1223,26 +1145,10 @@ fn window_key(job_id: &str) -> String {
 
 async fn delete_window_buffer(driver: &dyn TabDriver, key: &str) {
     let expr = format!("(()=>{{delete window[{}];return true;}})()", lit(&json!(key)));
-    let _ = eval_json(
-        driver,
-        &expr,
-        World::Isolated,
-        "download cleanup",
-        &CancelToken::new(),
-        Instant::now() + Duration::from_secs(2),
-    )
-    .await;
+    let _ = eval_json(driver, &expr, World::Isolated, "download cleanup", &CancelToken::new(), Instant::now() + Duration::from_secs(2)).await;
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn execute_download(
-    ctx: &ToolContext,
-    req: &DownloadReq,
-    dest: &Path,
-    job_id: &str,
-    token: &CancelToken,
-    deadline: Instant,
-) -> anyhow::Result<Value> {
+async fn execute_download(ctx: &ToolContext, req: &DownloadReq, dest: &Path, job_id: &str, token: &CancelToken, deadline: Instant) -> anyhow::Result<Value> {
     is_cancelled_or_timed_out(token, deadline, "download")?;
     let driver = ctx.browser.tab_driver(req.tab).await?;
     let frames = driver.frames().await?;
@@ -1250,10 +1156,8 @@ async fn execute_download(
     let resolved = match (&req.url, &req.selector) {
         (Some(url), None) => resolve_url(&tab_url, url)?,
         (None, Some(selector)) => {
-            let expr = format!(
-                "(()=>{{const el=document.querySelector({});return el?(el.href||el.getAttribute('href')||null):null;}})()",
-                lit(&json!(selector))
-            );
+            let expr =
+                format!("(()=>{{const el=document.querySelector({});return el?(el.href||el.getAttribute('href')||null):null;}})()", lit(&json!(selector)));
             let href = eval_json(driver.as_ref(), &expr, World::Isolated, "download", token, deadline).await?;
             let Some(href) = href.as_str().filter(|text| !text.is_empty()) else {
                 bail_user!("selector {selector:?} matched no element with an href");
@@ -1540,17 +1444,15 @@ impl Tool for DownloadTool {
                     .map_err(|error| anyhow::anyhow!("download path check failed: {error}"))??;
                 let dest_label = dest.display().to_string();
                 if let Some(key) = &req.idempotency_key
-                    && let Some(mut prior) = self.store.idem_result(key, &dest_label) {
+                    && let Some(mut prior) = self.store.idem_result(key, &dest_label)
+                {
                     if let Some(object) = prior.as_object_mut() {
                         object.insert("idempotent_hit".into(), json!(true));
                     }
                     return crate::json_output(&prior);
                 }
                 if !req.overwrite && dest.exists() {
-                    bail_user!(
-                        "download destination {} already exists; pass overwrite=true or another path",
-                        dest.display()
-                    );
+                    bail_user!("download destination {} already exists; pass overwrite=true or another path", dest.display());
                 }
                 let tab = req.tab;
                 let timeout_ms = req.timeout_ms;
@@ -1572,9 +1474,7 @@ impl Tool for DownloadTool {
 }
 
 fn parse_job_id(args: &Value) -> anyhow::Result<String> {
-    let job_id = arg_str(args, "job_id")?.filter(|text| !text.is_empty()).ok_or_else(|| {
-        anyhow::Error::new(crate::UserError("job_id is required".into()))
-    })?;
+    let job_id = arg_str(args, "job_id")?.filter(|text| !text.is_empty()).ok_or_else(|| anyhow::Error::new(crate::UserError("job_id is required".into())))?;
     Ok(job_id.to_string())
 }
 
@@ -1606,9 +1506,7 @@ impl Tool for JobStatusTool {
                 match self.store.status_json(&job_id) {
                     Some(status) => crate::json_output(&status),
                     None => {
-                        bail_user!(
-                            "unknown job_id {job_id:?}; scrape jobs are kept in memory (last 128) and lost on relay restart — start a new job"
-                        );
+                        bail_user!("unknown job_id {job_id:?}; scrape jobs are kept in memory (last 128) and lost on relay restart — start a new job");
                     }
                 }
             }
@@ -1646,9 +1544,7 @@ impl Tool for JobCancelTool {
                 match self.store.cancel(&job_id) {
                     Some(status) => crate::json_output(&json!({ "job_id": job_id, "status": status })),
                     None => {
-                        bail_user!(
-                            "unknown job_id {job_id:?}; scrape jobs are kept in memory (last 128) and lost on relay restart — start a new job"
-                        );
+                        bail_user!("unknown job_id {job_id:?}; scrape jobs are kept in memory (last 128) and lost on relay restart — start a new job");
                     }
                 }
             }
@@ -1672,24 +1568,20 @@ mod tests {
         for chunk in b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".chunks(7) {
             hasher.update(chunk);
         }
-        assert_eq!(
-            hex(&hasher.finalize()),
-            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
-        );
-        assert_eq!(
-            sha256_hex(&vec![b'a'; 1_000_000]),
-            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
-        );
+        assert_eq!(hex(&hasher.finalize()), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+        assert_eq!(sha256_hex(&vec![b'a'; 1_000_000]), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
     }
 
     #[test]
     fn schema_subset_accepts_and_rejects_unknown_keywords() {
-        assert!(validate_schema_subset(&json!({
-            "type": "object",
-            "properties": { "name": { "type": "string" }, "tags": { "type": "array", "items": { "type": "integer" } } },
-            "required": ["name"],
-        }))
-        .is_ok());
+        assert!(
+            validate_schema_subset(&json!({
+                "type": "object",
+                "properties": { "name": { "type": "string" }, "tags": { "type": "array", "items": { "type": "integer" } } },
+                "required": ["name"],
+            }))
+            .is_ok()
+        );
         assert!(validate_schema_subset(&json!({ "type": "object", "format": "date" })).is_err(), "unknown keyword");
         assert!(validate_schema_subset(&json!({ "type": "object", "properties": { "n": { "minimum": 1 } } })).is_err());
         assert!(validate_schema_subset(&json!({ "type": "weird" })).is_err());
@@ -1756,13 +1648,7 @@ mod tests {
                 status: 200,
                 status_text: "OK".into(),
                 headers: vec![Header { name: "Content-Type".into(), value: "application/json".into() }],
-                body: Some(CapturedBody {
-                    size: Some(2),
-                    mime_type: "application/json".into(),
-                    text: Some("{}".into()),
-                    truncated: false,
-                    omitted: None,
-                }),
+                body: Some(CapturedBody { size: Some(2), mime_type: "application/json".into(), text: Some("{}".into()), truncated: false, omitted: None }),
             }),
             failure: None,
         };
@@ -1829,9 +1715,7 @@ mod tests {
     #[test]
     fn json_ld_rows_partial_all_invalid_and_empty() {
         // All-invalid: actionable error naming count + first parse message, never silent empty.
-        let err = json_ld_rows(&json!({ "rows": [], "parse_errors": ["Unexpected token } in JSON", "also bad"] }))
-            .unwrap_err()
-            .to_string();
+        let err = json_ld_rows(&json!({ "rows": [], "parse_errors": ["Unexpected token } in JSON", "also bad"] })).unwrap_err().to_string();
         assert!(err.contains("json_ld: 2 script(s) failed to parse"), "{err}");
         assert!(err.contains("Unexpected token } in JSON"), "{err}");
         // Partial: rows proceed, errors carried for the caller to report.
@@ -1891,13 +1775,7 @@ mod tests {
 
     #[test]
     fn css_selector_structure_valid_and_invalid() {
-        for valid in [
-            "input[value=\"x\"]",
-            "div > .a:hover",
-            ":not(.a, .b)",
-            "a[href^=\"https://x\"] > span::before",
-            "input[data-q=\"a\\\"b\"]",
-        ] {
+        for valid in ["input[value=\"x\"]", "div > .a:hover", ":not(.a, .b)", "a[href^=\"https://x\"] > span::before", "input[data-q=\"a\\\"b\"]"] {
             assert!(validate_css_selector(valid, "css").is_ok(), "valid: {valid:?}");
         }
         for (invalid, reason) in [
@@ -1955,12 +1833,14 @@ mod tests {
         .unwrap();
         assert!(matches!(req.source, Source::JsonLd));
         // Balanced-but-grammar-invalid passes Rust (JS layer catches it in-page).
-        assert!(parse_extract(&json!({
-            "tab": 1,
-            "css": ".item",
-            "fields": [{ "name": "f", "selector": "..foo" }],
-        }))
-        .is_ok());
+        assert!(
+            parse_extract(&json!({
+                "tab": 1,
+                "css": ".item",
+                "fields": [{ "name": "f", "selector": "..foo" }],
+            }))
+            .is_ok()
+        );
     }
 
     #[test]

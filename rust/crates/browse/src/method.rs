@@ -382,7 +382,9 @@ pub fn platform_binary(package: &Path, platform: &str) -> Option<PathBuf> {
     if cfg!(target_os = "linux") {
         names.push(platform.strip_suffix("-musl").map_or_else(|| format!("{platform}-musl"), str::to_owned));
     }
-    names.iter().find_map(|name| package.ancestors().map(|dir| dir.join("node_modules").join("@ephemeral").join(name).join("bin").join(EXECUTABLE)).find(|file| file.is_file()))
+    names.iter().find_map(|name| {
+        package.ancestors().map(|dir| dir.join("node_modules").join("@ephemeral").join(name).join("bin").join(EXECUTABLE)).find(|file| file.is_file())
+    })
 }
 
 /// Whether `package` is an @ephemeral/rowser package folder with the launcher.
@@ -425,7 +427,8 @@ fn package_install(exe: &Path, launcher: &Launcher) -> Option<Install> {
         // pnpm 11 keeps platform packages apart in its global store: find the global install that runs this binary.
         None => pnpm_store_home(exe).and_then(|homes| {
             homes.into_iter().find_map(|home| {
-                let entry = pnpm_globals(&home).into_iter().find(|entry| platform_binary(&canonical(entry), &platform).is_some_and(|b| canonical(&b) == exe))?;
+                let entry =
+                    pnpm_globals(&home).into_iter().find(|entry| platform_binary(&canonical(entry), &platform).is_some_and(|b| canonical(&b) == exe))?;
                 Some(Install::Global(Global { package: entry, platform: platform.clone(), manager: Manager::Pnpm { home }, launcher: launcher.clone() }))
             })
         }),
@@ -497,7 +500,9 @@ fn classify(package: &Path, platform: String, launcher: &Launcher) -> Install {
 /// The PNPM_HOMEs that may own `path` in pnpm 11's global virtual store (`<store>/v<n>/links/...`): the store's
 /// folder (the default store is PNPM_HOME/store), then PNPM_HOME and pnpm's default home.
 fn pnpm_store_home(path: &Path) -> Option<Vec<PathBuf>> {
-    let links = path.ancestors().find(|a| named(Some(a), "links") && a.parent().is_some_and(|v| named(v.parent(), "store") && v.file_name().is_some_and(|n| n.to_string_lossy().starts_with('v'))))?;
+    let links = path.ancestors().find(|a| {
+        named(Some(a), "links") && a.parent().is_some_and(|v| named(v.parent(), "store") && v.file_name().is_some_and(|n| n.to_string_lossy().starts_with('v')))
+    })?;
     let store = links.parent()?.parent()?;
     let mut homes = vec![store.parent()?.to_path_buf()];
     if let Some(home) = std::env::var_os("PNPM_HOME").filter(|h| !h.is_empty()) {
@@ -658,7 +663,11 @@ mod tests {
         cases.push(("bun", launcher, binary, "bun", Some("home/.bun".into()), Some(format!("{global}/node_modules/@ephemeral/rowser"))));
 
         // yarn global add (classic): its global folder with package.json and yarn.lock, hoisted.
-        for (case, folder) in [("yarn, XDG data", "home/.local/share/yarn/global"), ("yarn, ~/.config", "home/.config/yarn/global"), ("yarn, Windows", "home/AppData/Local/Yarn/Data/global")] {
+        for (case, folder) in [
+            ("yarn, XDG data", "home/.local/share/yarn/global"),
+            ("yarn, ~/.config", "home/.config/yarn/global"),
+            ("yarn, Windows", "home/AppData/Local/Yarn/Data/global"),
+        ] {
             tree.file(&format!("{folder}/package.json"), "{}");
             tree.file(&format!("{folder}/yarn.lock"), "");
             let launcher = tree.package(&format!("{folder}/node_modules/@ephemeral/rowser"));
@@ -673,7 +682,14 @@ mod tests {
         tree.link(&format!("{store}/@ephemeral+rowser@{V}/node_modules/@ephemeral/{P}"), &format!("../../../@ephemeral+{P}@{V}/node_modules/@ephemeral/{P}"));
         tree.link("pnpm10/global/5/node_modules/@ephemeral/rowser", &format!("../../.pnpm/@ephemeral+rowser@{V}/node_modules/@ephemeral/rowser"));
         cases.push(("pnpm 10", launcher, binary.clone(), "pnpm", Some("pnpm10".into()), Some("pnpm10/global/5/node_modules/@ephemeral/rowser".into())));
-        cases.push(("pnpm 10, older launcher", PathBuf::new(), binary, "pnpm", Some("pnpm10".into()), Some("pnpm10/global/5/node_modules/@ephemeral/rowser".into())));
+        cases.push((
+            "pnpm 10, older launcher",
+            PathBuf::new(),
+            binary,
+            "pnpm",
+            Some("pnpm10".into()),
+            Some("pnpm10/global/5/node_modules/@ephemeral/rowser".into()),
+        ));
 
         // pnpm 9 and earlier: global/5/node_modules/.pnpm.
         let store = "pnpm9/global/5/node_modules/.pnpm";
@@ -682,7 +698,14 @@ mod tests {
         tree.link(&format!("{store}/@ephemeral+rowser@{V}/node_modules/@ephemeral/{P}"), &format!("../../../@ephemeral+{P}@{V}/node_modules/@ephemeral/{P}"));
         tree.link("pnpm9/global/5/node_modules/@ephemeral/rowser", &format!("../.pnpm/@ephemeral+rowser@{V}/node_modules/@ephemeral/rowser"));
         cases.push(("pnpm 9", launcher, binary.clone(), "pnpm", Some("pnpm9".into()), Some("pnpm9/global/5/node_modules/@ephemeral/rowser".into())));
-        cases.push(("pnpm 9, older launcher", PathBuf::new(), binary, "pnpm", Some("pnpm9".into()), Some("pnpm9/global/5/node_modules/@ephemeral/rowser".into())));
+        cases.push((
+            "pnpm 9, older launcher",
+            PathBuf::new(),
+            binary,
+            "pnpm",
+            Some("pnpm9".into()),
+            Some("pnpm9/global/5/node_modules/@ephemeral/rowser".into()),
+        ));
 
         // pnpm 11: the global virtual store in $PNPM_HOME/store/v11/links, linked from global/v11/<install>, which a
         // stable alias names; the platform package is a sibling link to its own store folder.
@@ -691,7 +714,10 @@ mod tests {
         let launcher = tree.package(&package);
         let binary = tree.platform(&format!("{links}/{P}/{V}/bbb/node_modules/@ephemeral/{P}"));
         tree.link(&format!("{links}/rowser/{V}/aaa/node_modules/@ephemeral/{P}"), &format!("../../../../../{P}/{V}/bbb/node_modules/@ephemeral/{P}"));
-        tree.link("pnpm11/global/v11/3ee71c-1a1dd/node_modules/@ephemeral/rowser", &format!("../../../../../store/v11/links/@ephemeral/rowser/{V}/aaa/node_modules/@ephemeral/rowser"));
+        tree.link(
+            "pnpm11/global/v11/3ee71c-1a1dd/node_modules/@ephemeral/rowser",
+            &format!("../../../../../store/v11/links/@ephemeral/rowser/{V}/aaa/node_modules/@ephemeral/rowser"),
+        );
         tree.link("pnpm11/global/v11/770e7348", "3ee71c-1a1dd");
         let alias = "pnpm11/global/v11/770e7348/node_modules/@ephemeral/rowser";
         cases.push(("pnpm 11", launcher, binary.clone(), "pnpm", Some("pnpm11".into()), Some(alias.into())));
@@ -741,7 +767,10 @@ mod tests {
         assert_eq!(detect(&installed, &Launcher::default(), &installed), Install::Binary(installed.clone()));
         tree.file("checkout/rust/Cargo.toml", "");
         assert_eq!(detect(&tree.file("checkout/rust/target/debug/rowser", ""), &Launcher::default(), &installed), Install::Checkout);
-        assert_eq!(detect(&tree.file("checkout/rust/target/x86_64-unknown-linux-musl/release/rowser", ""), &Launcher::default(), &installed), Install::Checkout);
+        assert_eq!(
+            detect(&tree.file("checkout/rust/target/x86_64-unknown-linux-musl/release/rowser", ""), &Launcher::default(), &installed),
+            Install::Checkout
+        );
         assert_eq!(detect(&tree.file("Downloads/rowser", ""), &Launcher::default(), &installed), Install::Other);
         // A launcher that isn't the one running this binary (an inherited variable) doesn't make it a package's.
         let launcher = tree.package("usr/lib/node_modules/@ephemeral/rowser");
@@ -786,7 +815,21 @@ mod tests {
         let npm = global(Manager::Npm { prefix: "/p".into() }, Launcher::default());
         let command = npm.command("0.2.0", Some("http://r"));
         assert_eq!(command.get_program(), shim("npm").as_str());
-        assert_eq!(args(&command), ["install", "--global", "--prefix", "/p", "--no-fund", "--no-audit", "--no-update-notifier", "@ephemeral/rowser@0.2.0", "--registry=http://r", "--@ephemeral:registry=http://r"]);
+        assert_eq!(
+            args(&command),
+            [
+                "install",
+                "--global",
+                "--prefix",
+                "/p",
+                "--no-fund",
+                "--no-audit",
+                "--no-update-notifier",
+                "@ephemeral/rowser@0.2.0",
+                "--registry=http://r",
+                "--@ephemeral:registry=http://r"
+            ]
+        );
 
         // bun: the bun that ran the launcher, else the bun folder's own, else PATH; always into that folder.
         let root = tree.path(".bun");
@@ -831,7 +874,20 @@ mod tests {
         let yarn = global(Manager::Yarn { folder: folder.clone() }, Launcher::default());
         let command = yarn.command("0.2.0", Some("http://r"));
         assert_eq!(command.get_program(), shim("yarn").as_str());
-        assert_eq!(args(&command), ["global", "add", "@ephemeral/rowser@0.2.0", "--global-folder", folder.to_str().unwrap(), "--non-interactive", "--no-progress", "--registry", "http://r"]);
+        assert_eq!(
+            args(&command),
+            [
+                "global",
+                "add",
+                "@ephemeral/rowser@0.2.0",
+                "--global-folder",
+                folder.to_str().unwrap(),
+                "--non-interactive",
+                "--no-progress",
+                "--registry",
+                "http://r"
+            ]
+        );
 
         // volta: VOLTA_HOME's volta.
         let home = tree.path(".volta");

@@ -20,18 +20,13 @@ impl Token {
     pub(crate) fn parse(token: &str) -> Option<Token> {
         if let Some(rest) = token.strip_prefix("n:") {
             return match rest.split_once(':') {
-                Some((shared, handle)) if !shared.is_empty() && !handle.is_empty() => {
-                    Some(Token::Node { shared: shared.into(), handle: Some(handle.into()) })
-                }
+                Some((shared, handle)) if !shared.is_empty() && !handle.is_empty() => Some(Token::Node { shared: shared.into(), handle: Some(handle.into()) }),
                 Some(_) => None,
                 None if !rest.is_empty() => Some(Token::Node { shared: rest.into(), handle: None }),
                 None => None,
             };
         }
-        token
-            .strip_prefix("o:")
-            .filter(|handle| !handle.is_empty())
-            .map(|handle| Token::Object { handle: handle.into() })
+        token.strip_prefix("o:").filter(|handle| !handle.is_empty()).map(|handle| Token::Object { handle: handle.into() })
     }
 
     pub(crate) fn encode(&self) -> String {
@@ -143,11 +138,9 @@ fn decode_inner(value: &Value, seen: &mut HashMap<String, Value>) -> Value {
         "bigint" => inner.and_then(Value::as_str).map(|v| json!(v)).unwrap_or(Value::Null),
         "date" => inner.cloned().unwrap_or(Value::Null),
         "regexp" => match inner {
-            Some(regexp) => json!(format!(
-                "/{}/{}",
-                regexp.get("pattern").and_then(Value::as_str).unwrap_or(""),
-                regexp.get("flags").and_then(Value::as_str).unwrap_or("")
-            )),
+            Some(regexp) => {
+                json!(format!("/{}/{}", regexp.get("pattern").and_then(Value::as_str).unwrap_or(""), regexp.get("flags").and_then(Value::as_str).unwrap_or("")))
+            }
             None => Value::Null,
         },
         "array" | "set" | "nodelist" | "htmlcollection" => match inner.and_then(Value::as_array) {
@@ -210,13 +203,7 @@ fn decode_inner(value: &Value, seen: &mut HashMap<String, Value>) -> Value {
 }
 
 /// Reads a `script.evaluate` / `script.callFunction` result.
-pub(crate) fn parse_result(
-    result: &Value,
-    frame: &FrameId,
-    world: World,
-    document: DocumentId,
-    returns: Returns,
-) -> Result<Evaluated, Box<JsError>> {
+pub(crate) fn parse_result(result: &Value, frame: &FrameId, world: World, document: DocumentId, returns: Returns) -> Result<Evaluated, Box<JsError>> {
     if result.get("type").and_then(Value::as_str) == Some("exception") {
         return Err(Box::new(js_error(&result["exceptionDetails"])));
     }
@@ -242,11 +229,7 @@ pub(crate) fn js_error(details: &Value) -> JsError {
     let text = details.get("text").and_then(Value::as_str).unwrap_or("").to_string();
     let exception = &details["exception"];
     let is_error = exception.get("type").and_then(Value::as_str) == Some("error");
-    let frames: Vec<Value> = details
-        .pointer("/stackTrace/callFrames")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+    let frames: Vec<Value> = details.pointer("/stackTrace/callFrames").and_then(Value::as_array).cloned().unwrap_or_default();
     let message = if is_error {
         if text.is_empty() { "the page threw an exception".to_string() } else { text.clone() }
     } else if exception.get("type").and_then(Value::as_str) == Some("undefined") {
@@ -277,21 +260,14 @@ pub(crate) fn js_error(details: &Value) -> JsError {
     let (line, column) = if is_compile_syntax_error {
         (None, None)
     } else {
-        (
-            details.get("lineNumber").and_then(Value::as_i64),
-            details.get("columnNumber").and_then(Value::as_i64),
-        )
+        (details.get("lineNumber").and_then(Value::as_i64), details.get("columnNumber").and_then(Value::as_i64))
     };
     JsError {
         name,
         message,
         stack,
         thrown: (!is_error).then(|| to_json(exception)),
-        url: frames
-            .first()
-            .and_then(|frame| frame.get("url").and_then(Value::as_str))
-            .filter(|url| !url.is_empty())
-            .map(str::to_string),
+        url: frames.first().and_then(|frame| frame.get("url").and_then(Value::as_str)).filter(|url| !url.is_empty()).map(str::to_string),
         line,
         column,
         is_compile_syntax_error,
@@ -333,20 +309,26 @@ mod tests {
         let decode = |raw: &str| to_json(&serde_json::from_str(raw).unwrap());
         assert_eq!(decode(r#"{"type":"undefined"}"#), Value::Null);
         assert_eq!(
-            decode(r#"{"type":"array","value":[{"type":"number","value":"NaN"},{"type":"number","value":"-0"},{"type":"number","value":"Infinity"},{"type":"number","value":"-Infinity"},{"type":"number","value":1.5},{"type":"undefined"}]}"#),
+            decode(
+                r#"{"type":"array","value":[{"type":"number","value":"NaN"},{"type":"number","value":"-0"},{"type":"number","value":"Infinity"},{"type":"number","value":"-Infinity"},{"type":"number","value":1.5},{"type":"undefined"}]}"#
+            ),
             json!([null, 0, null, null, 1.5, null])
         );
         assert_eq!(decode(r#"{"type":"bigint","value":"10"}"#), json!("10"));
         assert_eq!(decode(r#"{"type":"date","value":"1970-01-01T00:00:00.000Z"}"#), json!("1970-01-01T00:00:00.000Z"));
         assert_eq!(decode(r#"{"type":"regexp","value":{"pattern":"a+","flags":"gi"}}"#), json!("/a+/gi"));
         assert_eq!(
-            decode(r#"{"type":"map","value":[["a",{"type":"number","value":1}],[{"type":"object","value":[["x",{"type":"number","value":1}]]},{"type":"number","value":2}]]}"#),
+            decode(
+                r#"{"type":"map","value":[["a",{"type":"number","value":1}],[{"type":"object","value":[["x",{"type":"number","value":1}]]},{"type":"number","value":2}]]}"#
+            ),
             json!([["a", 1], [{ "x": 1 }, 2]])
         );
         assert_eq!(decode(r#"{"type":"map","value":[["a",{"type":"number","value":1}]]}"#), json!({ "a": 1 }));
         assert_eq!(decode(r#"{"type":"set","value":[{"type":"number","value":1},{"type":"string","value":"a"}]}"#), json!([1, "a"]));
         assert_eq!(
-            decode(r#"{"type":"object","value":[["f",{"type":"function"}],["s",{"type":"symbol"}],["u",{"type":"undefined"}],["n",{"type":"null"}],["k y",{"type":"number","value":1}]]}"#),
+            decode(
+                r#"{"type":"object","value":[["f",{"type":"function"}],["s",{"type":"symbol"}],["u",{"type":"undefined"}],["n",{"type":"null"}],["k y",{"type":"number","value":1}]]}"#
+            ),
             json!({ "n": null, "k y": 1 })
         );
         for opaque in ["node", "window", "error", "typedarray", "arraybuffer", "promise", "proxy", "weakmap"] {
@@ -358,11 +340,15 @@ mod tests {
         );
         // The same array twice: Firefox serializes it in full once, then only by its internalId.
         assert_eq!(
-            decode(r#"{"type":"array","value":[{"type":"object","internalId":"7","value":[["keys",{"type":"array","internalId":"8","value":[{"type":"string","value":"a"}]}]]},{"type":"object","value":[["keys",{"type":"array","internalId":"8"}]]},{"type":"object","internalId":"7"}]}"#),
+            decode(
+                r#"{"type":"array","value":[{"type":"object","internalId":"7","value":[["keys",{"type":"array","internalId":"8","value":[{"type":"string","value":"a"}]}]]},{"type":"object","value":[["keys",{"type":"array","internalId":"8"}]]},{"type":"object","internalId":"7"}]}"#
+            ),
             json!([{ "keys": ["a"] }, { "keys": ["a"] }, { "keys": ["a"] }])
         );
         assert_eq!(
-            decode(r#"{"type":"object","value":[["el",{"type":"node","sharedId":"x","value":{"nodeType":1}}],["list",{"type":"nodelist","value":[{"type":"node","sharedId":"y"}]}]]}"#),
+            decode(
+                r#"{"type":"object","value":[["el",{"type":"node","sharedId":"x","value":{"nodeType":1}}],["list",{"type":"nodelist","value":[{"type":"node","sharedId":"y"}]}]]}"#
+            ),
             json!({ "el": {}, "list": [{}] })
         );
     }
@@ -416,16 +402,21 @@ mod tests {
         assert!(!error.stack.as_deref().unwrap().starts_with("at "));
         assert!(!error.is_compile_syntax_error);
 
-        let syntax = js_error(&json!({ "columnNumber": 39, "lineNumber": 305, "text": "SyntaxError: expected expression, got '*'", "exception": { "type": "error" }, "stackTrace": { "callFrames": [] } }));
+        let syntax = js_error(
+            &json!({ "columnNumber": 39, "lineNumber": 305, "text": "SyntaxError: expected expression, got '*'", "exception": { "type": "error" }, "stackTrace": { "callFrames": [] } }),
+        );
         assert!(syntax.is_compile_syntax_error);
         assert_eq!((syntax.line, syntax.column), (None, None));
         assert_eq!(syntax.name.as_deref(), Some("SyntaxError"));
-        let runtime_syntax = js_error(&json!({ "text": "SyntaxError: JSON.parse: bad", "exception": { "type": "error" }, "stackTrace": { "callFrames": [{ "url": "u", "lineNumber": 0, "columnNumber": 5 }] } }));
+        let runtime_syntax = js_error(
+            &json!({ "text": "SyntaxError: JSON.parse: bad", "exception": { "type": "error" }, "stackTrace": { "callFrames": [{ "url": "u", "lineNumber": 0, "columnNumber": 5 }] } }),
+        );
         assert!(!runtime_syntax.is_compile_syntax_error);
 
         assert_eq!(js_error(&json!({ "text": "null", "exception": { "type": "null" } })).message, "threw null");
         assert_eq!(js_error(&json!({ "text": "undefined", "exception": { "type": "undefined" } })).message, "threw undefined");
-        let object = js_error(&json!({ "text": "[object Object]", "exception": { "type": "object", "value": [["custom", { "type": "number", "value": 1 }]] } }));
+        let object =
+            js_error(&json!({ "text": "[object Object]", "exception": { "type": "object", "value": [["custom", { "type": "number", "value": 1 }]] } }));
         assert_eq!(object.message, r#"threw {"custom":1}"#);
         assert_eq!(object.thrown, Some(json!({ "custom": 1 })));
         assert_eq!(object.name, None);

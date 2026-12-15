@@ -27,8 +27,25 @@ const WORKER_IDLE_TTL: Duration = Duration::from_secs(30);
 const RUNTIME_REUSE_LIMIT: i64 = 16 * 1024 * 1024;
 /// The globals the code gets, in the order of the wrapper's parameters (the prelude returns them in this order).
 pub const GLOBALS: &[&str] = &[
-    "console", "browser", "context", "page", "state", "browse", "files", "snapshot", "ariaSnapshot", "ref", "handoff", "demonstrate",
-    "screenshotWithLabels", "screenshotDiff", "network", "pageConsole", "webmcp", "fillInput", "fillInputs",
+    "console",
+    "browser",
+    "context",
+    "page",
+    "state",
+    "browse",
+    "files",
+    "snapshot",
+    "ariaSnapshot",
+    "ref",
+    "handoff",
+    "demonstrate",
+    "screenshotWithLabels",
+    "screenshotDiff",
+    "network",
+    "pageConsole",
+    "webmcp",
+    "fillInput",
+    "fillInputs",
 ];
 
 pub enum ToHost {
@@ -165,7 +182,13 @@ fn stopped(message: impl Into<String>) -> Finished {
     Finished { report: None, stopped: Some(message.into()), state: None }
 }
 
-fn run_on(cached_runtime: &mut Option<Runtime>, job: Job, host: &UnboundedSender<ToHost>, settles: mpsc::Receiver<Settle>, cancel: &Arc<AtomicBool>) -> Finished {
+fn run_on(
+    cached_runtime: &mut Option<Runtime>,
+    job: Job,
+    host: &UnboundedSender<ToHost>,
+    settles: mpsc::Receiver<Settle>,
+    cancel: &Arc<AtomicBool>,
+) -> Finished {
     let runtime = match cached_runtime.take() {
         Some(rt) => rt,
         None => match Runtime::new() {
@@ -234,21 +257,19 @@ fn run_in_runtime(runtime: &Runtime, job: Job, host: &UnboundedSender<ToHost>, s
             options.filename = Some("browse-prelude.js".into());
             options
         };
-        let prelude: Function = ctx.eval_with_options(PRELUDE, options()).map_err(|e| format!("prelude failed: {}", caught(&ctx, e)))?;
-        let api: Object = prelude
-            .call((host_object, config.to_string(), job.state.clone()))
-            .map_err(|e| format!("prelude failed: {}", caught(&ctx, e)))?;
-        let settle: Function = api.get("settle").map_err(|e| e.to_string())?;
-        let start: Function = api.get("start").map_err(|e| e.to_string())?;
-        let fail: Function = api.get("fail").map_err(|e| e.to_string())?;
-        let save: Function = api.get("saveState").map_err(|e| e.to_string())?;
+        let prelude: Function<'_> = ctx.eval_with_options(PRELUDE, options()).map_err(|e| format!("prelude failed: {}", caught(&ctx, e)))?;
+        let api: Object<'_> = prelude.call((host_object, config.to_string(), job.state.clone())).map_err(|e| format!("prelude failed: {}", caught(&ctx, e)))?;
+        let settle: Function<'_> = api.get("settle").map_err(|e| e.to_string())?;
+        let start: Function<'_> = api.get("start").map_err(|e| e.to_string())?;
+        let fail: Function<'_> = api.get("fail").map_err(|e| e.to_string())?;
+        let save: Function<'_> = api.get("saveState").map_err(|e| e.to_string())?;
         shared.slice.set(Instant::now());
         match compile(&ctx, &job.code) {
             Ok(function) => {
-                let _: rquickjs::Result<JsValue> = start.call((function,));
+                let _: rquickjs::Result<JsValue<'_>> = start.call((function,));
             }
             Err(error) => {
-                let _: rquickjs::Result<JsValue> = fail.call((error,));
+                let _: rquickjs::Result<JsValue<'_>> = fail.call((error,));
             }
         }
         Ok((Persistent::save(&ctx, settle), Persistent::save(&ctx, save)))
@@ -305,7 +326,9 @@ fn run_in_runtime(runtime: &Runtime, job: Job, host: &UnboundedSender<ToHost>, s
             let state = save_state(&context);
             return Finished {
                 report: None,
-                stopped: Some("The code is waiting on a promise that nothing will ever settle (no browse call or timer is pending), so execute ended it.".into()),
+                stopped: Some(
+                    "The code is waiting on a promise that nothing will ever settle (no browse call or timer is pending), so execute ended it.".into(),
+                ),
                 state,
             };
         }
@@ -322,7 +345,7 @@ fn run_in_runtime(runtime: &Runtime, job: Job, host: &UnboundedSender<ToHost>, s
                 Ok(value) => (true, value.to_string()),
                 Err(error) => (false, Value::String(error).to_string()),
             };
-            let _: rquickjs::Result<JsValue> = settle.call((message.id as f64, ok, json));
+            let _: rquickjs::Result<JsValue<'_>> = settle.call((message.id as f64, ok, json));
         });
     }
     let report = shared.report.borrow_mut().take();
@@ -342,12 +365,12 @@ fn compile<'js>(ctx: &Ctx<'js>, code: &str) -> Result<Function<'js>, JsValue<'js
         options
     };
     let expression = format!("(async function ({params}) {{ \"use strict\"; return await ({trimmed}\n) }})");
-    if let Ok(function) = ctx.eval_with_options::<Function, _>(expression, options()) {
+    if let Ok(function) = ctx.eval_with_options::<Function<'_>, _>(expression, options()) {
         return Ok(function);
     }
     let _ = ctx.catch();
     let statements = format!("(async function ({params}) {{ \"use strict\"; {code}\n}})");
-    match ctx.eval_with_options::<Function, _>(statements, options()) {
+    match ctx.eval_with_options::<Function<'_>, _>(statements, options()) {
         Ok(function) => Ok(function),
         Err(_) => Err(ctx.catch()),
     }

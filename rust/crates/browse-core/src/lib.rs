@@ -17,14 +17,12 @@ pub mod time;
 pub use sha256::sha256_hex;
 
 pub use driver::{
-    Arg, BodyKind, BrowserDriver, BrowserEvent, CallOptions, CaptureDriver, CloseReason, ConsoleEntry, ConsoleEvent,
-    Dialog, DialogKind, DocumentId, DragOutcome, DriverError, DriverInfo, DriverResult, Emulation, Eval, Evaluated,
-    FileChooser, FileChooserArm, Frame, FrameId, Geolocation, GuardedTabDriver, Image, ImageFormat, JsError, KeyEvent,
-    LoadState, MediaFeature, MediaOverride, Modifiers, MouseButton, NavigationError, NavigationErrorKind, NavigationId,
+    Arg, BodyKind, BrowserDriver, BrowserEvent, CallOptions, CaptureDriver, CloseReason, ConsoleEntry, ConsoleEvent, Dialog, DialogKind, DocumentId,
+    DragOutcome, DriverError, DriverInfo, DriverResult, Emulation, Eval, Evaluated, FileChooser, FileChooserArm, Frame, FrameId, Geolocation, GuardedTabDriver,
+    Image, ImageFormat, JsError, KeyEvent, LoadState, MediaFeature, MediaOverride, Modifiers, MouseButton, NavigationError, NavigationErrorKind, NavigationId,
     NetQuiet, NetQuietDisarm, NetworkEvent, NetworkOptions, NetworkRequest, PageEvent, PdfOptions, PointerEvent, PointerStep, Realm, Receiver, Rect, RemoteRef,
-    RequestId,
-    ResponseHead, Returns, Screencast, ScreencastFrame, ScreencastOptions, Screenshot, ScreenshotArea, Subscription,
-    TabDriver, TabPolicy, TargetId, Viewport, ViewportOverride, WindowPlacement, World, is_fragment_change, order_frames,
+    RequestId, ResponseHead, Returns, Screencast, ScreencastFrame, ScreencastOptions, Screenshot, ScreenshotArea, Subscription, TabDriver, TabPolicy, TargetId,
+    Viewport, ViewportOverride, WindowPlacement, World, is_fragment_change, order_frames,
 };
 
 use std::any::{Any, TypeId};
@@ -356,12 +354,13 @@ pub mod secrets {
     fn forms_of(value: &str) -> Vec<String> {
         let mut forms = vec![value.to_string()];
         if let Ok(json) = serde_json::to_string(value)
-            && json.len() >= 2 {
-                let inner = json[1..json.len() - 1].to_string();
-                if inner != value {
-                    forms.push(inner);
-                }
+            && json.len() >= 2
+        {
+            let inner = json[1..json.len() - 1].to_string();
+            if inner != value {
+                forms.push(inner);
             }
+        }
         let encoded = encode_uri_component(value);
         if encoded != value {
             forms.push(encoded);
@@ -456,11 +455,7 @@ impl TabOptions {
             Some(Value::Array(items)) => Some(
                 items
                     .iter()
-                    .map(|v| {
-                        v.as_str()
-                            .map(str::to_string)
-                            .ok_or_else(|| anyhow::anyhow!("allowedOrigins must be an array of strings"))
-                    })
+                    .map(|v| v.as_str().map(str::to_string).ok_or_else(|| anyhow::anyhow!("allowedOrigins must be an array of strings")))
                     .collect::<anyhow::Result<Vec<_>>>()?,
             ),
             Some(_) => anyhow::bail!("allowedOrigins must be an array of strings"),
@@ -733,9 +728,7 @@ pub fn tab_argument(value: &Value) -> anyhow::Result<TabArg> {
         },
         Value::String(text) => {
             if !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit()) {
-                let tab = text
-                    .parse::<TabId>()
-                    .map_err(|_| anyhow::anyhow!("tab id {text} is too large; browse's tab ids are 64-bit integers"))?;
+                let tab = text.parse::<TabId>().map_err(|_| anyhow::anyhow!("tab id {text} is too large; browse's tab ids are 64-bit integers"))?;
                 return Ok(TabArg::Id(tab));
             }
             let chosen = text.trim();
@@ -746,7 +739,9 @@ pub fn tab_argument(value: &Value) -> anyhow::Result<TabArg> {
                 anyhow::bail!("tab id {text:?} has spaces around it; pass the digits only");
             }
             if !valid_chosen_id(chosen) {
-                anyhow::bail!("tab must be a numeric tab id (from navigate or tabs) or a chosen id like `work-mail` (lowercase letters, digits and dashes, starting with a letter), not {text:?}");
+                anyhow::bail!(
+                    "tab must be a numeric tab id (from navigate or tabs) or a chosen id like `work-mail` (lowercase letters, digits and dashes, starting with a letter), not {text:?}"
+                );
             }
             Ok(TabArg::Chosen(chosen.to_string()))
         }
@@ -761,18 +756,16 @@ fn invalid_tab_id(value: &Value) -> anyhow::Error {
 pub fn tab_arg(value: &Value) -> anyhow::Result<TabId> {
     match tab_argument(value)? {
         TabArg::Id(tab) => Ok(tab),
-        TabArg::Chosen(chosen) => anyhow::bail!("`{chosen}` is a chosen tab id, and only the relay can resolve it to a tab; pass the numeric id navigate or tabs returned"),
+        TabArg::Chosen(chosen) => {
+            anyhow::bail!("`{chosen}` is a chosen tab id, and only the relay can resolve it to a tab; pass the numeric id navigate or tabs returned")
+        }
     }
 }
 
 pub fn valid_chosen_id(value: &str) -> bool {
     let bytes = value.as_bytes();
     let Some(first) = bytes.first() else { return false };
-    bytes.len() <= 64
-        && first.is_ascii_lowercase()
-        && bytes[1..]
-            .iter()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
+    bytes.len() <= 64 && first.is_ascii_lowercase() && bytes[1..].iter().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || *byte == b'-')
 }
 
 pub fn tab_schema() -> Value {
@@ -785,8 +778,14 @@ pub fn tab_schema() -> Value {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Content {
-    Text { text: String },
-    Image { data: String, #[serde(rename = "mimeType")] mime_type: String },
+    Text {
+        text: String,
+    },
+    Image {
+        data: String,
+        #[serde(rename = "mimeType")]
+        mime_type: String,
+    },
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -844,9 +843,7 @@ pub const SESSION_META_KEY: &str = "ai.opencode/sessionID";
 /// Whether `value` is a session id either side may trust: `[A-Za-z0-9._:-]{1,256}` and nothing else (no spaces,
 /// controls, slashes or non-ASCII). Absent or invalid ids are ignored, never an error.
 pub fn valid_session_id(value: &str) -> bool {
-    !value.is_empty()
-        && value.len() <= 256
-        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
+    !value.is_empty() && value.len() <= 256 && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
 }
 
 /// `value` as a session id, when it is one; None (absent/invalid) means the caller has no session.
@@ -880,7 +877,9 @@ mod tests {
             assert!(valid_session_id(good), "{good:?}");
             assert_eq!(claimed_session_id(Some(good)).as_deref(), Some(good));
         }
-        for bad in ["", " has space", "trailing ", "bad/slash", "bad+plus", "bad\r\nX: 1", "bad\ttab", "bad\nline", "bad\u{1}ctl", "snowman-☃", &"a".repeat(257)] {
+        for bad in
+            ["", " has space", "trailing ", "bad/slash", "bad+plus", "bad\r\nX: 1", "bad\ttab", "bad\nline", "bad\u{1}ctl", "snowman-☃", &"a".repeat(257)]
+        {
             assert!(!valid_session_id(bad), "{bad:?} must not be a session id");
             assert_eq!(claimed_session_id(Some(bad)), None, "{bad:?}");
         }

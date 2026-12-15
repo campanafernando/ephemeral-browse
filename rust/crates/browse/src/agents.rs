@@ -135,7 +135,8 @@ pub fn locations(opencode_config: &Path, opencode_binary: Option<&Path>) -> Vec<
     } else {
         config.clone()
     };
-    let app = |name: &str| cfg!(target_os = "macos") && [PathBuf::from("/Applications"), at("Applications")].iter().any(|d| d.join(format!("{name}.app")).exists());
+    let app =
+        |name: &str| cfg!(target_os = "macos") && [PathBuf::from("/Applications"), at("Applications")].iter().any(|d| d.join(format!("{name}.app")).exists());
     let first = |files: Vec<PathBuf>| files.iter().find(|f| f.exists()).cloned().unwrap_or_else(|| files[0].clone());
     let found = |bin: Option<&str>, bundle: Option<&str>, file: &Path, dirs: &[PathBuf]| {
         bin.is_some_and(|b| on_path(b).is_some()) || bundle.is_some_and(app) || file.exists() || dirs.iter().any(|d| d.exists())
@@ -173,11 +174,19 @@ pub fn locations(opencode_config: &Path, opencode_binary: Option<&Path>) -> Vec<
         warp_dirs.push(support.join("warp/Warp"));
     }
     vec![
-        Location { name: "opencode", file: opencode_config.to_path_buf(), installed: opencode_binary.is_some() || app("OpenCode") || config.join("opencode").exists() },
+        Location {
+            name: "opencode",
+            file: opencode_config.to_path_buf(),
+            installed: opencode_binary.is_some() || app("OpenCode") || config.join("opencode").exists(),
+        },
         Location { name: "claude", file: claude.clone(), installed: on_path("claude").is_some() || claude.exists() || at(".claude").exists() },
         Location { name: "cursor", file: at(".cursor/mcp.json"), installed: on_path("cursor").is_some() || app("Cursor") || at(".cursor").exists() },
         Location { name: "codex", file: codex.join("config.toml"), installed: on_path("codex").is_some() || app("Codex") || codex.exists() },
-        Location { name: "vscode", file: support.join("Code/User/mcp.json"), installed: on_path("code").is_some() || app("Visual Studio Code") || support.join("Code/User").exists() },
+        Location {
+            name: "vscode",
+            file: support.join("Code/User/mcp.json"),
+            installed: on_path("code").is_some() || app("Visual Studio Code") || support.join("Code/User").exists(),
+        },
         Location {
             name: "windsurf",
             file: windsurf_file,
@@ -205,7 +214,13 @@ pub fn locations(opencode_config: &Path, opencode_binary: Option<&Path>) -> Vec<
         loc("qwen-code", at(".qwen/settings.json"), Some("qwen"), None, None),
         loc("kimi", env("KIMI_SHARE_DIR").unwrap_or_else(|| at(".kimi")).join("mcp.json"), Some("kimi"), None, None),
         loc("augment", at(".augment/settings.json"), Some("auggie"), None, None),
-        loc("antigravity", at(".gemini/config/mcp_config.json"), Some("agy"), Some("Antigravity"), Some(vec![at(".gemini/antigravity"), at(".gemini/antigravity-cli")])),
+        loc(
+            "antigravity",
+            at(".gemini/config/mcp_config.json"),
+            Some("agy"),
+            Some("Antigravity"),
+            Some(vec![at(".gemini/antigravity"), at(".gemini/antigravity-cli")]),
+        ),
         loc("junie", at(".junie/mcp/mcp.json"), Some("junie"), None, Some(vec![at(".junie")])),
         loc("codebuddy", first(vec![at(".codebuddy/.mcp.json"), at(".codebuddy/mcp.json")]), Some("codebuddy"), None, None),
         loc("cortex", at(".snowflake/cortex/mcp.json"), Some("cortex"), None, None),
@@ -310,10 +325,27 @@ pub fn owned(server: &Value) -> bool {
     let line = command_line(server);
     let Some(flags) = mcp_flags(&line) else { return false };
     let program = &line[..line.len() - flags.len() - 1];
-    !program.is_empty() && program.iter().any(|part| {
-        let name = Path::new(part).file_name().and_then(|n| n.to_str()).unwrap_or_default();
-        ["rowser", "rowser.exe", "rowser.cmd", "ephemeral-browse", "ephemeral-browse.exe", "ephemeral-browse.cmd", "browse", "browse.exe", "browse.cmd", "cli.mjs", "opencode-browser.mjs", "opencode-browser"].contains(&name) || part.starts_with("@ephemeral/rowser") || part.starts_with("@opencode/browse")
-    })
+    !program.is_empty()
+        && program.iter().any(|part| {
+            let name = Path::new(part).file_name().and_then(|n| n.to_str()).unwrap_or_default();
+            [
+                "rowser",
+                "rowser.exe",
+                "rowser.cmd",
+                "ephemeral-browse",
+                "ephemeral-browse.exe",
+                "ephemeral-browse.cmd",
+                "browse",
+                "browse.exe",
+                "browse.cmd",
+                "cli.mjs",
+                "opencode-browser.mjs",
+                "opencode-browser",
+            ]
+            .contains(&name)
+                || part.starts_with("@ephemeral/rowser")
+                || part.starts_with("@opencode/browse")
+        })
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -640,7 +672,8 @@ fn edit_yaml(before: &str, key: &str, expected: &Value, remove: bool) -> anyhow:
             if !value.is_empty() {
                 out[at] = format!("{key}:");
             }
-            let browse = (at + 1..end).find(|&i| indent_of(lines[i]) == indent && lines[i].trim_start().strip_prefix("browse").is_some_and(|r| r.trim_start().starts_with(':')));
+            let browse = (at + 1..end)
+                .find(|&i| indent_of(lines[i]) == indent && lines[i].trim_start().strip_prefix("browse").is_some_and(|r| r.trim_start().starts_with(':')));
             match browse {
                 Some(start) => {
                     let stop = block_end(&lines, start, indent);
@@ -673,14 +706,16 @@ fn edit_yaml(before: &str, key: &str, expected: &Value, remove: bool) -> anyhow:
         }
     }
     let result = yaml_value(&after).map_err(|_| invalid())?;
-    let same = result == wanted || (remove && matches!((&result, &wanted), (serde_yaml::Value::Mapping(r), serde_yaml::Value::Mapping(w)) if {
-        // Removing the last entry leaves `key:` (null) where the check expects an empty mapping.
-        let mut w = w.clone();
-        if w.get(key).and_then(serde_yaml::Value::as_mapping).is_some_and(serde_yaml::Mapping::is_empty) {
-            w.insert(key.into(), serde_yaml::Value::Null);
-        }
-        *r == w
-    }));
+    let same = result == wanted
+        || (remove
+            && matches!((&result, &wanted), (serde_yaml::Value::Mapping(r), serde_yaml::Value::Mapping(w)) if {
+                // Removing the last entry leaves `key:` (null) where the check expects an empty mapping.
+                let mut w = w.clone();
+                if w.get(key).and_then(serde_yaml::Value::as_mapping).is_some_and(serde_yaml::Mapping::is_empty) {
+                    w.insert(key.into(), serde_yaml::Value::Null);
+                }
+                *r == w
+            }));
     if !same {
         return Err(invalid());
     }

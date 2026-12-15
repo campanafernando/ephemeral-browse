@@ -24,9 +24,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use crate::rlog;
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
-use crate::rlog;
 use browse_core::secrets::{CAPABILITY_ENV, ResolvedSecret, SecretRef, SecretResolveContext, SecretResolver, SecretValue, capability_flag_on};
 use serde_json::{Value, json};
 use url::Url;
@@ -103,12 +103,7 @@ impl HttpSecretResolver {
         if timeout.is_zero() {
             bail!("the secret resolver timeout must be positive");
         }
-        Ok(Self {
-            url,
-            bearer: bearer.filter(|token| !token.trim().is_empty()),
-            timeout,
-            capability: CapabilityConfig::default(),
-        })
+        Ok(Self { url, bearer: bearer.filter(|token| !token.trim().is_empty()), timeout, capability: CapabilityConfig::default() })
     }
 
     /// Enables capability carriage against the panel mint endpoint. The mint
@@ -145,7 +140,10 @@ impl HttpSecretResolver {
         let bearer = std::env::var(TOKEN_ENV).ok().filter(|token| !token.trim().is_empty());
         let mut resolver = Self::new(url, bearer)?;
         if capability_flag_on(std::env::var(CAPABILITY_ENV).ok().as_deref()) {
-            let mint_url = std::env::var(CAPABILITY_MINT_URL_ENV).ok().filter(|value| !value.trim().is_empty()).ok_or_else(|| anyhow!("OPENCODE_BROWSER_CAPABILITY is on but the capability mint URL is not configured"))?;
+            let mint_url = std::env::var(CAPABILITY_MINT_URL_ENV)
+                .ok()
+                .filter(|value| !value.trim().is_empty())
+                .ok_or_else(|| anyhow!("OPENCODE_BROWSER_CAPABILITY is on but the capability mint URL is not configured"))?;
             let mint_token = std::env::var(CAPABILITY_MINT_TOKEN_ENV).ok().filter(|token| !token.trim().is_empty());
             resolver = resolver.with_capability_mint(mint_url, mint_token)?;
         }
@@ -185,7 +183,8 @@ impl HttpSecretResolver {
         // <=120 s) is never logged and never appears in an error.
         let mut capability_header: Option<String> = None;
         if let Some((tab, fh)) = &capability_ctx {
-            let (mint_url, mint_token) = mint.ok_or_else(|| anyhow!("secret capability is enabled but no mint endpoint is configured, so nothing was filled"))?;
+            let (mint_url, mint_token) =
+                mint.ok_or_else(|| anyhow!("secret capability is enabled but no mint endpoint is configured, so nothing was filled"))?;
             let origin = frame_origin.clone().ok_or_else(|| anyhow!("secret capability needs a frame origin to bind, so nothing was filled"))?;
             capability_header = Some(Self::mint_blocking(mint_url, mint_token, timeout, &reference, &origin, tab, fh)?);
         }
@@ -245,7 +244,10 @@ impl HttpSecretResolver {
             .read_to_string()
             .map_err(|_| anyhow!("the capability mint answer was not readable text, so nothing was filled"))?;
         let parsed: Value = serde_json::from_str(&text).map_err(|_| anyhow!("the capability mint answer was not JSON, so nothing was filled"))?;
-        let capability = parsed.get("capability").and_then(Value::as_str).ok_or_else(|| anyhow!("the capability mint answer carried no capability, so nothing was filled"))?;
+        let capability = parsed
+            .get("capability")
+            .and_then(Value::as_str)
+            .ok_or_else(|| anyhow!("the capability mint answer carried no capability, so nothing was filled"))?;
         if capability.len() > 2048 || !capability.starts_with("v1.") || capability.chars().any(|ch| ch.is_control() || ch == ' ') {
             bail!("the capability mint answer was malformed, so nothing was filled");
         }
@@ -261,10 +263,8 @@ fn parse_answer(text: &str) -> Result<(String, Vec<String>)> {
         .filter(|value| !value.is_empty())
         .ok_or_else(|| anyhow!("the secret resolver answer carried no value, so nothing was filled"))?
         .to_string();
-    let raw_origins = parsed
-        .get("origins")
-        .and_then(Value::as_array)
-        .ok_or_else(|| anyhow!("the secret resolver answer carried no origins, so nothing was filled"))?;
+    let raw_origins =
+        parsed.get("origins").and_then(Value::as_array).ok_or_else(|| anyhow!("the secret resolver answer carried no origins, so nothing was filled"))?;
     if raw_origins.is_empty() {
         bail!("the secret resolver answer bound the secret to no origin, so nothing was filled");
     }
@@ -273,7 +273,8 @@ fn parse_answer(text: &str) -> Result<(String, Vec<String>)> {
         let Some(raw) = raw.as_str() else {
             bail!("the secret resolver answer carried a non-text origin, so nothing was filled");
         };
-        let normalized = normalize_origin(raw).ok_or_else(|| anyhow!("the secret resolver answer carried an origin that is not a bare http(s) origin, so nothing was filled"))?;
+        let normalized = normalize_origin(raw)
+            .ok_or_else(|| anyhow!("the secret resolver answer carried an origin that is not a bare http(s) origin, so nothing was filled"))?;
         if !origins.contains(&normalized) {
             origins.push(normalized);
         }
@@ -348,9 +349,10 @@ impl HttpSecretResolver {
         let mint = self.capability.mint_url.clone().map(|mint_url| (mint_url, self.capability.mint_token.clone()));
         let reference_text = reference.to_string();
         let frame_origin = frame_origin.map(str::to_string);
-        let (value, origins) = tokio::task::spawn_blocking(move || Self::resolve_blocking(url, bearer, timeout, reference_text, frame_origin, mint, capability_ctx))
-            .await
-            .map_err(|_| anyhow!("the secret resolver call failed, so nothing was filled"))??;
+        let (value, origins) =
+            tokio::task::spawn_blocking(move || Self::resolve_blocking(url, bearer, timeout, reference_text, frame_origin, mint, capability_ctx))
+                .await
+                .map_err(|_| anyhow!("the secret resolver call failed, so nothing was filled"))??;
         ResolvedSecret::new(SecretValue::new(value)?, origins)
     }
 }
@@ -401,11 +403,8 @@ mod tests {
                         }
                         let header_end = header_end.unwrap();
                         let head = String::from_utf8_lossy(&raw[..header_end]).to_lowercase();
-                        let wanted: usize = head
-                            .lines()
-                            .find_map(|line| line.strip_prefix("content-length:"))
-                            .and_then(|value| value.trim().parse().ok())
-                            .unwrap_or(0);
+                        let wanted: usize =
+                            head.lines().find_map(|line| line.strip_prefix("content-length:")).and_then(|value| value.trim().parse().ok()).unwrap_or(0);
                         while raw.len() < header_end + wanted {
                             match socket.read(&mut chunk).await {
                                 Ok(0) | Err(_) => break,
@@ -566,7 +565,13 @@ mod tests {
         ] {
             assert!(HttpSecretResolver::new(url, None).is_err(), "{url} must refuse");
         }
-        for url in ["http://127.0.0.1:18741/resolve", "http://127.0.0.2/resolve", "http://localhost:18741/resolve", "http://LOCALHOST/resolve", "http://[::1]:18741/resolve"] {
+        for url in [
+            "http://127.0.0.1:18741/resolve",
+            "http://127.0.0.2/resolve",
+            "http://localhost:18741/resolve",
+            "http://LOCALHOST/resolve",
+            "http://[::1]:18741/resolve",
+        ] {
             assert!(HttpSecretResolver::new(url, None).is_ok(), "{url} must accept");
         }
         assert!(HttpSecretResolver::new("https://railway.internal/resolve", Some("t".into())).is_ok());

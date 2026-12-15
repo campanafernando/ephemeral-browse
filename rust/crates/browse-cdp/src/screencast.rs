@@ -16,18 +16,9 @@ const MAX_FALLBACK_WAIT: Duration = Duration::from_secs(3);
 const MAX_FALLBACK_BACKOFF: Duration = Duration::from_secs(1);
 const MAX_FALLBACK_FRAME_RATE: u32 = 10;
 
-pub(crate) async fn start(
-    cdp: Arc<dyn Cdp>,
-    options: ScreencastOptions,
-) -> DriverResult<Subscription<ScreencastFrame>> {
+pub(crate) async fn start(cdp: Arc<dyn Cdp>, options: ScreencastOptions) -> DriverResult<Subscription<ScreencastFrame>> {
     let mut events = cdp.events();
-    cdp.send(
-        "Page.startScreencast",
-        json!({ "format": "jpeg", "quality": options.quality, "everyNthFrame": 1 }),
-        None,
-    )
-    .await
-    .map_err(map_cdp_error)?;
+    cdp.send("Page.startScreencast", json!({ "format": "jpeg", "quality": options.quality, "everyNthFrame": 1 }), None).await.map_err(map_cdp_error)?;
     let (stop_tx, mut stopped) = oneshot::channel::<()>();
     let (tx, rx) = mpsc::unbounded_channel::<ScreencastFrame>();
     let frame_rate = options.frame_rate;

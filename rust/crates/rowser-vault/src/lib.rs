@@ -18,6 +18,4 @@ pub mod totp;
 
 pub use base32::{Base32Error, decode_base32};
 pub use secret::SecretValue;
-pub use totp::{
-    Algorithm, DEFAULT_DIGITS, DEFAULT_STEP, MAX_SKEW_STEPS, MIN_SECRET_LEN, ReplayCache, Totp, TotpError, totp, verify,
-};
+pub use totp::{Algorithm, DEFAULT_DIGITS, DEFAULT_STEP, MAX_SKEW_STEPS, MIN_SECRET_LEN, ReplayCache, Totp, TotpError, totp, verify};

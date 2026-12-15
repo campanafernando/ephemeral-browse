@@ -53,19 +53,10 @@ pub(super) fn open_options(write: bool) -> OpenOptions {
 
 pub(super) fn pin_private_directory(directory: &Path, error_message: impl Fn() -> String) -> anyhow::Result<()> {
     let refuse = || anyhow::Error::new(UserError(error_message()));
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(directory)
-        .map_err(|_| refuse())?;
+    let file = OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(directory).map_err(|_| refuse())?;
     let opened = file.metadata()?;
     let current = std::fs::symlink_metadata(directory)?;
-    if !opened.is_dir()
-        || opened.uid() != uid()
-        || current.file_type().is_symlink()
-        || current.dev() != opened.dev()
-        || current.ino() != opened.ino()
-    {
+    if !opened.is_dir() || opened.uid() != uid() || current.file_type().is_symlink() || current.dev() != opened.dev() || current.ino() != opened.ino() {
         return Err(refuse());
     }
     if opened.mode() & 0o777 != 0o700 {

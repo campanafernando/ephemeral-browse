@@ -4,9 +4,7 @@ use std::future::Future;
 use std::sync::Arc;
 
 use anyhow::{Result, anyhow, bail};
-use browse_core::{
-    DragOutcome, DriverError, KeyEvent, Modifiers, MouseButton, PointerEvent, PointerStep, TabDriver,
-};
+use browse_core::{DragOutcome, DriverError, KeyEvent, Modifiers, MouseButton, PointerEvent, PointerStep, TabDriver};
 use tokio::sync::MutexGuard;
 
 use crate::human::{self, InputState, Point};
@@ -167,7 +165,13 @@ pub fn parse_combo(combo: &str, mac: bool) -> Result<(Vec<String>, String)> {
     let mut modifiers = Vec::new();
     for part in parts {
         let name = match part.as_str() {
-            "ControlOrMeta" | "CmdOrCtrl" => if mac { "Meta" } else { "Control" },
+            "ControlOrMeta" | "CmdOrCtrl" => {
+                if mac {
+                    "Meta"
+                } else {
+                    "Control"
+                }
+            }
             "Ctrl" => "Control",
             "Cmd" | "Command" | "Super" => "Meta",
             "Option" => "Alt",
@@ -179,7 +183,13 @@ pub fn parse_combo(combo: &str, mac: bool) -> Result<(Vec<String>, String)> {
         modifiers.push(name.to_string());
     }
     let key = match key.as_str() {
-        "ControlOrMeta" => if mac { "Meta".into() } else { "Control".into() },
+        "ControlOrMeta" => {
+            if mac {
+                "Meta".into()
+            } else {
+                "Control".into()
+            }
+        }
         _ => key,
     };
     if key_definition(&key).is_none() {
@@ -207,10 +217,7 @@ const AUTO_DIALOG_CLOSE: std::time::Duration = std::time::Duration::from_secs(2)
 impl<'a> Input<'a> {
     pub async fn new(page: &'a Arc<TabPage>, human: bool) -> Input<'a> {
         let state = page.input.lock().await;
-        let mac = page
-            .platform()
-            .map(|p| p.to_ascii_lowercase().contains("mac"))
-            .unwrap_or(false);
+        let mac = page.platform().map(|p| p.to_ascii_lowercase().contains("mac")).unwrap_or(false);
         Input { page, state, human, mac, viewport: None, modifiers: Modifiers::NONE, bounded: false, pressed: false }
     }
 
@@ -336,11 +343,7 @@ impl<'a> Input<'a> {
             let from = self.state.pointer.unwrap_or(target);
             for i in 1..steps {
                 let t = i as f64 / steps as f64;
-                let event = PointerEvent::Move {
-                    x: from.x + (target.x - from.x) * t,
-                    y: from.y + (target.y - from.y) * t,
-                    modifiers,
-                };
+                let event = PointerEvent::Move { x: from.x + (target.x - from.x) * t, y: from.y + (target.y - from.y) * t, modifiers };
                 self.dispatch(move |d| async move { d.pointer(event).await }).await?;
             }
         }
@@ -421,15 +424,9 @@ impl<'a> Input<'a> {
         let modifiers = self.modifiers;
         if self.human {
             for frame in human::glide(dx, dy) {
-                let event = PointerEvent::Wheel {
-                    x: at.x,
-                    y: at.y,
-                    delta_x: (frame.x * 100.0).round() / 100.0,
-                    delta_y: (frame.y * 100.0).round() / 100.0,
-                    modifiers,
-                };
-                self.pace(human::random(15.5, 18.0), move |d| async move { d.pointer(event).await })
-                    .await?;
+                let event =
+                    PointerEvent::Wheel { x: at.x, y: at.y, delta_x: (frame.x * 100.0).round() / 100.0, delta_y: (frame.y * 100.0).round() / 100.0, modifiers };
+                self.pace(human::random(15.5, 18.0), move |d| async move { d.pointer(event).await }).await?;
             }
             Ok(())
         } else {
@@ -452,27 +449,13 @@ impl<'a> Input<'a> {
             self.state.before_key().await;
         }
         self.modifiers.insert(modifier_flag(&key.key));
-        let event = KeyEvent {
-            down: true,
-            key: key.key.clone(),
-            code: key.code.clone(),
-            text: key.text.clone(),
-            modifiers: self.modifiers,
-            mac: self.mac,
-        };
+        let event = KeyEvent { down: true, key: key.key.clone(), code: key.code.clone(), text: key.text.clone(), modifiers: self.modifiers, mac: self.mac };
         self.dispatch(move |d| async move { d.key(event).await }).await
     }
 
     pub async fn key_up(&mut self, key: &KeyDef) -> Result<()> {
         self.modifiers.remove(modifier_flag(&key.key));
-        let event = KeyEvent {
-            down: false,
-            key: key.key.clone(),
-            code: key.code.clone(),
-            text: String::new(),
-            modifiers: self.modifiers,
-            mac: self.mac,
-        };
+        let event = KeyEvent { down: false, key: key.key.clone(), code: key.code.clone(), text: String::new(), modifiers: self.modifiers, mac: self.mac };
         self.dispatch(move |d| async move { d.key(event).await }).await
     }
 
@@ -584,11 +567,7 @@ impl<'a> Input<'a> {
             (1..steps)
                 .map(|i| {
                     let t = i as f64 / steps as f64;
-                    PointerStep {
-                        x: from.x + (to.x - from.x) * t,
-                        y: from.y + (to.y - from.y) * t,
-                        delay_ms: 0.0,
-                    }
+                    PointerStep { x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t, delay_ms: 0.0 }
                 })
                 .collect()
         } else {
@@ -747,7 +726,13 @@ mod tests {
             self.inserts.lock().unwrap().push(text.to_string());
             Ok(())
         }
-        async fn drag(&self, _: (f64, f64), _: (f64, f64), _: &[browse_core::PointerStep], _: Modifiers) -> browse_core::DriverResult<browse_core::DragOutcome> {
+        async fn drag(
+            &self,
+            _: (f64, f64),
+            _: (f64, f64),
+            _: &[browse_core::PointerStep],
+            _: Modifiers,
+        ) -> browse_core::DriverResult<browse_core::DragOutcome> {
             Ok(browse_core::DragOutcome::NotDraggable)
         }
         async fn answer_dialog(&self, _: bool, _: Option<&str>) -> browse_core::DriverResult<()> {
@@ -765,11 +750,7 @@ mod tests {
     }
 
     async fn recording_page() -> (Arc<TabPage>, Arc<RecordingTab>) {
-        let tab = Arc::new(RecordingTab {
-            events: broadcast::channel(16).0,
-            keys: Mutex::new(Vec::new()),
-            inserts: Mutex::new(Vec::new()),
-        });
+        let tab = Arc::new(RecordingTab { events: broadcast::channel(16).0, keys: Mutex::new(Vec::new()), inserts: Mutex::new(Vec::new()) });
         let page = TabPage::attach(1, tab.clone()).await.unwrap();
         (page, tab)
     }

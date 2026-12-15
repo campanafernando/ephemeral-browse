@@ -342,7 +342,9 @@ impl Browser for FakeBrowser {
     }
     async fn check_lease(&self, tool: &str, tab: TabId) -> anyhow::Result<()> {
         match &*self.lease.held.lock().unwrap() {
-            Some(held) if !held.contains(&tab) => anyhow::bail!("{tool} on tab {tab} refused: tab is leased by another session. Acquire it with lease acquire on tab {tab}, then retry."),
+            Some(held) if !held.contains(&tab) => {
+                anyhow::bail!("{tool} on tab {tab} refused: tab is leased by another session. Acquire it with lease acquire on tab {tab}, then retry.")
+            }
             _ => Ok(()),
         }
     }
@@ -399,7 +401,13 @@ impl Harness {
         }
         let driver: Arc<dyn TabDriver> = browse_cdp::CdpTabDriver::new(tab.clone());
         let lease = Arc::new(LeaseState::default());
-        let browser = FakeBrowser { connection: connection.clone(), tabs: Mutex::new(vec![(1, tab.clone(), driver, Arc::new(TabState::default()))]), next: AtomicI64::new(2), human, lease: lease.clone() };
+        let browser = FakeBrowser {
+            connection: connection.clone(),
+            tabs: Mutex::new(vec![(1, tab.clone(), driver, Arc::new(TabState::default()))]),
+            next: AtomicI64::new(2),
+            human,
+            lease: lease.clone(),
+        };
         let ctx = ToolContext { browser: Arc::new(browser), file_roots: vec![std::fs::canonicalize(&files.0).unwrap()] };
         let server = Server::start().await;
         let mut tools: Vec<Arc<dyn browse_core::Tool>> = browse_page::tools();
@@ -436,7 +444,15 @@ impl Harness {
 }
 
 pub fn text_of(output: &ToolOutput) -> String {
-    output.content.iter().filter_map(|c| match c { browse_core::Content::Text { text } => Some(text.clone()), _ => None }).collect::<Vec<_>>().join("\n")
+    output
+        .content
+        .iter()
+        .filter_map(|c| match c {
+            browse_core::Content::Text { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Serves registered pages on 127.0.0.1; `localhost` on the same port is a different site.
@@ -471,7 +487,8 @@ impl Server {
                     if let Some(ms) = path.strip_prefix("/__slow/") {
                         tokio::time::sleep(std::time::Duration::from_millis(ms.parse().unwrap_or(0))).await;
                         let body = "<!doctype html><title>Slow</title>slow";
-                        let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                        let response =
+                            format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                         let _ = stream.write_all(response.as_bytes()).await;
                         let _ = stream.shutdown().await;
                         return;
@@ -486,7 +503,11 @@ impl Server {
                     }
                     let body = pages.lock().unwrap().get(&path).cloned();
                     let response = match body {
-                        Some(body) => format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body),
+                        Some(body) => format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        ),
                         None => "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found".to_string(),
                     };
                     let _ = stream.write_all(response.as_bytes()).await;

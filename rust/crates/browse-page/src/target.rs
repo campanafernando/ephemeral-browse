@@ -68,7 +68,23 @@ impl Spec {
 pub fn aria_role(role: &str) -> bool {
     matches!(
         role,
-        "button" | "checkbox" | "combobox" | "link" | "listbox" | "menuitem" | "menuitemcheckbox" | "menuitemradio" | "option" | "radio" | "searchbox" | "slider" | "spinbutton" | "switch" | "tab" | "textbox" | "treeitem"
+        "button"
+            | "checkbox"
+            | "combobox"
+            | "link"
+            | "listbox"
+            | "menuitem"
+            | "menuitemcheckbox"
+            | "menuitemradio"
+            | "option"
+            | "radio"
+            | "searchbox"
+            | "slider"
+            | "spinbutton"
+            | "switch"
+            | "tab"
+            | "textbox"
+            | "treeitem"
     )
 }
 
@@ -150,9 +166,20 @@ pub fn frame_parts(selector: &str) -> Vec<String> {
 
 /// Whether a query failed because of the selector itself (parse errors from the selector engines).
 fn is_selector_error(message: &str) -> bool {
-    ["not a valid selector", "Unknown engine", "Malformed", "SyntaxError", "Unexpected token", "Unexpected end", "Unsupported", "Invalid selector", "Error while parsing selector", "Expected "]
-        .iter()
-        .any(|needle| message.contains(needle))
+    [
+        "not a valid selector",
+        "Unknown engine",
+        "Malformed",
+        "SyntaxError",
+        "Unexpected token",
+        "Unexpected end",
+        "Unsupported",
+        "Invalid selector",
+        "Error while parsing selector",
+        "Expected ",
+    ]
+    .iter()
+    .any(|needle| message.contains(needle))
 }
 
 pub struct Resolved {
@@ -227,9 +254,7 @@ async fn resolve_ref(page: &Arc<TabPage>, tab_state: &PageTab, id: &str, options
     let mut hidden;
     loop {
         page.ensure_no_dialog()?;
-        let result = page
-            .call_element_result(&frame, "refResolve", vec![v(&normalized), v(&role), v(&name), v(&target.selector)], injected)
-            .await?;
+        let result = page.call_element_result(&frame, "refResolve", vec![v(&normalized), v(&role), v(&name), v(&target.selector)], injected).await?;
         match result {
             ElementOr::Element(element) => return Ok(element),
             ElementOr::Status(status) if status.starts_with("multiple:") => {
@@ -251,20 +276,22 @@ async fn resolve_ref(page: &Arc<TabPage>, tab_state: &PageTab, id: &str, options
                 hidden = false;
                 let first = *first_miss.get_or_insert_with(Instant::now);
                 if options.act && first.elapsed() >= STALE_GRACE {
-                    let message = page
-                        .call_value(&frame, "refStale", vec![v(&normalized), v(&target.role), v(&target.name), v(&target.selector)], injected)
-                        .await?;
+                    let message =
+                        page.call_value(&frame, "refStale", vec![v(&normalized), v(&target.role), v(&target.name), v(&target.selector)], injected).await?;
                     return Err(missing(message.as_str().unwrap_or("the ref is stale; call snapshot again")));
                 }
             }
         }
         if started.elapsed() >= options.timeout {
             if hidden {
-                return Err(missing(format!("Ref {id} ({} {:?}) is hidden (waited {} ms for it to become visible)", target.role, target.name.clone().unwrap_or_default(), options.timeout.as_millis())));
+                return Err(missing(format!(
+                    "Ref {id} ({} {:?}) is hidden (waited {} ms for it to become visible)",
+                    target.role,
+                    target.name.clone().unwrap_or_default(),
+                    options.timeout.as_millis()
+                )));
             }
-            let message = page
-                .call_value(&frame, "refStale", vec![v(&normalized), v(&target.role), v(&target.name), v(&target.selector)], injected)
-                .await?;
+            let message = page.call_value(&frame, "refStale", vec![v(&normalized), v(&target.role), v(&target.name), v(&target.selector)], injected).await?;
             return Err(missing(message.as_str().unwrap_or("the ref is stale; call snapshot again")));
         }
         tokio::time::sleep(POLL).await;
@@ -316,11 +343,7 @@ async fn resolve_selector(page: &Arc<TabPage>, tab_state: &PageTab, selector: &s
         frame = page.content_frame(&element, remaining).await.map_err(|error| {
             let text = error.to_string();
             let message = format!("{part:?} in {selector:?}: {text}");
-            if text.contains("not attached yet") || text.contains("document is not available") {
-                missing(message)
-            } else {
-                anyhow!(message)
-            }
+            if text.contains("not attached yet") || text.contains("document is not available") { missing(message) } else { anyhow!(message) }
         })?;
     }
     unreachable!("frame_parts returns at least one part")
@@ -340,7 +363,15 @@ pub async fn selector_frame(page: &Arc<TabPage>, selector: &str, timeout: Durati
     Ok((frame, parts.last().cloned().unwrap_or_default()))
 }
 
-async fn wait_query(page: &Arc<TabPage>, frame: &str, part: &str, full: &str, deadline: Instant, timeout: Duration, tab_state: Option<&PageTab>) -> Result<Element> {
+async fn wait_query(
+    page: &Arc<TabPage>,
+    frame: &str,
+    part: &str,
+    full: &str,
+    deadline: Instant,
+    timeout: Duration,
+    tab_state: Option<&PageTab>,
+) -> Result<Element> {
     loop {
         page.ensure_no_dialog()?;
         match page.call_element_result(frame, "query", vec![v(part), v(true)], true).await {
@@ -352,10 +383,7 @@ async fn wait_query(page: &Arc<TabPage>, frame: &str, part: &str, full: &str, de
             }
             Err(error) => {
                 let message = error.to_string();
-                if crate::page::is_stale(&error)
-                    || message.contains("navigated or re-rendered")
-                    || message.contains("navigated away or was removed")
-                {
+                if crate::page::is_stale(&error) || message.contains("navigated or re-rendered") || message.contains("navigated away or was removed") {
                     // Keep waiting through a navigation or frame swap.
                 } else if is_selector_error(&message) {
                     bail!("Invalid selector {full:?}: {message}");

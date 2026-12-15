@@ -16,13 +16,26 @@ use serde_json::Value;
 use crate::page::{Element, ElementOr, TabPage, v};
 
 pub const PROBE_SELECTORS: &[&str] = &[
-    "#challenge-form", "#challenge-running", "#challenge-stage", "#cf-challenge-running", ".cf-turnstile", "#cf-error-details",
-    "#sec-if-cpt-container", "#sec-cpt-if", "#sec-text-if",
+    "#challenge-form",
+    "#challenge-running",
+    "#challenge-stage",
+    "#cf-challenge-running",
+    ".cf-turnstile",
+    "#cf-error-details",
+    "#sec-if-cpt-container",
+    "#sec-cpt-if",
+    "#sec-text-if",
     "#ddv1-captcha-container",
-    "#px-captcha", "#px-captcha-wrapper", "[id^='px-captcha']",
+    "#px-captcha",
+    "#px-captcha-wrapper",
+    "[id^='px-captcha']",
     "#main-iframe[src*='_Incapsula_Resource']",
-    "#captcha-container awswaf-captcha", "awswaf-captcha", "#challenge-container",
-    ".g-recaptcha", "iframe[src*='/recaptcha/'][title*='challenge']", ".h-captcha",
+    "#captcha-container awswaf-captcha",
+    "awswaf-captcha",
+    "#challenge-container",
+    ".g-recaptcha",
+    "iframe[src*='/recaptcha/'][title*='challenge']",
+    ".h-captcha",
 ];
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -110,10 +123,7 @@ fn signal(value: String) -> String {
 
 /// The first probe selector the page shows, in probe order.
 pub fn first_visible(probe: &Probe) -> Option<&'static str> {
-    PROBE_SELECTORS
-        .iter()
-        .copied()
-        .find(|selector| probe.visible_selectors.iter().any(|visible| visible == selector))
+    PROBE_SELECTORS.iter().copied().find(|selector| probe.visible_selectors.iter().any(|visible| visible == selector))
 }
 
 /// Classify a probed page, or None when it doesn't look like a challenge or block page.
@@ -132,9 +142,7 @@ pub fn classify(probe: &Probe) -> Option<Detection> {
         let regex = re(pattern);
         probe.script_srcs.iter().find(|src| regex.is_match(src)).cloned()
     };
-    let d = |vendor, kind, signal: String| {
-        Some(Detection { vendor, kind, signal, selector: selector.clone(), frame: None, rect_css: None })
-    };
+    let d = |vendor, kind, signal: String| Some(Detection { vendor, kind, signal, selector: selector.clone(), frame: None, rect_css: None });
 
     // Cloudflare
     if re("sorry, you have been blocked").is_match(&text) && (has("#cf-error-details") || text.contains("cloudflare")) {
@@ -184,7 +192,11 @@ pub fn classify(probe: &Probe) -> Option<Detection> {
         if re("request unsuccessful|incapsula incident id").is_match(&text) && !captcha {
             return d("imperva", "block", "text: Request unsuccessful (Incapsula)".into());
         }
-        return d("imperva", if captcha { "interactive" } else { "non-interactive" }, signal(format!("resource {}", incapsula.unwrap_or_else(|| "_Incapsula_Resource".into()))));
+        return d(
+            "imperva",
+            if captcha { "interactive" } else { "non-interactive" },
+            signal(format!("resource {}", incapsula.unwrap_or_else(|| "_Incapsula_Resource".into()))),
+        );
     }
     if text.contains("incapsula incident id") && short(probe) {
         return d("imperva", "block", "text: Incapsula incident ID".into());
@@ -195,9 +207,11 @@ pub fn classify(probe: &Probe) -> Option<Detection> {
         return d("aws-waf", "interactive", "element awswaf-captcha".into());
     }
     if let Some(src) = script(r"\.awswaf\.com/")
-        && short(probe) && (has("#challenge-container") || probe.text_length < 300) {
-            return d("aws-waf", "non-interactive", signal(format!("script {src}")));
-        }
+        && short(probe)
+        && (has("#challenge-container") || probe.text_length < 300)
+    {
+        return d("aws-waf", "non-interactive", signal(format!("script {src}")));
+    }
 
     // Captcha walls: a page that is mostly a reCAPTCHA or hCaptcha widget.
     if short(probe) {
@@ -345,8 +359,7 @@ fn outcome(detection: Detection, status: &'static str, url: String, waited: Dura
 /// Shared core normalizer (ORIGIN-DUP), this caller's flags pinned by `origin_of_matches_pinned_table`;
 /// unparseable inputs keep the historical strip-`?#` fallback.
 pub(crate) fn origin_of(url: &str) -> String {
-    browse_core::origin::origin_of(url, browse_core::origin::OriginOptions::default())
-        .unwrap_or_else(|| url.split(['?', '#']).next().unwrap_or("").to_string())
+    browse_core::origin::origin_of(url, browse_core::origin::OriginOptions::default()).unwrap_or_else(|| url.split(['?', '#']).next().unwrap_or("").to_string())
 }
 
 pub fn warning(outcome: &Outcome) -> Option<String> {
@@ -440,7 +453,8 @@ mod tests {
 
     #[test]
     fn outcome_url_exposes_only_the_origin() {
-        let detection = Detection { vendor: "cloudflare", kind: "interactive", signal: "title: Just a moment...".into(), selector: None, frame: None, rect_css: None };
+        let detection =
+            Detection { vendor: "cloudflare", kind: "interactive", signal: "title: Just a moment...".into(), selector: None, frame: None, rect_css: None };
         let blocked = outcome(detection.clone(), "blocked", "https://shop.example/login?token=CANARY#frag".into(), Duration::ZERO, "handoff");
         assert_eq!(blocked.url, "https://shop.example");
         let serialized = serde_json::to_string(&blocked).unwrap();
@@ -599,12 +613,7 @@ mod tests {
         }
         async fn frame_element(&self, child: &FrameId) -> browse_core::DriverResult<RemoteRef> {
             let id = child.as_str();
-            let owner = self
-                .frames
-                .iter()
-                .find(|f| f.id.as_str() == id)
-                .and_then(|f| f.parent.clone())
-                .unwrap_or_else(|| FrameId::from("main"));
+            let owner = self.frames.iter().find(|f| f.id.as_str() == id).and_then(|f| f.parent.clone()).unwrap_or_else(|| FrameId::from("main"));
             let document = self.frames.iter().find(|f| f.id == owner).map(|f| f.document).unwrap_or(DocumentId(1));
             Ok(RemoteRef::new(owner, World::Isolated, document, format!("owner:{id}")))
         }
@@ -623,7 +632,13 @@ mod tests {
         async fn insert_text(&self, _: &str) -> browse_core::DriverResult<()> {
             Ok(())
         }
-        async fn drag(&self, _: (f64, f64), _: (f64, f64), _: &[browse_core::PointerStep], _: browse_core::Modifiers) -> browse_core::DriverResult<browse_core::DragOutcome> {
+        async fn drag(
+            &self,
+            _: (f64, f64),
+            _: (f64, f64),
+            _: &[browse_core::PointerStep],
+            _: browse_core::Modifiers,
+        ) -> browse_core::DriverResult<browse_core::DragOutcome> {
             Ok(browse_core::DragOutcome::NotDraggable)
         }
         async fn answer_dialog(&self, _: bool, _: Option<&str>) -> browse_core::DriverResult<()> {

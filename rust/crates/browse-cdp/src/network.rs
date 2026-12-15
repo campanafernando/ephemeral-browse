@@ -12,10 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
-use browse_core::{
-    BodyKind, CloseReason, DriverResult, FrameId, NetworkEvent, NetworkOptions, NetworkRequest, RequestId,
-    ResponseHead, Subscription,
-};
+use browse_core::{BodyKind, CloseReason, DriverResult, FrameId, NetworkEvent, NetworkOptions, NetworkRequest, RequestId, ResponseHead, Subscription};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, watch};
 
@@ -42,12 +39,7 @@ pub(crate) struct NetworkDomain {
 
 impl Default for NetworkDomain {
     fn default() -> Self {
-        Self {
-            capture: false,
-            offline: false,
-            enabled_sessions: HashSet::new(),
-            session_ready: watch::channel(0).0,
-        }
+        Self { capture: false, offline: false, enabled_sessions: HashSet::new(), session_ready: watch::channel(0).0 }
     }
 }
 
@@ -62,8 +54,7 @@ impl NetworkBodyMap {
         if self.sessions.len() > 2_000 {
             self.sessions.clear();
         }
-        self.sessions
-            .insert(event_id.to_string(), (cdp_request_id.to_string(), session.clone(), session));
+        self.sessions.insert(event_id.to_string(), (cdp_request_id.to_string(), session.clone(), session));
     }
 
     pub(crate) fn record_body_session(&mut self, event_id: &str, session: Option<String>) {
@@ -233,11 +224,7 @@ impl State {
         let (hop, event_id, early_request, early_response) = {
             let chain = self.chains.entry(cdp_request_id.to_string()).or_default();
             let hop = chain.hops.len();
-            let event_id = if hop == 0 {
-                cdp_request_id.to_string()
-            } else {
-                format!("{cdp_request_id}#redirect-{hop}")
-            };
+            let event_id = if hop == 0 { cdp_request_id.to_string() } else { format!("{cdp_request_id}#redirect-{hop}") };
             let early_request = chain.early_request_extra.remove(&hop);
             let mut early_response = chain.early_response_extra.remove(&hop);
             if early_response.is_none() && hop == 0 {
@@ -381,12 +368,7 @@ impl State {
                 .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
                 .map(|(_, value)| value.split(';').next().unwrap_or("").trim().to_string())
                 .filter(|m| !m.is_empty());
-            pending.response = Some(ResponseHead {
-                status,
-                status_text: String::new(),
-                headers: extra.headers.clone(),
-                mime_type,
-            });
+            pending.response = Some(ResponseHead { status, status_text: String::new(), headers: extra.headers.clone(), mime_type });
         }
         pending.response.is_some()
     }
@@ -419,14 +401,7 @@ fn set_extra_by_position(slot: &mut HopExtra, request: bool, value: bool) {
 /// Moves an extra filed under `hop` by position to the next hop(s) that can take it. Hops already known to have no
 /// extra are skipped; extras filed by position on later hops shift too. `request` chooses which kind of extra and
 /// the matching hop fields/cursor/map.
-fn shift_extra<T>(
-    extras: &mut HashMap<String, T>,
-    early: &mut HashMap<usize, T>,
-    hops: &mut [HopExtra],
-    cursor: &mut usize,
-    request: bool,
-    hop: usize,
-) {
+fn shift_extra<T>(extras: &mut HashMap<String, T>, early: &mut HashMap<usize, T>, hops: &mut [HopExtra], cursor: &mut usize, request: bool, hop: usize) {
     let Some(source) = hops.get(hop) else { return };
     let event_id = source.event_id.clone();
     let Some(value) = extras.remove(&event_id) else {
@@ -477,9 +452,7 @@ pub(crate) async fn start(
     _opts: NetworkOptions,
 ) -> DriverResult<Subscription<NetworkEvent>> {
     let mut events = cdp.events();
-    cdp.send("Network.enable", enable_params(), None)
-        .await
-        .map_err(map_cdp_error)?;
+    cdp.send("Network.enable", enable_params(), None).await.map_err(map_cdp_error)?;
     {
         let mut guard = domain.lock().unwrap();
         guard.capture = true;
@@ -501,12 +474,7 @@ pub(crate) async fn start(
                     if event.session_id.is_none() {
                         match event.method.as_str() {
                             "Inspector.detached" => {
-                                let reason = event
-                                    .params
-                                    .get("reason")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("detached")
-                                    .to_string();
+                                let reason = event.params.get("reason").and_then(Value::as_str).unwrap_or("detached").to_string();
                                 break CloseReason::Detached(reason);
                             }
                             "Inspector.targetCrashed" | "Target.targetCrashed" => break CloseReason::Crashed,
@@ -536,13 +504,7 @@ pub(crate) async fn start(
     // Pause newly attached OOPIFs and workers until `Network.enable` runs on them, so immediate subresource fetches
     // in a fresh child target cannot race ahead of capture. `CdpTabDriver` waits on `NetworkDomain::session_ready`
     // before sending `Runtime.runIfWaitingForDebugger`.
-    let _ = cdp
-        .send(
-            "Target.setAutoAttach",
-            json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }),
-            None,
-        )
-        .await;
+    let _ = cdp.send("Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true }), None).await;
 
     let cleanup = Box::new(move || {
         Box::pin(async move {
@@ -553,13 +515,7 @@ pub(crate) async fn start(
                 guard.session_ready.send_modify(|n| *n += 1);
                 !guard.offline
             };
-            let _ = cdp
-                .send(
-                    "Target.setAutoAttach",
-                    json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true }),
-                    None,
-                )
-                .await;
+            let _ = cdp.send("Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true }), None).await;
             if should_disable {
                 let _ = cdp.send("Network.disable", json!({}), None).await;
             }
@@ -578,37 +534,15 @@ pub(crate) async fn start(
     Ok(Subscription::new(rx, Some(task.abort_handle()), Some(cleanup)).with_flush(flush))
 }
 
-pub(crate) async fn fetch_body(
-    cdp: &dyn Cdp,
-    bodies: &Mutex<NetworkBodyMap>,
-    request_id: &RequestId,
-    kind: BodyKind,
-) -> DriverResult<Option<Vec<u8>>> {
+pub(crate) async fn fetch_body(cdp: &dyn Cdp, bodies: &Mutex<NetworkBodyMap>, request_id: &RequestId, kind: BodyKind) -> DriverResult<Option<Vec<u8>>> {
     let (cdp_id, scope) = bodies.lock().unwrap().lookup(request_id.as_str(), kind);
     match kind {
         BodyKind::Request => {
-            let value = cdp
-                .send(
-                    "Network.getRequestPostData",
-                    json!({ "requestId": cdp_id }),
-                    scope.as_deref(),
-                )
-                .await
-                .map_err(map_cdp_error)?;
-            Ok(value
-                .get("postData")
-                .and_then(Value::as_str)
-                .map(|s| s.as_bytes().to_vec()))
+            let value = cdp.send("Network.getRequestPostData", json!({ "requestId": cdp_id }), scope.as_deref()).await.map_err(map_cdp_error)?;
+            Ok(value.get("postData").and_then(Value::as_str).map(|s| s.as_bytes().to_vec()))
         }
         BodyKind::Response => {
-            let value = cdp
-                .send(
-                    "Network.getResponseBody",
-                    json!({ "requestId": cdp_id }),
-                    scope.as_deref(),
-                )
-                .await
-                .map_err(map_cdp_error)?;
+            let value = cdp.send("Network.getResponseBody", json!({ "requestId": cdp_id }), scope.as_deref()).await.map_err(map_cdp_error)?;
             let body = value.get("body").and_then(Value::as_str).unwrap_or("");
             if value.get("base64Encoded").and_then(Value::as_bool).unwrap_or(false) {
                 Ok(base64::engine::general_purpose::STANDARD.decode(body).ok())
@@ -640,11 +574,7 @@ fn response_head(value: &Value) -> ResponseHead {
         status: value.get("status").and_then(Value::as_i64).unwrap_or(0),
         status_text: value.get("statusText").and_then(Value::as_str).unwrap_or("").to_string(),
         headers: headers_from(value.get("headers")),
-        mime_type: value
-            .get("mimeType")
-            .and_then(Value::as_str)
-            .filter(|mime| !mime.is_empty())
-            .map(str::to_string),
+        mime_type: value.get("mimeType").and_then(Value::as_str).filter(|mime| !mime.is_empty()).map(str::to_string),
     }
 }
 
@@ -703,10 +633,7 @@ fn handle_event(
             // Register the new hop before flushing the previous one. A previous hop that finishes immediately must
             // not remove the chain, or the early request extra info, that the new hop already belongs to.
             let (hop, event_id) = st.next_hop(&request_id);
-            bodies
-                .lock()
-                .unwrap()
-                .record_request(&event_id, &request_id, event.session_id.clone());
+            bodies.lock().unwrap().record_request(&event_id, &request_id, event.session_id.clone());
             st.pending.insert(
                 key,
                 Pending {
@@ -726,10 +653,7 @@ fn handle_event(
             if let Some(previous) = previous
                 && let Some(redirect) = params.get("redirectResponse")
             {
-                let redirect_has_extra = params
-                    .get("redirectHasExtraInfo")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false);
+                let redirect_has_extra = params.get("redirectHasExtraInfo").and_then(Value::as_bool).unwrap_or(false);
                 st.set_hop_expectations(&previous.cdp_request_id, previous.hop, redirect_has_extra);
                 let head = response_head(redirect);
                 let previous_id = previous.event_id.clone();
@@ -785,10 +709,7 @@ fn handle_event(
             if st.response_extra.len() > MAX_EXTRA_CACHE {
                 st.response_extra.clear();
             }
-            let extra = ExtraResponse {
-                headers: headers_from(params.get("headers")),
-                status: params.get("statusCode").and_then(Value::as_i64),
-            };
+            let extra = ExtraResponse { headers: headers_from(params.get("headers")), status: params.get("statusCode").and_then(Value::as_i64) };
             if let Some(event_id) = st.set_response_extra(&request_id, extra) {
                 flush_finishing(&mut st, tx, &event_id, false);
             }
@@ -807,12 +728,8 @@ fn handle_event(
         "Network.responseReceived" => {
             let Some(head) = params.get("response").map(response_head) else { return };
             // A service-worker response has no network extra info to wait for.
-            let from_service_worker = params
-                .pointer("/response/fromServiceWorker")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            let has_extra_info =
-                params.get("hasExtraInfo").and_then(Value::as_bool).unwrap_or(false) && !from_service_worker;
+            let from_service_worker = params.pointer("/response/fromServiceWorker").and_then(Value::as_bool).unwrap_or(false);
+            let has_extra_info = params.get("hasExtraInfo").and_then(Value::as_bool).unwrap_or(false) && !from_service_worker;
             let mut st = state.lock().unwrap();
             if let Some(found) = st.pending_key(&key) {
                 let (event_id, cdp_request_id, hop, resource_type, frame_id) = {
@@ -822,21 +739,11 @@ fn handle_event(
                     if !has_extra_info {
                         pending.expects_request_extra = false;
                     }
-                    (
-                        pending.event_id.clone(),
-                        pending.cdp_request_id.clone(),
-                        pending.hop,
-                        pending.resource_type.clone(),
-                        pending.frame_id.clone(),
-                    )
+                    (pending.event_id.clone(), pending.cdp_request_id.clone(), pending.hop, pending.resource_type.clone(), pending.frame_id.clone())
                 };
                 st.set_hop_expectations(&cdp_request_id, hop, has_extra_info);
-                bodies
-                    .lock()
-                    .unwrap()
-                    .record_body_session(&event_id, event.session_id.clone());
-                let committed = resource_type == "Document"
-                    && frame_id.as_ref().is_some_and(|f| st.children.contains_key(f));
+                bodies.lock().unwrap().record_body_session(&event_id, event.session_id.clone());
+                let committed = resource_type == "Document" && frame_id.as_ref().is_some_and(|f| st.children.contains_key(f));
                 drop(st);
                 let _ = tx.send(NetworkEvent::Response { id: RequestId::from(event_id), head, committed });
             }
@@ -852,10 +759,7 @@ fn handle_event(
         "Network.loadingFinished" => {
             let mut st = state.lock().unwrap();
             if let Some(pending) = st.take_pending(&key) {
-                bodies
-                    .lock()
-                    .unwrap()
-                    .record_body_session(&pending.event_id, event.session_id.clone());
+                bodies.lock().unwrap().record_body_session(&pending.event_id, event.session_id.clone());
                 let event_id = pending.event_id.clone();
                 st.finishing.insert(
                     event_id.clone(),
@@ -878,12 +782,7 @@ fn handle_event(
         "Network.loadingFailed" => {
             let mut st = state.lock().unwrap();
             if let Some(pending) = st.take_pending(&key) {
-                let error = params
-                    .get("errorText")
-                    .and_then(Value::as_str)
-                    .filter(|text| !text.is_empty())
-                    .unwrap_or("Request failed")
-                    .to_string();
+                let error = params.get("errorText").and_then(Value::as_str).filter(|text| !text.is_empty()).unwrap_or("Request failed").to_string();
                 // A request that reached the network and failed later (aborted, reset) still went out with the
                 // headers its extra info reported — which CDP may deliver slightly after `loadingFailed`.
                 let wants_extra = failure_extra_expected(&pending, params);
@@ -909,10 +808,7 @@ fn handle_event(
         "Target.attachedToTarget" => {
             if let Some(session) = params.get("sessionId").and_then(Value::as_str) {
                 let session = session.to_string();
-                let target = params
-                    .pointer("/targetInfo/targetId")
-                    .and_then(Value::as_str)
-                    .map(str::to_string);
+                let target = params.pointer("/targetInfo/targetId").and_then(Value::as_str).map(str::to_string);
                 if let Some(target_id) = &target {
                     let mut st = state.lock().unwrap();
                     st.children.insert(target_id.clone(), session.clone());
@@ -929,11 +825,7 @@ fn handle_event(
                             if st.synth_response_from_extra(&mut p)
                                 && let Some(head) = p.response.clone()
                             {
-                                committed_events.push(NetworkEvent::Response {
-                                    id: RequestId::from(p.event_id.clone()),
-                                    head,
-                                    committed: true,
-                                });
+                                committed_events.push(NetworkEvent::Response { id: RequestId::from(p.event_id.clone()), head, committed: true });
                             }
                             st.pending.insert(k, p);
                         }
@@ -974,15 +866,10 @@ fn handle_event(
 }
 
 /// Reports a parked hop once its expected extra info is in (or, with `anyway`, with what there is).
-fn flush_finishing(
-    st: &mut State,
-    tx: &mpsc::UnboundedSender<NetworkEvent>,
-    event_id: &str,
-    anyway: bool,
-) -> bool {
+fn flush_finishing(st: &mut State, tx: &mpsc::UnboundedSender<NetworkEvent>, event_id: &str, anyway: bool) -> bool {
     let Some(finishing) = st.finishing.get(event_id) else { return false };
-    let complete = (!finishing.expects_request || st.request_extra.contains_key(event_id))
-        && (!finishing.expects_response || st.response_extra.contains_key(event_id));
+    let complete =
+        (!finishing.expects_request || st.request_extra.contains_key(event_id)) && (!finishing.expects_response || st.response_extra.contains_key(event_id));
     if !anyway && !complete {
         return false;
     }
@@ -992,60 +879,34 @@ fn flush_finishing(
     match finishing.outcome {
         FinishingOutcome::Finished { body_size } => {
             let response_headers = st.response_extra.remove(event_id).map(|e| e.headers).filter(|h| !h.is_empty());
-            let _ = tx.send(NetworkEvent::Finished {
-                id: RequestId::from(event_id.to_string()),
-                body_size,
-                request_headers,
-                response_headers,
-            });
+            let _ = tx.send(NetworkEvent::Finished { id: RequestId::from(event_id.to_string()), body_size, request_headers, response_headers });
         }
         FinishingOutcome::Failed { error } => {
             st.response_extra.remove(event_id);
-            let _ = tx.send(NetworkEvent::Failed {
-                id: RequestId::from(event_id.to_string()),
-                error,
-                request_headers,
-            });
+            let _ = tx.send(NetworkEvent::Failed { id: RequestId::from(event_id.to_string()), error, request_headers });
         }
     }
     st.finish_chain(&cdp_request_id);
     true
 }
 
-fn complete_child_documents(
-    state: &Arc<Mutex<State>>,
-    tx: &mpsc::UnboundedSender<NetworkEvent>,
-    target_id: &str,
-) {
+fn complete_child_documents(state: &Arc<Mutex<State>>, tx: &mpsc::UnboundedSender<NetworkEvent>, target_id: &str) {
     let mut events_to_send = Vec::new();
     {
         let mut st = state.lock().unwrap();
-        let keys: Vec<(Option<String>, String)> = st
-            .pending
-            .iter()
-            .filter(|(_, p)| p.resource_type == "Document" && p.frame_id.as_deref() == Some(target_id))
-            .map(|(k, _)| k.clone())
-            .collect();
+        let keys: Vec<(Option<String>, String)> =
+            st.pending.iter().filter(|(_, p)| p.resource_type == "Document" && p.frame_id.as_deref() == Some(target_id)).map(|(k, _)| k.clone()).collect();
         for key in keys {
             let Some(mut pending) = st.pending.remove(&key) else { continue };
             if st.synth_response_from_extra(&mut pending) {
                 let req_extra = st.request_extra.remove(&pending.event_id).filter(|h| !h.is_empty());
-                let resp_extra = st
-                    .response_extra
-                    .remove(&pending.event_id)
-                    .map(|e| e.headers)
-                    .filter(|h| !h.is_empty());
+                let resp_extra = st.response_extra.remove(&pending.event_id).map(|e| e.headers).filter(|h| !h.is_empty());
                 let cdp_request_id = pending.cdp_request_id.clone();
                 let id = RequestId::from(pending.event_id);
                 if let Some(head) = pending.response {
                     events_to_send.push(NetworkEvent::Response { id: id.clone(), head, committed: true });
                 }
-                events_to_send.push(NetworkEvent::Finished {
-                    id,
-                    body_size: pending.data_length,
-                    request_headers: req_extra,
-                    response_headers: resp_extra,
-                });
+                events_to_send.push(NetworkEvent::Finished { id, body_size: pending.data_length, request_headers: req_extra, response_headers: resp_extra });
                 st.finish_chain(&cdp_request_id);
             } else {
                 st.pending.insert(key, pending);
@@ -1127,7 +988,10 @@ mod tests {
         let bodies = Arc::new(Mutex::new(NetworkBodyMap::default()));
         let (tx, mut rx) = mpsc::unbounded_channel();
         let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
-        send(event("Network.requestWillBeSent", json!({ "requestId": "1", "type": "Fetch", "request": { "url": "http://a/x", "method": "GET", "headers": {} } })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({ "requestId": "1", "type": "Fetch", "request": { "url": "http://a/x", "method": "GET", "headers": {} } }),
+        ));
         send(event("Network.responseReceived", json!({ "requestId": "1", "hasExtraInfo": true, "response": { "status": 200, "headers": {} } })));
         send(event("Network.loadingFinished", json!({ "requestId": "1" })));
         send(event("Network.requestWillBeSentExtraInfo", json!({ "requestId": "1", "headers": { "Cookie": "sid=1" } })));
@@ -1155,26 +1019,38 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
 
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "R", "type": "Fetch",
-            "request": { "url": "http://a/api/hop", "method": "GET", "headers": {} }
-        })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "R", "type": "Fetch",
+                "request": { "url": "http://a/api/hop", "method": "GET", "headers": {} }
+            }),
+        ));
         // Redirect arrives before the 302 hop's extra info.
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "R", "type": "Fetch",
-            "redirectHasExtraInfo": true,
-            "redirectResponse": { "status": 302, "statusText": "Found", "headers": { "location": "/api/landed", "content-type": "text/plain" }, "mimeType": "text/plain" },
-            "request": { "url": "http://a/api/landed", "method": "GET", "headers": {} }
-        })));
-        send(event("Network.responseReceived", json!({
-            "requestId": "R", "hasExtraInfo": true,
-            "response": { "status": 200, "statusText": "OK", "headers": { "content-type": "application/json" }, "mimeType": "application/json" }
-        })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "R", "type": "Fetch",
+                "redirectHasExtraInfo": true,
+                "redirectResponse": { "status": 302, "statusText": "Found", "headers": { "location": "/api/landed", "content-type": "text/plain" }, "mimeType": "text/plain" },
+                "request": { "url": "http://a/api/landed", "method": "GET", "headers": {} }
+            }),
+        ));
+        send(event(
+            "Network.responseReceived",
+            json!({
+                "requestId": "R", "hasExtraInfo": true,
+                "response": { "status": 200, "statusText": "OK", "headers": { "content-type": "application/json" }, "mimeType": "application/json" }
+            }),
+        ));
         send(event("Network.loadingFinished", json!({ "requestId": "R" })));
 
         // Extra info for hop 0 (302) arrives now, followed by hop 1 (200).
         send(event("Network.requestWillBeSentExtraInfo", json!({ "requestId": "R", "headers": { "cookie": "sid=hop" } })));
-        send(event("Network.responseReceivedExtraInfo", json!({ "requestId": "R", "statusCode": 302, "headers": { "location": "/api/landed", "content-type": "text/plain" } })));
+        send(event(
+            "Network.responseReceivedExtraInfo",
+            json!({ "requestId": "R", "statusCode": 302, "headers": { "location": "/api/landed", "content-type": "text/plain" } }),
+        ));
         send(event("Network.requestWillBeSentExtraInfo", json!({ "requestId": "R", "headers": { "cookie": "sid=landed" } })));
         send(event("Network.responseReceivedExtraInfo", json!({ "requestId": "R", "statusCode": 200, "headers": { "content-type": "application/json" } })));
 
@@ -1208,10 +1084,13 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
 
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "9", "type": "Fetch",
-            "request": { "url": "http://a/api/slow", "method": "GET", "headers": {} }
-        })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "9", "type": "Fetch",
+                "request": { "url": "http://a/api/slow", "method": "GET", "headers": {} }
+            }),
+        ));
         send(event("Network.loadingFailed", json!({ "requestId": "9", "errorText": "net::ERR_ABORTED", "canceled": true })));
         send(event("Network.requestWillBeSentExtraInfo", json!({ "requestId": "9", "headers": { "cookie": "sid=1" } })));
 
@@ -1238,49 +1117,73 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
 
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "R", "type": "Fetch",
-            "request": { "url": "http://a/hop0", "method": "GET", "headers": {} }
-        })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "R", "type": "Fetch",
+                "request": { "url": "http://a/hop0", "method": "GET", "headers": {} }
+            }),
+        ));
         send(event("Network.requestWillBeSentExtraInfo", json!({ "requestId": "R", "headers": { "Cookie": "sid=hop0" } })));
         // hop0 -> hop1 over the network; hop0's response extra is late.
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "R", "type": "Fetch",
-            "redirectHasExtraInfo": true,
-            "redirectResponse": { "status": 302, "statusText": "Found", "headers": { "Location": "/hop1", "Content-Type": "text/plain" } },
-            "request": { "url": "http://a/hop1", "method": "GET", "headers": {} }
-        })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "R", "type": "Fetch",
+                "redirectHasExtraInfo": true,
+                "redirectResponse": { "status": 302, "statusText": "Found", "headers": { "Location": "/hop1", "Content-Type": "text/plain" } },
+                "request": { "url": "http://a/hop1", "method": "GET", "headers": {} }
+            }),
+        ));
         // hop1 -> hop2 from cache: no extra info for hop1.
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "R", "type": "Fetch",
-            "redirectHasExtraInfo": false,
-            "redirectResponse": { "status": 301, "statusText": "Moved Permanently", "headers": { "Location": "/hop2" } },
-            "request": { "url": "http://a/hop2", "method": "GET", "headers": {} }
-        })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "R", "type": "Fetch",
+                "redirectHasExtraInfo": false,
+                "redirectResponse": { "status": 301, "statusText": "Moved Permanently", "headers": { "Location": "/hop2" } },
+                "request": { "url": "http://a/hop2", "method": "GET", "headers": {} }
+            }),
+        ));
         // hop2 -> hop3 over the network.
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "R", "type": "Fetch",
-            "redirectHasExtraInfo": true,
-            "redirectResponse": { "status": 307, "statusText": "Temporary Redirect", "headers": { "Location": "/hop3", "Content-Type": "text/plain" } },
-            "request": { "url": "http://a/hop3", "method": "GET", "headers": {} }
-        })));
-        send(event("Network.responseReceivedExtraInfo", json!({
-            "requestId": "R", "statusCode": 302,
-            "headers": { "Location": "/hop1", "Content-Type": "text/plain" }
-        })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "R", "type": "Fetch",
+                "redirectHasExtraInfo": true,
+                "redirectResponse": { "status": 307, "statusText": "Temporary Redirect", "headers": { "Location": "/hop3", "Content-Type": "text/plain" } },
+                "request": { "url": "http://a/hop3", "method": "GET", "headers": {} }
+            }),
+        ));
+        send(event(
+            "Network.responseReceivedExtraInfo",
+            json!({
+                "requestId": "R", "statusCode": 302,
+                "headers": { "Location": "/hop1", "Content-Type": "text/plain" }
+            }),
+        ));
         send(event("Network.requestWillBeSentExtraInfo", json!({ "requestId": "R", "headers": { "Cookie": "sid=hop2" } })));
-        send(event("Network.responseReceivedExtraInfo", json!({
-            "requestId": "R", "statusCode": 307,
-            "headers": { "Location": "/hop3", "Content-Type": "text/plain" }
-        })));
-        send(event("Network.responseReceived", json!({
-            "requestId": "R", "hasExtraInfo": true,
-            "response": { "status": 200, "statusText": "OK", "headers": { "Content-Type": "application/json" } }
-        })));
+        send(event(
+            "Network.responseReceivedExtraInfo",
+            json!({
+                "requestId": "R", "statusCode": 307,
+                "headers": { "Location": "/hop3", "Content-Type": "text/plain" }
+            }),
+        ));
+        send(event(
+            "Network.responseReceived",
+            json!({
+                "requestId": "R", "hasExtraInfo": true,
+                "response": { "status": 200, "statusText": "OK", "headers": { "Content-Type": "application/json" } }
+            }),
+        ));
         send(event("Network.requestWillBeSentExtraInfo", json!({ "requestId": "R", "headers": { "Cookie": "sid=hop3" } })));
-        send(event("Network.responseReceivedExtraInfo", json!({
-            "requestId": "R", "statusCode": 200, "headers": { "Content-Type": "application/json" }
-        })));
+        send(event(
+            "Network.responseReceivedExtraInfo",
+            json!({
+                "requestId": "R", "statusCode": 200, "headers": { "Content-Type": "application/json" }
+            }),
+        ));
         send(event("Network.loadingFinished", json!({ "requestId": "R" })));
 
         let events = endings(&mut rx, 4).await;
@@ -1294,10 +1197,7 @@ mod tests {
         assert!(sorted(response_headers).unwrap().contains(&("Location".to_string(), "/hop3".to_string())));
         let (request_headers, response_headers) = finished(&events, "R#redirect-3").expect("hop3");
         assert_eq!(sorted(request_headers), Some(vec![("Cookie".to_string(), "sid=hop3".to_string())]));
-        assert_eq!(
-            sorted(response_headers),
-            Some(vec![("Content-Type".to_string(), "application/json".to_string())])
-        );
+        assert_eq!(sorted(response_headers), Some(vec![("Content-Type".to_string(), "application/json".to_string())]));
     }
 
     /// The usual order: a redirect hop's extra info is already in when the redirect arrives, and the next hop's request
@@ -1311,30 +1211,45 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
 
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "R", "type": "Fetch",
-            "request": { "url": "http://a/hop", "method": "GET", "headers": {} }
-        })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "R", "type": "Fetch",
+                "request": { "url": "http://a/hop", "method": "GET", "headers": {} }
+            }),
+        ));
         send(event("Network.requestWillBeSentExtraInfo", json!({ "requestId": "R", "headers": { "Cookie": "sid=hop" } })));
-        send(event("Network.responseReceivedExtraInfo", json!({
-            "requestId": "R", "statusCode": 302,
-            "headers": { "Location": "/landed", "Content-Type": "text/plain" }
-        })));
+        send(event(
+            "Network.responseReceivedExtraInfo",
+            json!({
+                "requestId": "R", "statusCode": 302,
+                "headers": { "Location": "/landed", "Content-Type": "text/plain" }
+            }),
+        ));
         // The landed request's extra info beats the redirect event that announces it.
         send(event("Network.requestWillBeSentExtraInfo", json!({ "requestId": "R", "headers": { "Cookie": "sid=landed" } })));
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "R", "type": "Fetch",
-            "redirectHasExtraInfo": true,
-            "redirectResponse": { "status": 302, "statusText": "Found", "headers": { "Location": "/landed", "Content-Type": "text/plain" } },
-            "request": { "url": "http://a/landed", "method": "GET", "headers": {} }
-        })));
-        send(event("Network.responseReceived", json!({
-            "requestId": "R", "hasExtraInfo": true,
-            "response": { "status": 200, "statusText": "OK", "headers": { "Content-Type": "application/json" } }
-        })));
-        send(event("Network.responseReceivedExtraInfo", json!({
-            "requestId": "R", "statusCode": 200, "headers": { "Content-Type": "application/json" }
-        })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "R", "type": "Fetch",
+                "redirectHasExtraInfo": true,
+                "redirectResponse": { "status": 302, "statusText": "Found", "headers": { "Location": "/landed", "Content-Type": "text/plain" } },
+                "request": { "url": "http://a/landed", "method": "GET", "headers": {} }
+            }),
+        ));
+        send(event(
+            "Network.responseReceived",
+            json!({
+                "requestId": "R", "hasExtraInfo": true,
+                "response": { "status": 200, "statusText": "OK", "headers": { "Content-Type": "application/json" } }
+            }),
+        ));
+        send(event(
+            "Network.responseReceivedExtraInfo",
+            json!({
+                "requestId": "R", "statusCode": 200, "headers": { "Content-Type": "application/json" }
+            }),
+        ));
         send(event("Network.loadingFinished", json!({ "requestId": "R" })));
 
         let events = endings(&mut rx, 2).await;
@@ -1343,10 +1258,7 @@ mod tests {
         assert!(sorted(response_headers).unwrap().contains(&("Location".to_string(), "/landed".to_string())));
         let (request_headers, response_headers) = finished(&events, "R#redirect-1").expect("the landed request");
         assert_eq!(sorted(request_headers), Some(vec![("Cookie".to_string(), "sid=landed".to_string())]));
-        assert_eq!(
-            sorted(response_headers),
-            Some(vec![("Content-Type".to_string(), "application/json".to_string())])
-        );
+        assert_eq!(sorted(response_headers), Some(vec![("Content-Type".to_string(), "application/json".to_string())]));
     }
 
     /// CDP doesn't guarantee `requestWillBeSent` comes before its `requestWillBeSentExtraInfo`.
@@ -1360,14 +1272,20 @@ mod tests {
         let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
 
         send(event("Network.requestWillBeSentExtraInfo", json!({ "requestId": "1", "headers": { "Cookie": "sid=1" } })));
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "1", "type": "Fetch",
-            "request": { "url": "http://a/x", "method": "GET", "headers": {} }
-        })));
-        send(event("Network.responseReceived", json!({
-            "requestId": "1", "hasExtraInfo": true,
-            "response": { "status": 200, "statusText": "OK", "headers": { "Content-Type": "application/json" } }
-        })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "1", "type": "Fetch",
+                "request": { "url": "http://a/x", "method": "GET", "headers": {} }
+            }),
+        ));
+        send(event(
+            "Network.responseReceived",
+            json!({
+                "requestId": "1", "hasExtraInfo": true,
+                "response": { "status": 200, "statusText": "OK", "headers": { "Content-Type": "application/json" } }
+            }),
+        ));
         send(event("Network.responseReceivedExtraInfo", json!({ "requestId": "1", "statusCode": 200, "headers": {} })));
         send(event("Network.loadingFinished", json!({ "requestId": "1" })));
 
@@ -1387,13 +1305,19 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
 
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "1", "type": "Fetch",
-            "request": { "url": "http://a/missing", "method": "GET", "headers": {} }
-        })));
-        send(event("Network.loadingFailed", json!({
-            "requestId": "1", "errorText": "net::ERR_NAME_NOT_RESOLVED"
-        })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "1", "type": "Fetch",
+                "request": { "url": "http://a/missing", "method": "GET", "headers": {} }
+            }),
+        ));
+        send(event(
+            "Network.loadingFailed",
+            json!({
+                "requestId": "1", "errorText": "net::ERR_NAME_NOT_RESOLVED"
+            }),
+        ));
         let (error, request_headers) = tokio::time::timeout(Duration::from_millis(150), async {
             loop {
                 match rx.recv().await {
@@ -1420,38 +1344,56 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
 
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "R", "type": "Fetch",
-            "request": { "url": "http://a/hop0", "method": "GET", "headers": {} }
-        })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "R", "type": "Fetch",
+                "request": { "url": "http://a/hop0", "method": "GET", "headers": {} }
+            }),
+        ));
         send(event("Network.requestWillBeSentExtraInfo", json!({ "requestId": "R", "headers": { "Cookie": "sid=hop0" } })));
-        send(event("Network.responseReceivedExtraInfo", json!({
-            "requestId": "R", "statusCode": 302,
-            "headers": { "Location": "/hop1", "Content-Type": "text/plain" }
-        })));
+        send(event(
+            "Network.responseReceivedExtraInfo",
+            json!({
+                "requestId": "R", "statusCode": 302,
+                "headers": { "Location": "/hop1", "Content-Type": "text/plain" }
+            }),
+        ));
         // hop0 -> hop1 over the network, and its extras are already in, so hop0 flushes immediately.
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "R", "type": "Fetch",
-            "redirectHasExtraInfo": true,
-            "redirectResponse": { "status": 302, "statusText": "Found", "headers": { "Location": "/hop1", "Content-Type": "text/plain" } },
-            "request": { "url": "http://a/hop1", "method": "GET", "headers": {} }
-        })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "R", "type": "Fetch",
+                "redirectHasExtraInfo": true,
+                "redirectResponse": { "status": 302, "statusText": "Found", "headers": { "Location": "/hop1", "Content-Type": "text/plain" } },
+                "request": { "url": "http://a/hop1", "method": "GET", "headers": {} }
+            }),
+        ));
         // hop2's request extra beats the redirect that announces hop2, while hop1's extra info is still unknown.
         send(event("Network.requestWillBeSentExtraInfo", json!({ "requestId": "R", "headers": { "Cookie": "sid=hop2" } })));
         // hop1 -> hop2 from cache: hop1 sent no extra info, and hop2 is now registered.
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "R", "type": "Fetch",
-            "redirectHasExtraInfo": false,
-            "redirectResponse": { "status": 301, "statusText": "Moved Permanently", "headers": { "Location": "/hop2" } },
-            "request": { "url": "http://a/hop2", "method": "GET", "headers": {} }
-        })));
-        send(event("Network.responseReceived", json!({
-            "requestId": "R", "hasExtraInfo": true,
-            "response": { "status": 200, "statusText": "OK", "headers": { "Content-Type": "application/json" } }
-        })));
-        send(event("Network.responseReceivedExtraInfo", json!({
-            "requestId": "R", "statusCode": 200, "headers": { "Content-Type": "application/json" }
-        })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "R", "type": "Fetch",
+                "redirectHasExtraInfo": false,
+                "redirectResponse": { "status": 301, "statusText": "Moved Permanently", "headers": { "Location": "/hop2" } },
+                "request": { "url": "http://a/hop2", "method": "GET", "headers": {} }
+            }),
+        ));
+        send(event(
+            "Network.responseReceived",
+            json!({
+                "requestId": "R", "hasExtraInfo": true,
+                "response": { "status": 200, "statusText": "OK", "headers": { "Content-Type": "application/json" } }
+            }),
+        ));
+        send(event(
+            "Network.responseReceivedExtraInfo",
+            json!({
+                "requestId": "R", "statusCode": 200, "headers": { "Content-Type": "application/json" }
+            }),
+        ));
         send(event("Network.loadingFinished", json!({ "requestId": "R" })));
 
         let events = endings(&mut rx, 3).await;
@@ -1459,10 +1401,7 @@ mod tests {
         assert_eq!(request_headers, None);
         let (request_headers, response_headers) = finished(&events, "R#redirect-2").expect("the network hop");
         assert_eq!(sorted(request_headers), Some(vec![("Cookie".to_string(), "sid=hop2".to_string())]));
-        assert_eq!(
-            sorted(response_headers),
-            Some(vec![("Content-Type".to_string(), "application/json".to_string())])
-        );
+        assert_eq!(sorted(response_headers), Some(vec![("Content-Type".to_string(), "application/json".to_string())]));
     }
 
     /// A cached hop can receive the next hop's response extra before the redirect that announces it; it must move on.
@@ -1475,26 +1414,38 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
 
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "R", "type": "Fetch",
-            "request": { "url": "http://a/hop0", "method": "GET", "headers": {} }
-        })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "R", "type": "Fetch",
+                "request": { "url": "http://a/hop0", "method": "GET", "headers": {} }
+            }),
+        ));
         // hop1's response extra arrives before the redirect event that announces hop1.
-        send(event("Network.responseReceivedExtraInfo", json!({
-            "requestId": "R", "statusCode": 200, "headers": { "Content-Type": "application/json" }
-        })));
+        send(event(
+            "Network.responseReceivedExtraInfo",
+            json!({
+                "requestId": "R", "statusCode": 200, "headers": { "Content-Type": "application/json" }
+            }),
+        ));
         // hop0 -> hop1 from cache: hop0 sent no extra info, and hop1 is now registered.
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "R", "type": "Fetch",
-            "redirectHasExtraInfo": false,
-            "redirectResponse": { "status": 301, "statusText": "Moved Permanently", "headers": { "Location": "/hop1" } },
-            "request": { "url": "http://a/hop1", "method": "GET", "headers": {} }
-        })));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "R", "type": "Fetch",
+                "redirectHasExtraInfo": false,
+                "redirectResponse": { "status": 301, "statusText": "Moved Permanently", "headers": { "Location": "/hop1" } },
+                "request": { "url": "http://a/hop1", "method": "GET", "headers": {} }
+            }),
+        ));
         send(event("Network.requestWillBeSentExtraInfo", json!({ "requestId": "R", "headers": { "Cookie": "sid=hop1" } })));
-        send(event("Network.responseReceived", json!({
-            "requestId": "R", "hasExtraInfo": true,
-            "response": { "status": 200, "statusText": "OK", "headers": { "Content-Type": "application/json" } }
-        })));
+        send(event(
+            "Network.responseReceived",
+            json!({
+                "requestId": "R", "hasExtraInfo": true,
+                "response": { "status": 200, "statusText": "OK", "headers": { "Content-Type": "application/json" } }
+            }),
+        ));
         send(event("Network.loadingFinished", json!({ "requestId": "R" })));
 
         let events = endings(&mut rx, 2).await;
@@ -1502,10 +1453,7 @@ mod tests {
         assert_eq!(response_headers, None);
         let (request_headers, response_headers) = finished(&events, "R#redirect-1").expect("the network hop");
         assert_eq!(sorted(request_headers), Some(vec![("Cookie".to_string(), "sid=hop1".to_string())]));
-        assert_eq!(
-            sorted(response_headers),
-            Some(vec![("Content-Type".to_string(), "application/json".to_string())])
-        );
+        assert_eq!(sorted(response_headers), Some(vec![("Content-Type".to_string(), "application/json".to_string())]));
     }
 
     /// A response extra can arrive before any `requestWillBeSent`; it still belongs to that request.
@@ -1518,18 +1466,27 @@ mod tests {
         let (tx, mut rx) = mpsc::unbounded_channel();
         let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
 
-        send(event("Network.responseReceivedExtraInfo", json!({
-            "requestId": "R", "statusCode": 200, "headers": { "X-Extra": "kept" }
-        })));
-        send(event("Network.requestWillBeSent", json!({
-            "requestId": "R", "type": "Fetch",
-            "request": { "url": "http://a/x", "method": "GET", "headers": {} }
-        })));
+        send(event(
+            "Network.responseReceivedExtraInfo",
+            json!({
+                "requestId": "R", "statusCode": 200, "headers": { "X-Extra": "kept" }
+            }),
+        ));
+        send(event(
+            "Network.requestWillBeSent",
+            json!({
+                "requestId": "R", "type": "Fetch",
+                "request": { "url": "http://a/x", "method": "GET", "headers": {} }
+            }),
+        ));
         send(event("Network.requestWillBeSentExtraInfo", json!({ "requestId": "R", "headers": { "Cookie": "sid=1" } })));
-        send(event("Network.responseReceived", json!({
-            "requestId": "R", "hasExtraInfo": true,
-            "response": { "status": 200, "statusText": "OK", "headers": { "Content-Type": "application/json" } }
-        })));
+        send(event(
+            "Network.responseReceived",
+            json!({
+                "requestId": "R", "hasExtraInfo": true,
+                "response": { "status": 200, "statusText": "OK", "headers": { "Content-Type": "application/json" } }
+            }),
+        ));
         send(event("Network.loadingFinished", json!({ "requestId": "R" })));
 
         let events = endings(&mut rx, 1).await;

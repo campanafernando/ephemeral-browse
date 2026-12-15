@@ -80,10 +80,7 @@ impl TunnelHandle {
 
 impl fmt::Debug for TunnelHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("TunnelHandle")
-            .field("origin", &self.origin)
-            .field("closed", &self.is_closed())
-            .finish()
+        f.debug_struct("TunnelHandle").field("origin", &self.origin).field("closed", &self.is_closed()).finish()
     }
 }
 
@@ -94,17 +91,11 @@ struct Tunnel {
 
 impl Tunnel {
     fn new(origin: &str) -> Self {
-        Self {
-            closed: Arc::new(AtomicBool::new(false)),
-            origin: Arc::from(origin),
-        }
+        Self { closed: Arc::new(AtomicBool::new(false)), origin: Arc::from(origin) }
     }
 
     fn handle(&self) -> TunnelHandle {
-        TunnelHandle {
-            closed: Arc::clone(&self.closed),
-            origin: Arc::clone(&self.origin),
-        }
+        TunnelHandle { closed: Arc::clone(&self.closed), origin: Arc::clone(&self.origin) }
     }
 }
 
@@ -136,9 +127,7 @@ impl FlareResolver {
 
 impl fmt::Debug for FlareResolver {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FlareResolver")
-            .field("pending", &self.tx.is_some())
-            .finish()
+        f.debug_struct("FlareResolver").field("pending", &self.tx.is_some()).finish()
     }
 }
 
@@ -212,36 +201,21 @@ impl EventLog {
     }
 
     pub fn push(&self, raptor_id: &str, kind: FlareEventKind) {
-        self.events
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push(FlareEvent {
-                raptor_id: raptor_id.to_owned(),
-                kind,
-                at: Instant::now(),
-            });
+        self.events.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(FlareEvent { raptor_id: raptor_id.to_owned(), kind, at: Instant::now() });
     }
 
     pub fn snapshot(&self) -> Vec<FlareEvent> {
-        self.events
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+        self.events.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
     }
 
     pub fn clear(&self) {
-        self.events
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clear();
+        self.events.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
     }
 }
 
 impl fmt::Debug for EventLog {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EventLog")
-            .field("events", &self.snapshot().len())
-            .finish()
+        f.debug_struct("EventLog").field("events", &self.snapshot().len()).finish()
     }
 }
 
@@ -256,19 +230,8 @@ pub struct RaptorConfig {
 }
 
 impl RaptorConfig {
-    pub fn new(
-        raptor_id: impl Into<String>,
-        tab_id: impl Into<String>,
-        issuer: Arc<FlareIssuer>,
-    ) -> Self {
-        Self {
-            raptor_id: raptor_id.into(),
-            tab_id: tab_id.into(),
-            pause_timeout: DEFAULT_PAUSE_TIMEOUT,
-            queue: DEFAULT_QUEUE,
-            issuer,
-            log: EventLog::new(),
-        }
+    pub fn new(raptor_id: impl Into<String>, tab_id: impl Into<String>, issuer: Arc<FlareIssuer>) -> Self {
+        Self { raptor_id: raptor_id.into(), tab_id: tab_id.into(), pause_timeout: DEFAULT_PAUSE_TIMEOUT, queue: DEFAULT_QUEUE, issuer, log: EventLog::new() }
     }
 
     pub fn with_pause_timeout(mut self, pause_timeout: Duration) -> Self {
@@ -290,15 +253,8 @@ impl RaptorConfig {
 type FlareReply = oneshot::Sender<Result<(FlareRequest, FlareAwait), FlareError>>;
 
 enum Command {
-    Work {
-        label: String,
-        millis: u64,
-        done: oneshot::Sender<()>,
-    },
-    RequestFlare {
-        origin: String,
-        reply: FlareReply,
-    },
+    Work { label: String, millis: u64, done: oneshot::Sender<()> },
+    RequestFlare { origin: String, reply: FlareReply },
 }
 
 /// Observability handle: state and exit without owning the command channel.
@@ -333,10 +289,7 @@ impl RaptorMonitor {
 
 impl fmt::Debug for RaptorMonitor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RaptorMonitor")
-            .field("id", &self.id)
-            .field("state", &self.state())
-            .finish()
+        f.debug_struct("RaptorMonitor").field("id", &self.id).field("state", &self.state()).finish()
     }
 }
 
@@ -361,13 +314,7 @@ impl RaptorHandle {
         tokio::spawn(async move {
             run(config, rx, shutdown_rx, exit_tx, actor_state).await;
         });
-        Self {
-            id,
-            tx,
-            state,
-            shutdown: shutdown_tx,
-            exited: exit_rx,
-        }
+        Self { id, tx, state, shutdown: shutdown_tx, exited: exit_rx }
     }
 
     pub fn id(&self) -> &str {
@@ -375,40 +322,20 @@ impl RaptorHandle {
     }
 
     pub fn monitor(&self) -> RaptorMonitor {
-        RaptorMonitor {
-            id: self.id.clone(),
-            state: Arc::clone(&self.state),
-            exited: self.exited.clone(),
-        }
+        RaptorMonitor { id: self.id.clone(), state: Arc::clone(&self.state), exited: self.exited.clone() }
     }
 
     /// Run one unit of work: `Busy` for `millis`, then `Ready`. The queue is per Raptor.
     pub async fn work(&self, label: impl Into<String>, millis: u64) -> Result<(), FlareError> {
         let (done, finished) = oneshot::channel();
-        self.tx
-            .send(Command::Work {
-                label: label.into(),
-                millis,
-                done,
-            })
-            .await
-            .map_err(|_| FlareError::Closed)?;
+        self.tx.send(Command::Work { label: label.into(), millis, done }).await.map_err(|_| FlareError::Closed)?;
         finished.await.map_err(|_| FlareError::Closed)
     }
 
     /// Ask for a human. Returns as soon as the actor is paused; the caller then awaits [`FlareAwait::outcome`].
-    pub async fn request_flare(
-        &self,
-        origin: impl Into<String>,
-    ) -> Result<(FlareRequest, FlareAwait), FlareError> {
+    pub async fn request_flare(&self, origin: impl Into<String>) -> Result<(FlareRequest, FlareAwait), FlareError> {
         let (reply, answer) = oneshot::channel();
-        self.tx
-            .send(Command::RequestFlare {
-                origin: origin.into(),
-                reply,
-            })
-            .await
-            .map_err(|_| FlareError::Closed)?;
+        self.tx.send(Command::RequestFlare { origin: origin.into(), reply }).await.map_err(|_| FlareError::Closed)?;
         answer.await.map_err(|_| FlareError::Closed)?
     }
 
@@ -429,10 +356,7 @@ impl Drop for RaptorHandle {
 
 impl fmt::Debug for RaptorHandle {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RaptorHandle")
-            .field("id", &self.id)
-            .field("state", &self.monitor().state())
-            .finish()
+        f.debug_struct("RaptorHandle").field("id", &self.id).field("state", &self.monitor().state()).finish()
     }
 }
 
@@ -447,30 +371,15 @@ struct ActorGuard {
 impl Drop for ActorGuard {
     fn drop(&mut self) {
         // A panicking actor is `Failed`; a normal exit is `Closed`.
-        let final_state = if std::thread::panicking() {
-            RaptorState::Failed
-        } else {
-            RaptorState::Closed
-        };
+        let final_state = if std::thread::panicking() { RaptorState::Failed } else { RaptorState::Closed };
         self.state.store(final_state as u8, Ordering::SeqCst);
         self.log.push(&self.id, FlareEventKind::Closed);
         let _ = self.exit.send(true);
     }
 }
 
-async fn run(
-    config: RaptorConfig,
-    mut rx: mpsc::Receiver<Command>,
-    mut shutdown: watch::Receiver<bool>,
-    exit: watch::Sender<bool>,
-    state: Arc<AtomicU8>,
-) {
-    let _guard = ActorGuard {
-        state: Arc::clone(&state),
-        log: config.log.clone(),
-        id: config.raptor_id.clone(),
-        exit,
-    };
+async fn run(config: RaptorConfig, mut rx: mpsc::Receiver<Command>, mut shutdown: watch::Receiver<bool>, exit: watch::Sender<bool>, state: Arc<AtomicU8>) {
+    let _guard = ActorGuard { state: Arc::clone(&state), log: config.log.clone(), id: config.raptor_id.clone(), exit };
 
     loop {
         tokio::select! {
@@ -497,17 +406,8 @@ async fn run(
 }
 
 /// Returns false when the actor must close (shutdown during the pause).
-async fn pause_for_human(
-    config: &RaptorConfig,
-    state: &AtomicU8,
-    shutdown: &mut watch::Receiver<bool>,
-    origin: String,
-    reply: FlareReply,
-) -> bool {
-    let issued = match config
-        .issuer
-        .issue_now(&config.raptor_id, &config.tab_id, &origin)
-    {
+async fn pause_for_human(config: &RaptorConfig, state: &AtomicU8, shutdown: &mut watch::Receiver<bool>, origin: String, reply: FlareReply) -> bool {
+    let issued = match config.issuer.issue_now(&config.raptor_id, &config.tab_id, &origin) {
         Ok(issued) => issued,
         Err(error) => {
             let _ = reply.send(Err(error));
@@ -517,23 +417,12 @@ async fn pause_for_human(
     let tunnel = Tunnel::new(&origin);
     let (decision_tx, decision_rx) = oneshot::channel();
     let (outcome_tx, outcome_rx) = oneshot::channel();
-    let request = FlareRequest {
-        token: issued,
-        tunnel: tunnel.handle(),
-        resolver: FlareResolver {
-            tx: Some(decision_tx),
-        },
-    };
+    let request = FlareRequest { token: issued, tunnel: tunnel.handle(), resolver: FlareResolver { tx: Some(decision_tx) } };
     set_state(state, RaptorState::PausedForHuman);
     config.log.push(&config.raptor_id, FlareEventKind::Paused);
-    if reply
-        .send(Ok((request, FlareAwait { rx: outcome_rx })))
-        .is_err()
-    {
+    if reply.send(Ok((request, FlareAwait { rx: outcome_rx }))).is_err() {
         // The caller vanished before it could hold the resolver: no human will ever answer.
-        config
-            .log
-            .push(&config.raptor_id, FlareEventKind::Cancelled);
+        config.log.push(&config.raptor_id, FlareEventKind::Cancelled);
         set_state(state, RaptorState::Ready);
         return true;
     }
@@ -554,9 +443,7 @@ async fn pause_for_human(
 
     if closing {
         set_state(state, RaptorState::Closed);
-        config
-            .log
-            .push(&config.raptor_id, FlareEventKind::Cancelled);
+        config.log.push(&config.raptor_id, FlareEventKind::Cancelled);
         let _ = outcome_tx.send(FlareOutcome::Cancelled);
         return false;
     }
