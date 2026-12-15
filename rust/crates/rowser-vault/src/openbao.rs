@@ -222,6 +222,19 @@ impl OpenBaoClient {
         }
     }
 
+    /// Reads one KV key as text, for callers that must hand the value to a
+    /// text-shaped secret type (the relay's `SecretResolver`). The conversion
+    /// happens inside this crate, where `expose_secret` is visible: the
+    /// [`SecretValue`] from [`Self::read_kv`] is dropped (and zeroized) as
+    /// soon as the `String` is built, and a non-UTF-8 value is a typed
+    /// [`OpenBaoError::BadResponse`], never a lossy coercion. The returned
+    /// `String` is the caller's to move into its zeroizing container and
+    /// drop; it is never logged here.
+    pub async fn read_kv_text(&self, reference: &str, key: &str) -> Result<String, OpenBaoError> {
+        let secret = self.read_kv(reference, key).await?;
+        std::str::from_utf8(secret.expose_secret()).map(str::to_owned).map_err(|_| OpenBaoError::BadResponse("the KV value is not UTF-8"))
+    }
+
     /// One HTTP attempt. The token is copied into a zeroizing buffer for the
     /// blocking call and wiped when it returns.
     async fn request_once(&self, url: &str) -> Result<(u16, Zeroizing<Vec<u8>>), OpenBaoError> {
