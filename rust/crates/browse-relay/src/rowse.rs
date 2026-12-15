@@ -945,7 +945,30 @@ impl Tool for AxSnapshotTool {
                 }),
                 &["tab"],
             ),
-            output_schema: None,
+            // Only `mode:"ax"` returns a JSON object (compact/aria return text, which carries no structured
+            // content). The schema describes that object; it is validated when the output is JSON.
+            output_schema: Some(browse_core::output_schema(
+                json!({
+                    "nodes": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "ref": { "type": "string" },
+                                "backend_node_id": { "type": ["integer", "null"] },
+                                "role": { "type": "string" },
+                                "name": { "type": "string" },
+                                "state": { "type": "array", "items": { "type": "string" } },
+                                "bounds": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" }, "width": { "type": "number" }, "height": { "type": "number" } } },
+                            },
+                            "required": ["ref", "backend_node_id", "role", "name", "state"],
+                        },
+                    },
+                    "count": { "type": "integer" },
+                    "truncated": { "type": "boolean" },
+                }),
+                &["nodes", "count", "truncated"],
+            )),
         }
     }
 
@@ -3194,7 +3217,28 @@ impl Tool for VaultFillTool {
                 }),
                 &["tab"],
             ),
-            output_schema: None,
+            // Mirrors fill_secret's outputSchema (browse-page/src/schemas.rs, `output_schema("fill_secret")`):
+            // vault_fill delegates and returns its output unchanged. Keep the two in sync; the relay can't reuse
+            // the page crate's private schema helper.
+            output_schema: Some(browse_core::output_schema(
+                json!({
+                    "url": { "type": "string" },
+                    "title": { "type": "string" },
+                    "navigated": { "type": "boolean" },
+                    "urlChanged": { "type": "object", "properties": { "from": { "type": "string" } } },
+                    "from": { "type": "string" },
+                    "status": { "type": "integer" },
+                    "redirects": { "type": "integer" },
+                    "pending": {},
+                    "dialog": { "type": "object", "description": "A dialog the page opened; it is paused until you call dialog" },
+                    "newTabs": { "type": "array" },
+                    "warning": { "type": "string" },
+                    "ref": { "type": "string" },
+                    "target": { "type": "string" },
+                    "filled": { "type": "string" },
+                }),
+                &["filled"],
+            )),
         }
     }
 

@@ -142,6 +142,40 @@ fn run_self(test: &str, probe: &str, env: &[(&str, &str)]) -> String {
     combined
 }
 
+/// The `human_control` output schema as the MCP client receives it.
+fn human_control_schema() -> Value {
+    let tools = browse_relay::rowse_tools();
+    tools
+        .iter()
+        .find(|tool| tool.spec().name == "human_control")
+        .expect("human_control is registered")
+        .spec()
+        .output_schema
+        .expect("human_control declares its output schema")
+}
+
+/// One schema for every action: a single lease (request/take_over/release) or the status object. Extra keys are
+/// allowed, and no action is required, so a new metadata field never turns a valid result into a schema error.
+#[test]
+fn human_control_output_schema_covers_lease_and_status_metadata() {
+    let schema = human_control_schema();
+    let lease = json!({
+        "challenge_id": "hc-1", "state": "paused", "raptor_id": "r-1", "tab_id": "12", "origin": "https://example.com",
+        "challenge_kind": "captcha", "created_unix": 1, "expires_unix": 2, "outcome": null, "agent_paused": true,
+        "ws_url": "ws://127.0.0.1:1234/", "view": "crop", "token_delivery": "out_of_band",
+        "crop": { "x": 0, "y": 0, "width": 10, "height": 10 }, "viewport": { "width": 100, "height": 100 }, "device_pixel_ratio": 1.0,
+    });
+    assert_eq!(browse_core::schema_mismatch(&schema, &lease), None, "{lease}");
+    let released = json!({
+        "challenge_id": "hc-1", "state": "resumed", "raptor_id": "r-1", "tab_id": "12", "origin": "https://example.com",
+        "challenge_kind": "captcha", "created_unix": 1, "expires_unix": 2, "outcome": "released", "agent_paused": false,
+        "ws_url": "ws://127.0.0.1:1234/", "view": "released", "token_delivery": "out_of_band",
+    });
+    assert_eq!(browse_core::schema_mismatch(&schema, &released), None, "{released}");
+    let status = json!({ "sessions": 0, "ws_url": "ws://127.0.0.1:1234/", "challenges": [lease, released] });
+    assert_eq!(browse_core::schema_mismatch(&schema, &status), None, "{status}");
+}
+
 // ---------------------------------------------------------------------------
 // Flag surface
 
@@ -208,6 +242,8 @@ async fn raptor_takeover_authenticates_streams_and_releases() -> anyhow::Result<
     let ws_url = requested["ws_url"].as_str().expect("ws url").to_string();
     assert!(ws_url.starts_with("ws://127.0.0.1:"), "loopback only: {ws_url}");
     assert!(!requested.to_string().contains("rstr1."), "the capability must never be in tool output: {requested}");
+    let schema = human_control_schema();
+    assert_eq!(browse_core::schema_mismatch(&schema, &requested), None, "{requested}");
 
     // Caller-supplied raptor/origin never override the tab.
     let mismatch = call_err(&relay, "human_control", json!({ "action": "take_over", "tab": tab, "raptor_id": "other" })).await?;
@@ -220,6 +256,7 @@ async fn raptor_takeover_authenticates_streams_and_releases() -> anyhow::Result<
     assert_eq!(status["challenges"][0]["agent_paused"], true, "{status}");
     assert!(status["challenges"][0]["audit"].as_array().is_some_and(|audit| !audit.is_empty()), "{status}");
     assert!(!status.to_string().contains("rstr1."), "no token in status: {status}");
+    assert_eq!(browse_core::schema_mismatch(&schema, &status), None, "{status}");
 
     // Out-of-band delivery: the test hook takes it exactly once.
     let token = browse_relay::human_control::take_pending_token(&relay, &challenge).expect("a pending capability");
@@ -255,6 +292,7 @@ async fn raptor_takeover_authenticates_streams_and_releases() -> anyhow::Result<
     let released = call_json(&relay, "human_control", json!({ "action": "release", "challenge_id": challenge })).await?;
     assert_eq!(released["state"], "resumed", "{released}");
     assert_eq!(released["agent_paused"], false, "{released}");
+    assert_eq!(browse_core::schema_mismatch(&schema, &released), None, "{released}");
     drop(socket);
     let gone = call_err(&relay, "human_control", json!({ "action": "status", "tab": tab })).await?;
     assert!(gone.contains("no active human control session"), "{gone}");
