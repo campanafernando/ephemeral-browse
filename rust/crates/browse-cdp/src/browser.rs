@@ -21,6 +21,7 @@ use tokio::process::{Child, ChildStderr, Command};
 use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use zeroize::Zeroizing;
 
 use crate::wire::StreamStats;
 use crate::{Cdp, CdpError, CdpEvent, CdpTabDriver};
@@ -61,11 +62,47 @@ const COMMON_CHROME: [&str; 4] = ["google-chrome", "chromium", "chromium-browser
 /// Where Chromium leaves its DevTools endpoint on stderr.
 const DEVTOOLS_PREFIX: &str = "DevTools listening on ";
 
+/// Credentials for an authenticating proxy (`407`/CONNECT auth), answered inside the Raptor driver via
+/// `Fetch.continueWithAuth`. Both halves are zeroized on drop and never print: `Debug` is redacted, and the
+/// values only ever leave through the CDP `Fetch` response to this Raptor's own Chrome (never argv, URLs,
+/// tool output or errors). Callers resolve them from a secret resolver (see `browse-relay` `flank.proxyRef`);
+/// inline credentials in tool arguments are refused there.
+#[derive(Clone, PartialEq, Eq)]
+pub struct ProxyAuth {
+    username: Zeroizing<String>,
+    password: Zeroizing<String>,
+}
+
+impl ProxyAuth {
+    /// Builds proxy credentials from already-resolved plaintext (the caller zeroizes its source copy).
+    pub fn new(username: impl Into<String>, password: impl Into<String>) -> Self {
+        Self { username: Zeroizing::new(username.into()), password: Zeroizing::new(password.into()) }
+    }
+
+    pub(crate) fn username(&self) -> &str {
+        &self.username
+    }
+
+    pub(crate) fn password(&self) -> &str {
+        &self.password
+    }
+}
+
+impl fmt::Debug for ProxyAuth {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ProxyAuth([redacted])")
+    }
+}
+
 /// Per-Raptor network/identity isolation (Flank). All fields are optional; defaults are the host profile.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct FlankConfig {
     /// `http://host:port`, `https://host:port` or `socks5://host:port` for the browser's `--proxy-server`.
+    /// Must not carry userinfo: proxy credentials ride [`FlankConfig::proxy_auth`], never the URL.
     pub proxy: Option<String>,
+    /// Credentials answering this proxy's `407` challenges, when it authenticates. Only meaningful with
+    /// `proxy`; resolved by the relay from `flank.proxyRef`, never accepted inline.
+    pub proxy_auth: Option<ProxyAuth>,
     /// Chrome `--proxy-bypass-list` (semicolon separated).
     pub proxy_bypass: Option<String>,
     /// IANA timezone id (`America/Sao_Paulo`) applied with `Emulation.setTimezoneOverride`.
@@ -577,6 +614,7 @@ pub struct RaptorDriver {
     process: Mutex<Option<Child>>,
     profile: Mutex<Option<PathBuf>>,
     pump: tokio::task::AbortHandle,
+    proxy_auth_pump: Option<tokio::task::AbortHandle>,
 }
 
 impl RaptorDriver {
@@ -611,6 +649,14 @@ impl RaptorDriver {
             }
             let _ = sender.send(BrowserEvent::Disconnected);
         });
+        // Proxy-auth handler: its own broadcast subscriber, started before any tab can attach or navigate.
+        // The credentials live only in this task (and the cloned `FlankConfig`); it ends when the socket ends.
+        let proxy_auth_pump = flank.proxy_auth.as_ref().map(|auth| {
+            let auth = Arc::new(auth.clone());
+            let ws = ws.clone();
+            let raw = ws.subscribe();
+            tokio::spawn(async move { run_proxy_auth_pump(ws, auth, raw).await }).abort_handle()
+        });
         let (child, profile) = guard.take();
         let info = DriverInfo { id: "rowser-raptor".into(), name: "Rowser Raptor".into(), protocol: "cdp".into(), transport: "ws".into(), browser };
         Ok(Arc::new(Self {
@@ -622,6 +668,7 @@ impl RaptorDriver {
             process: Mutex::new(Some(child)),
             profile: Mutex::new(Some(profile)),
             pump: pump.abort_handle(),
+            proxy_auth_pump,
         }))
     }
 
@@ -708,6 +755,9 @@ fn remove_profile_blocking(profile: &Path) {
 impl Drop for RaptorDriver {
     fn drop(&mut self) {
         self.pump.abort();
+        if let Some(pump) = &self.proxy_auth_pump {
+            pump.abort();
+        }
         self.ws.close();
         if let Ok(mut process) = self.process.lock()
             && let Some(mut child) = process.take()
@@ -738,8 +788,75 @@ fn browser_event(event: &CdpEvent) -> Option<BrowserEvent> {
     }
 }
 
+/// The `Fetch.enable` that arms proxy auth on one session: auth requests are handed to the driver, and the
+/// guarded `Request`-stage pattern (the same shape `flank_hardening` proves) pauses every request so the
+/// handler can `continueRequest` it — without the pattern Chrome may not surface `Fetch.authRequired` at all
+/// for the tab's requests, so the proven shape wins over the maybe-slimmer no-pattern one.
+fn fetch_enable_params() -> Value {
+    json!({ "handleAuthRequests": true, "patterns": [{ "urlPattern": "*", "requestStage": "Request" }] })
+}
+
+/// Answers proxy `407`s for one Raptor: subscribes to the connection broadcast (a clone stream — the tab and
+/// browser pumps keep receiving their own copies untouched) and, per event, spawns the reply so a slow or
+/// wedged writer queue can never stall the event loop or deadlock the pumps. Only `source: "Proxy"`
+/// challenges receive the credentials; a server (`401`) challenge gets `Default`, so proxy credentials can
+/// never be sent to an origin server. Nothing here logs a credential or a challenge payload.
+async fn run_proxy_auth_pump(ws: Arc<WsConnection>, auth: Arc<ProxyAuth>, mut events: broadcast::Receiver<CdpEvent>) {
+    loop {
+        match events.recv().await {
+            Ok(event) => handle_proxy_auth_event(&ws, &auth, event),
+            Err(broadcast::error::RecvError::Lagged(_)) => continue,
+            Err(broadcast::error::RecvError::Closed) => break,
+        }
+    }
+}
+
+fn handle_proxy_auth_event(ws: &Arc<WsConnection>, auth: &Arc<ProxyAuth>, event: CdpEvent) {
+    match event.method.as_str() {
+        "Fetch.authRequired" => {
+            let Some(request_id) = event.params.get("requestId").and_then(Value::as_str).map(str::to_string) else { return };
+            let is_proxy = event.params.pointer("/authChallenge/source").and_then(Value::as_str) == Some("Proxy");
+            let ws = ws.clone();
+            let auth = auth.clone();
+            let session = event.session_id.clone();
+            tokio::spawn(async move {
+                let response = if is_proxy {
+                    json!({ "response": "ProvideCredentials", "username": auth.username(), "password": auth.password() })
+                } else {
+                    json!({ "response": "Default" })
+                };
+                let _ = ws.send("Fetch.continueWithAuth", json!({ "requestId": request_id, "authChallengeResponse": response }), session.as_deref()).await;
+            });
+        }
+        "Fetch.requestPaused" => {
+            let Some(request_id) = event.params.get("requestId").and_then(Value::as_str).map(str::to_string) else { return };
+            let ws = ws.clone();
+            let session = event.session_id.clone();
+            tokio::spawn(async move {
+                let _ = ws.send("Fetch.continueRequest", json!({ "requestId": request_id }), session.as_deref()).await;
+            });
+        }
+        "Target.attachedToTarget" => {
+            // A child session (OOPIF/worker) or a fresh tab session: arm Fetch on it before it can navigate.
+            // The tab's own attach also runs `apply_flank`, so enabling twice is harmless; a session that
+            // refuses Fetch (a worker target) is ignored — its requests simply get no auth handler.
+            let Some(child) = event.params.get("sessionId").and_then(Value::as_str).map(str::to_string) else { return };
+            let ws = ws.clone();
+            tokio::spawn(async move {
+                let _ = ws.send("Fetch.enable", fetch_enable_params(), Some(&child)).await;
+            });
+        }
+        _ => {}
+    }
+}
+
 /// Applies the Flank to one attached tab session, before any tool touches it.
 async fn apply_flank(ws: &WsConnection, session: &str, flank: &FlankConfig, default_user_agent: &str) -> Result<(), CdpError> {
+    // Proxy auth first, before anything can navigate this session: the Raptor's first tab is attached here
+    // and only navigated afterwards (`create_tab_direct` opens blank, attaches, then navigates).
+    if flank.proxy_auth.is_some() {
+        ws.send("Fetch.enable", fetch_enable_params(), Some(session)).await?;
+    }
     if let Some(timezone) = &flank.timezone {
         ws.send("Emulation.setTimezoneOverride", json!({ "timezoneId": timezone }), Some(session)).await?;
     }
@@ -977,6 +1094,20 @@ mod tests {
         assert!(!scrubbed.contains("hunter2") && scrubbed.contains("<redacted>@"), "{scrubbed}");
         assert_eq!(redact("plain detail", None), "plain detail");
         assert_eq!(redact("opened https://example.test/u@x", None), "opened https://example.test/u@x");
+    }
+
+    #[test]
+    fn proxy_auth_never_prints_and_the_flank_hides_it() {
+        let auth = ProxyAuth::new("canary-user", "canary-pass");
+        assert_eq!(auth.username(), "canary-user");
+        assert_eq!(auth.password(), "canary-pass");
+        let printed = format!("{auth:?}");
+        assert!(!printed.contains("canary-user") && !printed.contains("canary-pass"), "ProxyAuth Debug leaked: {printed}");
+        let flank = FlankConfig { proxy: Some("http://127.0.0.1:8080".into()), proxy_auth: Some(auth.clone()), ..Default::default() };
+        let printed = format!("{flank:?}");
+        assert!(!printed.contains("canary-user") && !printed.contains("canary-pass"), "FlankConfig Debug leaked: {printed}");
+        assert_eq!(flank, flank.clone(), "the redacted credential still compares equal to itself");
+        assert_ne!(flank.proxy_auth, Some(ProxyAuth::new("canary-user", "other-pass")));
     }
 
     #[test]

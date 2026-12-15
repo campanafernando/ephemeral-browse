@@ -9,12 +9,20 @@
 //! 2. `proxyBypassList` is honored: a bypassed host is served directly and never reaches the proxy,
 //!    while the same host goes through the proxy without the bypass entry (127.0.0.2 is outside
 //!    Chrome's implicit loopback bypass, unlike 127.0.0.1).
-//! 3. A proxy that answers `407 Proxy Authentication Required` is challenged, but the driver only
-//!    passes `--proxy-server`: no `Fetch` auth handler exists in the tool path, so the page never
-//!    loads. Userinfo in the proxy string is measured too, and never echoed by `spawn_raptor`.
+//! 3. A proxy that answers `407 Proxy Authentication Required` is challenged, but without
+//!    `flank.proxyRef` the driver only passes `--proxy-server`: no credential is armed, so the page
+//!    never loads. Userinfo in the proxy string is measured too, and never echoed by `spawn_raptor`.
 //! 4. HTTPS goes through the proxy as a `CONNECT`; the tunneled page cannot load because the
 //!    Raptor's Chrome is not launched with `--ignore-certificate-errors` and the fixture cert is
 //!    self-signed (documented limitation, no trusted cert is available to the test).
+//! 6. Authenticated 407 **via the tool** (`flank.proxy` + `flank.proxyRef`): the relay resolves the
+//!    credential through its secret resolver (a fake in-test resolver serving canary credentials), the
+//!    Raptor driver answers `Fetch.authRequired` (source `Proxy`) — the HTTP page loads through the
+//!    authenticating proxy, and an HTTPS `CONNECT` is challenged, retried with `Proxy-Authorization`
+//!    and tunnelled (bytes flow; the page still cannot load over the self-signed stub, see 4).
+//!    Bad refs, inline credentials, userinfo+proxyRef, a missing resolver, a malformed credential and a
+//!    wrong origin binding all refuse **before** any Raptor launches, and no output/error ever carries
+//!    the canary credential.
 //! 5. WebRTC does not follow the HTTP proxy: with the HTTP egress on 127.0.0.2, ICE gathering
 //!    against a local STUN fixture still reports 127.0.0.1 (UDP goes direct). DNS is measured from
 //!    the proxy's point of view: a hostname that cannot resolve locally (`origin.test`) loads only
@@ -30,8 +38,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, anyhow, ensure};
+use anyhow::{Context, anyhow, bail, ensure};
+use async_trait::async_trait;
 use base64::Engine;
+use browse_core::secrets::{ResolvedSecret, SecretRef, SecretResolver, SecretValue};
 use browse_core::{Content, ToolCallRequest, ToolOutput};
 use browse_relay::paths::Paths;
 use browse_relay::{Relay, ServeOptions, call_tool, start};
@@ -111,6 +121,24 @@ async fn call_text(relay: &Arc<Relay>, name: &str, arguments: Value) -> anyhow::
 async fn call_json(relay: &Arc<Relay>, name: &str, arguments: Value) -> anyhow::Result<Value> {
     let text = call_text(relay, name, arguments).await?;
     serde_json::from_str(&text).with_context(|| format!("{name} returned non-JSON text: {text}"))
+}
+
+/// Asserts no Raptor driver is registered in the relay (a refused spawn launched nothing).
+async fn ensure_no_drivers(relay: &Arc<Relay>) -> anyhow::Result<()> {
+    ensure!(relay.st().drivers.is_empty(), "a refused proxyRef spawn left a driver registered");
+    Ok(())
+}
+
+/// Calls a tool that must fail and returns what the caller saw.
+async fn call_err_text(relay: &Arc<Relay>, name: &str, arguments: Value) -> anyhow::Result<String> {
+    match relay_call(relay, name, arguments).await {
+        Ok(output) => {
+            let text = text_of(&output);
+            ensure!(output.is_error, "{name} was expected to fail, but it returned: {text}");
+            Ok(text)
+        }
+        Err(error) => Ok(error.to_string()),
+    }
 }
 
 fn record(spawned: &Mutex<Vec<i64>>, tab: i64) {
@@ -237,6 +265,10 @@ struct ProxyEntry {
     host: String,
     auth: Option<String>,
     auth_ok: bool,
+    /// Bytes relayed client→upstream inside an established CONNECT tunnel (0 until the tunnel ran).
+    tunnel_to_upstream: u64,
+    /// Bytes relayed upstream→client inside an established CONNECT tunnel.
+    tunnel_from_upstream: u64,
 }
 
 #[derive(Clone, Default)]
@@ -337,7 +369,18 @@ async fn handle_http_proxy(mut socket: TcpStream, options: Arc<ProxyOptions>, lo
         Some(expected) => auth.as_deref() == Some(expected.as_str()),
         None => true,
     };
-    log.entries.lock().unwrap().push(ProxyEntry { method: method.clone(), host: target_host(&target), auth: auth.clone(), auth_ok });
+    let entry_index = {
+        let mut entries = log.entries.lock().unwrap();
+        entries.push(ProxyEntry {
+            method: method.clone(),
+            host: target_host(&target),
+            auth: auth.clone(),
+            auth_ok,
+            tunnel_to_upstream: 0,
+            tunnel_from_upstream: 0,
+        });
+        entries.len() - 1
+    };
     if !auth_ok {
         let challenge =
             "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"egress\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
@@ -363,7 +406,12 @@ async fn handle_http_proxy(mut socket: TcpStream, options: Arc<ProxyOptions>, lo
         if !rest.is_empty() {
             let _ = upstream.write_all(&rest).await;
         }
-        let _ = tokio::io::copy_bidirectional(&mut socket, &mut upstream).await;
+        if let Ok((to_upstream, from_upstream)) = tokio::io::copy_bidirectional(&mut socket, &mut upstream).await
+            && let Some(entry) = log.entries.lock().unwrap().get_mut(entry_index)
+        {
+            entry.tunnel_to_upstream = to_upstream;
+            entry.tunnel_from_upstream = from_upstream;
+        }
     } else if let Some(backend) = options.backend {
         let Some(mut upstream) = connect_upstream(backend, options.egress).await else {
             let _ = socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n").await;
@@ -750,5 +798,287 @@ async fn spawn_raptor_https_goes_through_the_proxy_as_connect() {
         Ok(Ok(())) => {}
         Ok(Err(error)) => panic!("{error:#}"),
         Err(_) => panic!("the CONNECT scenario didn't finish within {} s", SCENARIO_LIMIT.as_secs()),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Authenticated 407 via the tool path (flank.proxyRef)
+// ---------------------------------------------------------------------------
+
+/// The origin a `flank.proxyRef` credential must be bound to (pinned here against the relay contract).
+const PROXY_REF_ORIGIN: &str = "https://proxy.invalid";
+
+/// In-test secret resolver: canary credentials only, never printed. `test/proxy` is the plain
+/// `user:pass` form, `test/proxy-json` the JSON form (same canary pair `PROXY_USER`/`PROXY_PASS`),
+/// `test/badproxy` a malformed canary (must refuse generically), `test/wrongorigin` a good credential
+/// bound to the wrong origin (must refuse). Any other ref fails closed.
+struct FakeProxyResolver;
+
+#[async_trait]
+impl SecretResolver for FakeProxyResolver {
+    async fn resolve(&self, reference: &SecretRef) -> anyhow::Result<ResolvedSecret> {
+        let plain = || format!("{PROXY_USER}:{PROXY_PASS}");
+        let (value, origins) = match reference.path() {
+            "test/proxy" => (plain(), vec![PROXY_REF_ORIGIN.to_string()]),
+            "test/proxy-json" => (json!({ "username": PROXY_USER, "password": PROXY_PASS }).to_string(), vec![PROXY_REF_ORIGIN.to_string()]),
+            "test/badproxy" => ("CANARY-no-colon-value".to_string(), vec![PROXY_REF_ORIGIN.to_string()]),
+            "test/wrongorigin" => (plain(), vec!["https://app.example".to_string()]),
+            _ => bail!("the test resolver does not know this ref"),
+        };
+        ResolvedSecret::new(SecretValue::new(value)?, origins)
+    }
+
+    async fn resolve_in_context(&self, reference: &SecretRef, frame_origin: Option<&str>) -> anyhow::Result<ResolvedSecret> {
+        // The relay must resolve a proxy credential against the synthetic proxy origin, never a page origin.
+        ensure!(frame_origin == Some(PROXY_REF_ORIGIN), "proxyRef must resolve in the proxy origin context");
+        self.resolve(reference).await
+    }
+}
+
+/// Installs the fake resolver for this test and clears the process slot on drop (success or panic).
+struct ResolverGuard;
+
+impl ResolverGuard {
+    fn install() -> Self {
+        browse_relay::set_secret_resolver(Arc::new(FakeProxyResolver));
+        Self
+    }
+}
+
+impl Drop for ResolverGuard {
+    fn drop(&mut self) {
+        browse_relay::clear_secret_resolver();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn spawn_raptor_with_proxy_ref_answers_http_407_and_refuses_bad_refs_before_spawn() {
+    if !chrome_available() {
+        eprintln!("skipping: no Chromium/Chrome found (set OPENCODE_BROWSER_CHROME)");
+        return;
+    }
+    let root = scratch_dir();
+    std::fs::create_dir_all(&root).expect("the scratch directory is created");
+    let _scratch = Scratch(root.clone());
+    let (proxy_port, proxy) =
+        start_http_proxy(ProxyOptions { credentials: Some((PROXY_USER, PROXY_PASS)), page_body: PROXY_HTML, ..ProxyOptions::default() }).await;
+    // A plain TCP stub stands in for the TLS origin (see the CONNECT scenario above): the tunnel is the
+    // measurement; the page over it cannot load (self-signed/no trusted cert in the Raptor launch).
+    let tls_stub_port = serve_origin("127.0.0.2", "<!doctype html><html><body>never reached over TLS</body></html>");
+    let handle = start_relay(&root).await;
+    let relay = handle.relay.clone();
+    let _resolver = ResolverGuard::install();
+    let spawned = Mutex::new(Vec::new());
+    let origin = "http://origin.test";
+    let proxy_url = format!("http://127.0.0.1:{proxy_port}");
+    let expected_auth = basic_auth(PROXY_USER, PROXY_PASS);
+
+    let outcome: Result<anyhow::Result<()>, _> = tokio::time::timeout(SCENARIO_LIMIT, async {
+        // -- Refusals before any launch: zero drivers, canary nowhere. --
+
+        // proxyRef without a proxy.
+        let error = call_err_text(
+            &relay,
+            "spawn_raptor",
+            json!({ "id": "r-no-proxy", "flank": { "proxyRef": "vault://test/proxy" } }),
+        )
+        .await?;
+        ensure!(error.contains("needs flank.proxy"), "{error}");
+        ensure_no_drivers(&relay).await?;
+
+        // A ref that is not a vault:// ref.
+        let error = call_err_text(
+            &relay,
+            "spawn_raptor",
+            json!({ "id": "r-bad-ref", "flank": { "proxy": proxy_url, "proxyRef": "http://127.0.0.1/proxy" } }),
+        )
+        .await?;
+        ensure!(error.contains("vault://"), "{error}");
+        ensure_no_drivers(&relay).await?;
+
+        // Inline credentials in arguments are refused generically (the supplied value is never echoed).
+        let error = call_err_text(
+            &relay,
+            "spawn_raptor",
+            json!({ "id": "r-inline", "flank": { "proxy": proxy_url, "password": "CANARY-inline-pass" } }),
+        )
+        .await?;
+        ensure!(error.contains("never from tool arguments"), "{error}");
+        ensure!(!error.contains("CANARY-inline-pass"), "the inline value was echoed: {error}");
+        ensure_no_drivers(&relay).await?;
+
+        // Proxy userinfo + proxyRef together are ambiguous and refuse without echoing the userinfo.
+        let error = call_err_text(
+            &relay,
+            "spawn_raptor",
+            json!({ "id": "r-userinfo-ref", "flank": { "proxy": format!("http://{PROXY_USER}:{PROXY_PASS}@127.0.0.1:{proxy_port}"), "proxyRef": "vault://test/proxy" } }),
+        )
+        .await?;
+        ensure!(error.contains("userinfo"), "{error}");
+        ensure!(!error.contains(PROXY_PASS), "the userinfo password was echoed: {error}");
+        ensure_no_drivers(&relay).await?;
+
+        // The resolver's credential is malformed (no colon): generic refusal, canary never echoed.
+        let error = call_err_text(
+            &relay,
+            "spawn_raptor",
+            json!({ "id": "r-bad-cred", "flank": { "proxy": proxy_url, "proxyRef": "vault://test/badproxy" } }),
+        )
+        .await?;
+        ensure!(error.contains("did not resolve to a proxy credential"), "{error}");
+        ensure!(!error.contains("CANARY-no-colon-value"), "the malformed credential was echoed: {error}");
+        ensure_no_drivers(&relay).await?;
+
+        // The credential is bound to a page origin, not the proxy origin: refused before launch.
+        let error = call_err_text(
+            &relay,
+            "spawn_raptor",
+            json!({ "id": "r-wrong-origin", "flank": { "proxy": proxy_url, "proxyRef": "vault://test/wrongorigin" } }),
+        )
+        .await?;
+        ensure!(error.contains("not bound to https://proxy.invalid"), "{error}");
+        ensure_no_drivers(&relay).await?;
+
+        // No resolver configured at all: clear ref, refuse, and the proxy never sees a request.
+        browse_relay::clear_secret_resolver();
+        let error = call_err_text(
+            &relay,
+            "spawn_raptor",
+            json!({ "id": "r-no-resolver", "flank": { "proxy": proxy_url, "proxyRef": "vault://test/proxy" } }),
+        )
+        .await?;
+        ensure!(error.contains("no secret resolver is configured"), "{error}");
+        ensure!(!error.contains(PROXY_PASS), "the canary was echoed: {error}");
+        ensure_no_drivers(&relay).await?;
+        ensure!(proxy.entries().is_empty(), "a refused spawn reached the proxy: {:?}", proxy.entries());
+        browse_relay::set_secret_resolver(Arc::new(FakeProxyResolver));
+
+        // -- HTTP 407 answered via the tool: the page loads only through the authenticated proxy. --
+        let spawned_value = call_json(
+            &relay,
+            "spawn_raptor",
+            json!({
+                "url": format!("{origin}/"),
+                "id": "r-proxy-auth-http",
+                "allowedOrigins": [origin],
+                "flank": { "proxy": proxy_url, "proxyRef": "vault://test/proxy" },
+            }),
+        )
+        .await
+        .context("spawn_raptor with proxy+proxyRef")?;
+        record_spawn(&spawned, &spawned_value);
+        let tab = spawned_value["tab"].as_i64().context("the authenticated spawn returns a tab")?;
+        ensure!(spawned_value["flank"]["proxy"] == "configured", "the proxy is only reported as configured: {spawned_value}");
+        let printed = spawned_value.to_string();
+        ensure!(!printed.contains(PROXY_PASS) && !printed.contains(PROXY_USER), "the credential leaked into the output: {printed}");
+        ensure!(!printed.contains("proxyRef") && !printed.contains("vault://"), "the ref leaked into the output: {printed}");
+        let body = poll_body_contains(&relay, tab, "proxied-ok", Duration::from_secs(30)).await?;
+        ensure!(body.contains("proxied-ok"), "HTTP page must load through the 407-authenticated proxy: {body:?}");
+        let entries = proxy.entries();
+        ensure!(entries.iter().any(|entry| !entry.auth_ok), "the proxy never issued the 407 challenge: {entries:?}");
+        ensure!(
+            entries.iter().any(|entry| entry.auth_ok && entry.auth.as_deref() == Some(expected_auth.as_str())),
+            "the proxy never saw the expected Proxy-Authorization: {entries:?}"
+        );
+        call_json(&relay, "destroy_raptor", json!({ "tab": tab })).await?;
+        ensure!(relay.st().drivers.is_empty(), "the authenticated Raptor leaked after destroy");
+
+        // The JSON credential form (`{"username","password"}`) resolves the same way.
+        let spawned_value = call_json(
+            &relay,
+            "spawn_raptor",
+            json!({
+                "url": format!("{origin}/"),
+                "id": "r-proxy-auth-json",
+                "allowedOrigins": [origin],
+                "flank": { "proxy": proxy_url, "proxyRef": "vault://test/proxy-json" },
+            }),
+        )
+        .await
+        .context("spawn_raptor with a JSON proxyRef credential")?;
+        record_spawn(&spawned, &spawned_value);
+        let tab = spawned_value["tab"].as_i64().context("the JSON-form spawn returns a tab")?;
+        ensure!(!spawned_value.to_string().contains(PROXY_PASS), "the credential leaked into the output: {spawned_value}");
+        poll_body_contains(&relay, tab, "proxied-ok", Duration::from_secs(30)).await?;
+        call_json(&relay, "destroy_raptor", json!({ "tab": tab })).await?;
+
+        // -- HTTPS CONNECT 407 answered via the tool: challenged, retried with auth, tunnelled. --
+        // The tunneled page cannot load (self-signed stub, no --ignore-certificate-errors in the Raptor
+        // launch), so spawn may report the navigation failure; the measurement is at the proxy: a 407
+        // CONNECT, an authenticated retry, and TLS ClientHello bytes flowing through the tunnel.
+        let https_origin = format!("https://127.0.0.2:{tls_stub_port}");
+        let attempt = relay_call(
+            &relay,
+            "spawn_raptor",
+            json!({
+                "url": format!("{https_origin}/"),
+                "id": "r-proxy-auth-connect",
+                "allowedOrigins": [https_origin],
+                "flank": { "proxy": proxy_url, "proxyBypassList": "<-loopback>", "proxyRef": "vault://test/proxy" },
+            }),
+        )
+        .await;
+        let printed = match attempt {
+            Ok(output) => {
+                let text = text_of(&output);
+                if !output.is_error
+                    && let Ok(value) = serde_json::from_str::<Value>(&text)
+                {
+                    record_spawn(&spawned, &value);
+                }
+                text
+            }
+            Err(error) => error.to_string(),
+        };
+        eprintln!("https proxyRef spawn output={printed:?}");
+        ensure!(!printed.contains(PROXY_PASS) && !printed.contains(PROXY_USER), "the credential leaked into the output: {printed}");
+
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let connects: Vec<ProxyEntry> = proxy
+                .entries()
+                .into_iter()
+                .filter(|entry| entry.method == "CONNECT" && entry.host == "127.0.0.2" && entry.auth_ok)
+                .collect();
+            if connects.iter().any(|entry| entry.tunnel_to_upstream > 0) {
+                break;
+            }
+            ensure!(Instant::now() < deadline, "no authenticated CONNECT tunnelled bytes: {:?}", proxy.entries());
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let entries = proxy.entries();
+        let connects: Vec<&ProxyEntry> = entries.iter().filter(|entry| entry.method == "CONNECT" && entry.host == "127.0.0.2").collect();
+        // Redacted summary only: the Proxy-Authorization value itself never reaches a log line.
+        eprintln!(
+            "authenticated CONNECT entries={:?}",
+            connects
+                .iter()
+                .map(|entry| (entry.method.as_str(), entry.host.as_str(), entry.auth_ok, entry.tunnel_to_upstream, entry.tunnel_from_upstream))
+                .collect::<Vec<_>>()
+        );
+        ensure!(connects.iter().any(|entry| !entry.auth_ok), "CONNECT was never challenged with 407: {connects:?}");
+        ensure!(
+            connects.iter().any(|entry| entry.auth.as_deref() == Some(expected_auth.as_str())),
+            "CONNECT was never retried with the expected Proxy-Authorization: {connects:?}"
+        );
+        ensure!(
+            connects.iter().any(|entry| entry.tunnel_to_upstream > 0),
+            "the authenticated CONNECT never tunnelled client bytes (no TLS ClientHello): {connects:?}"
+        );
+        Ok(())
+    })
+    .await;
+
+    let recorded: Vec<i64> = spawned.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+    for tab in recorded {
+        let _ = call_tool(&relay, ToolCallRequest { name: "destroy_raptor".into(), arguments: json!({ "tab": tab }) }, None).await;
+    }
+    handle.stop();
+    handle.wait().await;
+    drop(_resolver);
+    match outcome {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => panic!("{error:#}"),
+        Err(_) => panic!("the proxyRef scenario didn't finish within {} s", SCENARIO_LIMIT.as_secs()),
     }
 }
