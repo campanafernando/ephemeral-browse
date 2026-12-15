@@ -111,14 +111,16 @@ Com `OPENCODE_BROWSER_ROWSER_TOOLS=1` ou `ROWSER_TOOLS=1` truthy no processo
 que monta as tools, `browse_relay::tools()` anexa 10 tools às 6 do relay (16) e
 `browse::relay::local_tools()` anexa `vault_totp` da página: 11 tools Rowser
 (relay 16, página 18+1=19, capture 11, `execute` 1; total registrado 47;
-46 com Labs off, derivado de `local_tools()`/`surface.rs` lidos no código —
-não medido via listagem MCP real). **Flag OFF
+46 com Labs off). **Contagens medidas via `tools/list` real** (LA-P0-04, `c00ac0f`):
+MCP stdio `--tools all` + extensão fake: OFF 35/36, ON 46/47 Labs off/on — bate com
+a derivação; superfície `plain` do OpenCode tem menos (`execute` fora), não medida).
+**Flag OFF
 (default): superfície intacta — 6 tools do relay, 35 MCP com Labs off / 36
 registradas.**
 
 | Tool nova | O que faz | Superfícies |
 |---|---|---|
-| `spawn_raptor` | Processo Chromium headless isolado (Raptor) + primeira aba | `plain`, `all` |
+| `spawn_raptor` | Processo Chromium headless isolado (Raptor) + primeira aba; `flank.proxyRef` opcional (`vault://…`, resolver+binding `https://proxy.invalid`, sem credencial inline) | `plain`, `all` |
 | `destroy_raptor` | Encerra o Raptor (abas + processo) — novo, fora das 9 originais | `plain`, `all` |
 | `ax_snapshot` | Árvore AX via CDP (`compact`/`aria`/`ax`), sem valores de campo | `plain`, `all` |
 | `act` | Ação por `ref` AX/`backendNodeId` (sem CSS/JS/`secret_ref`); recheck anti-TOCTOU; texto nunca ecoado | `plain`, `all` |
@@ -130,6 +132,13 @@ registradas.**
 | `vault_fill` | Alias que delega a `fill_secret` (mesmos args/saída) | `plain`, `all` |
 | `vault_totp` | Código TOTP RFC 6238 (6/30/SHA-1) de seed base32, com os mesmos args/guardas de `fill_secret`; saída `[hidden: 6 characters]` | `plain`, `all` |
 | `navigate` (existente) | Opera na aba Raptor retornada por `spawn_raptor` como nas demais abas | já existia |
+
+**`outputSchema` (LA-P0-01, `c00ac0f`):** `ax_snapshot` descreve o objeto JSON de
+`mode:"ax"` (`compact`/`aria` são texto puro, sem `structuredContent`, sem virar erro);
+`vault_fill` espelha o schema de `fill_secret`; `human_control` tem schema único e
+frouxo (sem `required`, token nunca tem campo). Erro de tool é sempre resultado
+`isError:true`; só erros de protocolo (parse `-32700`, método `-32601`, resource
+`-32602`) são erros JSON-RPC (LA-P0-02 auditado, teste `mcp_protocol`).
 
 Superfícies (`surface.rs`): `plain` = tudo menos `execute`; `all` = tudo;
 `execute` = lista fixa (`execute, status, tabs, lease, job_status,

@@ -10,6 +10,11 @@
 >
 > Arquivo novo: `rust/crates/browse-relay/tests/egress_tool.rs` (3 testes, Chrome real). Nenhum
 > código de produção foi alterado.
+>
+> **Atualização 2026-12-15 @ `eee9661` (supersede a decisão 407 abaixo):** 407 autenticado
+> **via tool** (`flank.proxyRef` + `Fetch` no `RaptorDriver`, `a373bc7`/merge `cab3b7c`) —
+> HTTP e HTTPS `CONNECT` medidos; ver §2/§3/§4. O retrato "407 autenticado via tool NÃO
+> suportado" fica só como histórico da medição pré-`proxyRef` (`4287ddc`).
 
 ## 1. Metodologia
 
@@ -37,8 +42,11 @@ distinto). Esta lane mede o que o **driver integrado** faz com o mesmo Flank:
 | Bypass implícito de loopback | 127.0.0.1 **e** 127.0.0.2 são diretos sem entry (todo 127.0.0.0/8); por isso o teste de bypass explícito usa o IPv4 real do host, não loopback | [E] |
 | DNS do host proxied | `origin.test` (sem resolução local) carrega pelo proxy e o log do proxy vê o **hostname**, não um IP pré-resolvido → DNS é feito no proxy | [E] |
 | Proxy no caminho | proxy vê as requests do Raptor (hostnames reais), e tráfego de background/preconnect do Chrome (`update.googleapis.com`, `redirector.gvt1.com`) também apareceu no proxy | [E] |
-| HTTP 407 sem handle de auth | proxy responde `407 Proxy Authentication Required`; `spawn_raptor` falha: `net::ERR_INVALID_AUTH_CREDENTIALS`; a página nunca recebe o body do proxy | [E] |
-| 407 autenticado por CDP | `flank_hardening` (5/5) prova HTTP 407→`continueWithAuth`→200 e HTTPS `CONNECT`+407→túnel TLS; **não** é o caminho da tool | [C] |
+| HTTP 407 sem `proxyRef` (regressão) | proxy responde `407 Proxy Authentication Required`; `spawn_raptor` falha: `net::ERR_INVALID_AUTH_CREDENTIALS`; a página nunca recebe o body do proxy | [E] |
+| 407 autenticado via tool — HTTP | `flank.proxyRef` (`vault://…`, resolvido via secret resolver antes do launch, binding `https://proxy.invalid`, sem credencial inline) + pump `Fetch` (`Fetch.enable{handleAuthRequests:true}` pré-navigate, `Fetch.authRequired` `source=Proxy`→`Fetch.continueWithAuth{ProvideCredentials}`, `Fetch.requestPaused`→`Fetch.continueRequest`): corpo `proxied-ok` via proxy (só existe com auth; proxy viu challenge e retry com `Proxy-Authorization` esperado); forma JSON da credencial idem | [E] |
+| 407 autenticado via tool — HTTPS CONNECT | idem com `proxyBypassList:"<-loopback>"`: proxy viu CONNECTs sem auth (407), retry com auth e **bytes de túnel** cliente→upstream > 0 (ClientHello TLS fluindo); página reporta `ERR_SSL_PROTOCOL_ERROR` (cert self-signed do stub, sem flag insegura no Raptor) — túnel provado no proxy, página TLS não carrega | [E] |
+| Negativos `proxyRef` (via tool) | `proxyRef` sem `proxy`; ref não-`vault://`; `username`/`password` inline; userinfo+`proxyRef`; credencial malformada sem `:`; binding em origem errada; sem resolver → erro genérico, **zero launch**, canário ausente do erro/output | [E] |
+| 407 autenticado por CDP (browser-level) | `flank_hardening` (5/5) prova HTTP 407→`continueWithAuth`→200 e HTTPS `CONNECT`+407→túnel TLS — capacidade do Chrome, regressão mantida | [C] |
 | `flank.proxy` com userinfo | Chrome recusa: `net::ERR_NO_SUPPORTED_PROXIES`; nenhum `Proxy-Authorization` derivado de userinfo chegou ao proxy; output da tool sem user/senha; `flank.proxy` público = `"configured"` | [E] |
 | HTTPS via proxy (tool) | com `proxyBypassList: "<-loopback>"` o proxy recebe `CONNECT 127.0.0.2:port`; a página não carrega (`net::ERR_SSL_PROTOCOL_ERROR`) porque o launch do Raptor não tem `--ignore-certificate-errors` e não há cert confiável de fixture | [E] |
 | WebRTC host candidates | mDNS (`<uuid>.local`): o IP de interface não é exposto no host candidate | [E] |
@@ -58,12 +66,25 @@ Observações:
 
 ## 3. Limitações honestas
 
-- **[C] Sem 407 autenticado pelo caminho da tool:** `RaptorDriver` só passa `--proxy-server` e
-  `--proxy-bypass-list`; não arma `Fetch.enable { handleAuthRequests }` nem
-  `Fetch.continueWithAuth`, e o relay não expõe `protocol_send` ao agente. Userinfo no proxy não é
-  suportado pelo Chrome (medido). O driver não tem `proxyRef`/PAC.
-- **[E] HTTPS pelo proxy sem página carregada:** o CONNECT é real, mas o túnel TLS não pode ser
-  validado sem um certificado confiável; o Raptor não recebe `--ignore-certificate-errors`.
+- **[E] 407 autenticado pelo caminho da tool (HTTP + CONNECT):** `flank.proxyRef` é resolvido
+  pelo secret resolver do relay (mesmo slot do `fill_secret`) **antes de qualquer launch**
+  (`spawn_raptor`/`imprint_clone`/`hunt`), com binding obrigatório a `https://proxy.invalid`;
+  valor (`username:password` ou JSON) vira `ProxyAuth` zeroizado no drop (`Debug` redigido:
+  `ProxyAuth([redacted])`), nunca em argv/URL/log/serialização; `flank_public` segue só
+  `"proxy":"configured"`, sem `proxyRef`/credencial. `RaptorDriver` arma `Fetch.enable` como
+  1º comando da sessão (antes do navigate), pump dedicado responde só `source=Proxy`
+  (`continueWithAuth`); `source!=Proxy` (401 de origem) → `Default` — credencial de proxy nunca
+  vai ao servidor de origem. Sem `proxyRef`: nenhum pump/`Fetch.enable` (comportamento anterior).
+- **[P] Limites do `proxyRef`:** o resolver real deve vincular o ref do proxy a
+  `https://proxy.invalid` (só o fake de teste o faz hoje); resolver com capability-mint ligado
+  **falha fechado** neste caminho (sem tab/`fh` para mintar); handler por sessão filha
+  (`Target.attachedToTarget`→`Fetch.enable`) é best-effort — filha que navegue antes do enable
+  assíncrono pode falhar o 407; sob lag extremo do broadcast um `authRequired` pode se perder
+  (navegação falha tipada, sem vazamento/hang). SOCKS5 com auth e Digest/NTLM **não medidos**
+  (fixture Basic). Userinfo no proxy segue recusado pelo Chrome (medido).
+- **[E] HTTPS pelo proxy: túnel provado, página TLS não carrega:** o CONNECT autenticado flui
+  (bytes de túnel > 0 no proxy), mas a página não valida sem certificado confiável; o Raptor
+  não recebe `--ignore-certificate-errors` (não adicionar flag insegura por teste).
 - **[P] Egress público não medido:** os IPs distintos são loopback bind (127.0.0.1/127.0.0.2), não
   IP público de saída. Um endpoint público de echo exigiria rede pública autorizada e não traria
   ganho sobre a prova de bind do proxy.
@@ -78,17 +99,19 @@ bypass honrado, com zero segredo em log.
 
 - **Egress distinto pelo caminho da tool: medido [E].**
 - **Bypass honrado: medido [E]** (incluindo a pegadinha do bypass implícito de loopback).
-- **407 autenticado pelo caminho da tool: NÃO medido [C]**; só existe no nível CDP
-  (`flank_hardening`). Fechar exige implementar auth de proxy no `RaptorDriver` (Fetch
-  `handleAuthRequests`/`continueWithAuth`) ou `proxyRef`, com a credencial vinda de resolver/vault e
-  nunca da URL.
+- **407 autenticado pelo caminho da tool: FECHADO para HTTP e HTTPS CONNECT/túnel [E]**
+  (`a373bc7`, merge `cab3b7c`/`eee9661`): `flank.proxyRef` via secret resolver (binding
+  `https://proxy.invalid`) + `Fetch` pump no `RaptorDriver`; HTTP `proxied-ok`, CONNECT com
+  retry autenticado e bytes de túnel > 0; negativos zero-launch com canário ausente. Limites:
+  página TLS não carrega (cert self-signed, sem flag insegura), capability-mint falha fechado,
+  SOCKS5/Digest/NTLM não medidos, sessão filha best-effort.
 - **WebRTC leak: medido [E]** (UDP direto, mDNS nos host candidates); DNS leak parcial [C]; IP
   público [P].
 
-**[P] Recomendação:** o operador só deve declarar a Fase 1 fechada se aceitar a evidência CDP-level
-do 407 + o gap do driver documentado; para fechar o critério como escrito, a pendência é auth de
-proxy no caminho da tool (P1-03/P5-08 `proxyRef`). Egress/bypass/WebRTC já têm medição suficiente
-para aceite.
+**[P] Recomendação (atualizada):** o 407 via tool está medido como escrito; o que resta é
+aceite do operador das evidências locais (e egress público/STUN público/DNS intercept formal,
+ainda não medidos) ou medição externa futura autorizada. Egress/bypass/WebRTC já têm medição
+suficiente para aceite.
 
 ## 5. Comandos e resultados
 
@@ -98,7 +121,7 @@ CARGO_BUILD_JOBS=2 OPENCODE_BROWSER_CHROME=/tmp/opencode/chrome/chrome-linux64/c
 
 | Comando | Resultado |
 |---|---|
-| `cargo test -p browse-relay --test egress_tool --locked -- --test-threads=1` | **3 passed**, 0 failed (~2,3 s) |
+| `cargo test -p browse-relay --test egress_tool --locked -- --test-threads=1` | **3 passed**, 0 failed (~2,3 s) na lane original; **4 passed** após `proxyRef` (`spawn_raptor_with_proxy_ref_answers_http_407_and_refuses_bad_refs_before_spawn`: HTTP+CONNECT+negativos) |
 | `cargo test -p browse-cdp --test flank_hardening --locked -- --test-threads=1` | **5 passed**, 0 failed (regressão) |
 | `cargo clippy -p browse-relay -p browse-cdp --all-targets --locked -- -D warnings` | exit 0 |
 | `cargo fmt --all -- --check` | exit 0 |

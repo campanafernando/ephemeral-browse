@@ -112,7 +112,7 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
 | `demonstrate` redige só `type=password` | usar só quando não há segredo em outros campos. |
 | Updater: sem `OPENCODE_BROWSER_RELEASE_SERVICE`, nenhuma rede/instalação (Fase 0) | implementado e testado. |
 | Imprints: persistência 0600 **só com env key estável**; sem ela, só memória do processo (restart perde) + **sem IndexedDB real** (`PartialCapture` explícito) | P2-06/P2-04 mergeados (`c7cd575`); sem env key o comportamento é memória — não afirmar persistência sem a chave (ver §7). |
-| Proxy do Flank sem auth 407/PAC/`proxyRef` no driver (só `--proxy-server`); `geolocation` do Flank concede permissão browser-level **só no processo dedicado** do Raptor (`grantPermissions`); processo confirmado loopback/`0700` | driver integrado não implementa 407 autenticado via tool (**medido**: HTTP 407 → spawn falha `ERR_INVALID_AUTH_CREDENTIALS`, userinfo → `ERR_NO_SUPPORTED_PROXIES`, output `configured` sem segredo); egress A/B 127.0.0.1/127.0.0.2 distintos, bypass IPv4 real, DNS no proxy e WebRTC srflx local fora do proxy HTTP medidos **via tool** — [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md) (`4287ddc`); 407 autenticado só CDP-level `Fetch` (`flank_hardening` 5/5). Egress público/DNS intercept não medidos. |
+| Proxy do Flank com auth 407 via `Fetch`/`proxyRef` (sem PAC); `geolocation` concede permissão browser-level **só no processo dedicado** do Raptor (`grantPermissions`); processo confirmado loopback/`0700` | **407 autenticado via tool FECHADO** (`a373bc7`): `flank.proxyRef` resolvido via secret resolver (binding `https://proxy.invalid`), valor zeroizado/`Debug` redigido, nunca inline/argv/URL/log/`flank_public` (só `"configured"`); HTTP `proxied-ok`, HTTPS CONNECT túnel bytes>0; negativos zero-launch/canário ausente; userinfo → `ERR_NO_SUPPORTED_PROXIES`. Limites: capability-mint falha fechado, SOCKS5/Digest/NTLM não medidos, sessão filha best-effort. Egress público/STUN público/DNS intercept formal não medidos — [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md). |
 | `vault_totp` só atrás da flag Rowser; base32 estrito (maiúsculas, sem espaços) e sem skew/reuso além da janela de 30 s | implementado em `browse-page`; seed e código nunca no output, código registrado no registry (§7). |
 | Flare: token interno best-effort por chamada; sem WebRTC/QUIC; ator da crate não wired | pausa visível é o `handoff` atual por aba (§7). |
 | `human_control`: token só out-of-band; gate `GatedTab` **não** fecha `protocol_send` cru no dispatch do relay | token nunca no output/audit/erro/log (`take_pending_token`/webhook, §8); fechar o caminho cru no relay segue pendente (H7-09 parcial). |
@@ -125,8 +125,8 @@ Detalhes em [`INTEGRATION.md`](INTEGRATION.md). Nada aqui muda o default:
 sem `OPENCODE_BROWSER_ROWSER_TOOLS=1` / `ROWSER_TOOLS=1` nenhuma tool nova é
 registrada (6 tools do relay; 35 MCP com Labs off / 36 registradas; flag ON: 11 tools
 Rowser — 10 do relay, incluindo `hunt` e `human_control`, + `vault_totp` da página —
-total derivado 47 registradas / 46 com Labs off, conferido por leitura de
-`rowse_tools()`/`local_tools()`).
+47 registradas / 46 com Labs off **medidos** via `tools/list` real stdio `--tools all`
+(LA-P0-04, `c00ac0f`; `plain` tem menos, não medida)).
 Registry anti-egresso (§2), capability (§1) e lease seguem **default off /
 como estavam** — as tools novas não ligam nada disso por conta própria. O E2E
 real (`browse-relay/tests/rowse_e2e.rs`) roda a cadeia via relay com Chrome
@@ -154,7 +154,7 @@ headless próprio do teste (nunca o Chrome do operador) e não cobre MCP stdio.
   — `PartialCapture` explícito declara a parcialidade (P2-04).
 - **`vault_fill` delega `fill_secret`:** mesmos args/contexto/saída, mesma
   resolução cega e guardas da tool registrada — não é um caminho novo de
-  segredo. `rowser-vault` (`SecretValue`/TOTP) entra como lib; o
+  segredo. `outputSchema` espelha o de `fill_secret` (LA-P0-01). `rowser-vault` (`SecretValue`/TOTP) entra como lib; o
   `vault_fill` preenche o valor cru.
 - **`vault_totp` (mesma flag):** mesmos args, resolução cega, capability,
   lease, origem e recheck TOCTOU do `fill_secret`; a seed base32 resolvida é
@@ -174,7 +174,13 @@ headless próprio do teste (nunca o Chrome do operador) e não cobre MCP stdio.
   WS local sem TLS), perfil temporário único. Falha de launch ou da primeira
   aba mata o processo e remove o perfil; `destroy_raptor` encerra
   abas/processo e remove o perfil. Proxy do Flank vai por `--proxy-server` e só
-  é reportado como `"configured"` (userinfo nunca ecoa). Egresso/bypass/WebRTC via tool medidos em [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md); 407 autenticado via tool **não suportado** (só CDP-level `Fetch`).
+  é reportado como `"configured"` (userinfo/`proxyRef` nunca ecoam). Com
+`flank.proxyRef` (`vault://…`), a credencial é resolvida pelo secret resolver antes do
+launch (binding `https://proxy.invalid`, zeroizada, `Debug` redigido) e o pump `Fetch`
+do `RaptorDriver` responde só desafios `source=Proxy` — 401 de origem usa `Default`.
+Egresso/bypass/WebRTC via tool medidos em [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md);
+**407 autenticado via tool FECHADO** HTTP+CONNECT (limites: cert TLS da página,
+capability-mint falha fechado, SOCKS5/Digest/NTLM não medidos).
 - **`act` sem caminho de segredo (P3-07, `0704832`):** alvo só por `ref` AX/
   `backendNodeId` com recheck `DOM.describeNode` anti-TOCTOU; **sem** `secret_ref`,
   sem JS arbitrário, sem CSS de nome/id da página; texto de `fill`/`type` nunca é

@@ -41,7 +41,7 @@ Convenções gerais:
 
 | Tool alvo | Status real | Diferença-chave vs contrato original |
 |---|---|---|
-| `spawn_raptor` | Implementado atrás de flag | Um **processo Chromium por Raptor** (não contexto no perfil; 100 browser-contexts browser-level dentro do processo provados em `browser_context_lifecycle`/`send_browser_command`, `ace2d10` — interno, não é tool); retorna `raptor_id` + `tab`; erro tipado `isolated_context_not_available` sem fallback p/ perfil do usuário; Flank com `geolocation`; sem `proxyRef` do vault; egress/bypass/WebRTC via tool medidos ([`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md)), **407 autenticado via tool não suportado** (só CDP-level `Fetch`) |
+| `spawn_raptor` | Implementado atrás de flag | Um **processo Chromium por Raptor** (não contexto no perfil; 100 browser-contexts browser-level dentro do processo provados em `browser_context_lifecycle`/`send_browser_command`, `ace2d10` — interno, não é tool); retorna `raptor_id` + `tab`; erro tipado `isolated_context_not_available` sem fallback p/ perfil do usuário; Flank com `geolocation` + `proxyRef` (`vault://…`, binding `https://proxy.invalid`); egress/bypass/WebRTC via tool medidos ([`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md)); **407 autenticado via tool FECHADO** HTTP+CONNECT (`Fetch` pump, `a373bc7`) |
 | `destroy_raptor` | Novo, implementado atrás de flag | Não estava nas 9; encerra abas + processo por `raptor_id` ou `tab` |
 | `hunt` | Implementado atrás de flag (P1-09, `26b1b09`; `supervise` `dd41727`) | V1 mínimo **sem `steps`/`eval`/JS**: valida antes de spawnar; task só spawna Raptor isolado, abre `url`, reporta url/title e destrói o Raptor; `collectAll`/`failFast`/`barrier`/timeout com cleanup; arg opcional `supervise` (default `true`, só `CollectAll`, repõe ≤1× `driver_lost` com deadline restante — `hunt_kill_supervisor`) (ver §2, “Implementação atual”) |
 | `navigate` | Existente, sem mudança | Opera na aba Raptor como tool de página comum |
@@ -70,7 +70,8 @@ Convenções gerais:
   "allowedOrigins": ["https://example.com"],
   "readOnly": false,
   "flank": {
-    "proxy": "http://user:pass@proxy:8080",
+    "proxy": "http://proxy:8080",
+    "proxyRef": "vault://team/proxy/credentials",
     "proxyBypassList": "<-loopback>",
     "timezone": "America/Sao_Paulo",
     "locale": "pt-BR",
@@ -80,8 +81,10 @@ Convenções gerais:
 }
 ```
 - `url` opcional; `id`/`group` opcionais (chosen id como em `tabs new`); `flank` opcional (fase 1).
-- Segredo de proxy nunca em texto claro: aceitar `proxyRef: "vault://..."` resolvido pelo relay
-  (não logar URL com credencial).
+- Segredo de proxy nunca em texto claro nem inline: `flank.proxyRef` (string `vault://…`,
+  opcional no schema) é resolvido pelo relay via secret resolver **antes do launch**, com
+  binding a `https://proxy.invalid`; `flank.username`/`flank.password` são recusados, userinfo
+  no `flank.proxy` com `proxyRef` recusa, e `flank_public`/output só reportam `"configured"`.
 
 **Retorno**
 ```json
@@ -127,16 +130,23 @@ Retorno confere com o contrato
 proxy só `"configured"`; `flank.geolocation` ecoado quando configurado).
 Diferenças: isolamento é **processo-por-Raptor**, não
 `BrowserContext` no perfil compartilhado (provado só em protótipo; pela extensão
-é recusado — ver [`CDP-LIMITS.md`](CDP-LIMITS.md), P1-11); **`proxyRef`
-do vault não foi implementado** — `proxy` é string passada a `--proxy-server`,
-sem auth 407/PAC no driver; `executable` do Flank não é exposto pela tool
+é recusado — ver [`CDP-LIMITS.md`](CDP-LIMITS.md), P1-11); **`flank.proxyRef`
+implementado** (`a373bc7`): schema opcional `vault://…` (exige `flank.proxy` sem userinfo),
+resolução via secret resolver antes do launch com binding `https://proxy.invalid`
+(resolver real deve vincular o ref a essa origem; capability-mint falha fechado), valor
+zeroizado/`Debug` redigido, nunca em argv/URL/log/output; o `RaptorDriver` arma
+`Fetch.enable{handleAuthRequests:true}` pré-navigate e pump dedicado responde
+`Fetch.authRequired` `source=Proxy` com `continueWithAuth` e `Fetch.requestPaused` com
+`continueRequest` (401 de origem → `Default`). Sem PAC; SOCKS5/Digest/NTLM auth não medidos;
+sessão filha best-effort. `executable` do Flank não é exposto pela tool
 (resolução por env/`PATH`). Flank completo por Raptor (P1-10): TZ/locale/UA/
 viewport/`geolocation` aplicados na sessão do Raptor e provados em Chrome real
 (`raptor_flank`, `spawn_raptor`, `rowse_e2e`); `Browser.grantPermissions` de
 geolocation é browser-level **dentro do processo dedicado** do Raptor.
 Egresso/bypass/WebRTC pelo caminho da tool medidos em
-[`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md) (`4287ddc`); **407 autenticado
-via tool não suportado** (só CDP-level `Fetch` em `flank_hardening`).
+[`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md) (`4287ddc` + `a373bc7`); **407 autenticado
+via tool FECHADO**: HTTP `proxied-ok` e HTTPS CONNECT autenticado com túnel TLS bytes>0
+(página TLS não carrega por cert self-signed sem flag insegura — limite honesto).
 
 ---
 
@@ -329,7 +339,10 @@ contrato: **nunca emite `value`** — nem redactado, o valor nem é coletado
 (names truncados a 100 chars); bounds `DOM.getBoxModel` com fallback
 `DOM.getContentQuads` (`includeBounds` default `true`); budgets `maxItems`
 (default 200, clamp 1..1000) e `maxTokens` (default 2000, clamp 100..20000,
-heurística chars/4) com `truncated`; **`within`/`diff` não implementados** e
+heurística `maxTokens*4` chars — tokenizer real/modelo-alvo LA-P0-03 pendente) com
+`truncated`; `output_schema` declarado (LA-P0-01, `c00ac0f`): descreve o objeto JSON de
+`mode:"ax"`; `compact`/`aria` seguem texto puro sem `structuredContent` (nunca viram
+`schema_mismatch`/erro); **`within`/`diff` não implementados** e
 fora do schema atual. Conteúdo OOPIF pode ficar fora (sessão principal; ver
 [`INTEGRATION.md`](INTEGRATION.md)).
 
@@ -446,7 +459,9 @@ vault_fill({ tab: 12, secret_ref: "vault://browser/media/password", selector: "#
 **Implementação atual:** implementado atrás de flag como **alias que delega**:
 procura a `fill_secret` registrada no relay e chama com contexto/args intactos
 (mesma resolução cega, capability/lease/guardas e saída
-`[hidden: N characters]`). Sem `fill_secret` registrada → erro claro; nenhum
+`[hidden: N characters]`). `output_schema` espelha o de `fill_secret`
+(`browse-page`; LA-P0-01, `c00ac0f` — duplicado porque o original é `pub(crate)`,
+com teste de igualdade). Sem `fill_secret` registrada → erro claro; nenhum
 caminho novo de leitura de segredo. A crate `rowser-vault` (`SecretValue`
 zeroizado; TOTP RFC 6238 com relógio injetado) é dependência do relay/página;
 o fill TOTP é a tool separada `vault_totp` abaixo.
