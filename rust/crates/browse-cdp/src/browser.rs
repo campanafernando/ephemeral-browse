@@ -658,6 +658,15 @@ impl RaptorDriver {
         Ok(targets)
     }
 
+    /// Sends one raw browser-level CDP command on this Raptor's own DevTools connection (no tab session attached):
+    /// the browser-scoped counterpart of `TabDriver::protocol_send`. Additive: existing driver behavior is
+    /// unchanged, and callers get the same typed [`CdpError`] as every other command. Used for browser-only
+    /// domains (`Target.*` contexts, `Browser.*`), which the extension/relay session refuses (see
+    /// `docs/rowser/CDP-LIMITS.md`) but a dedicated Raptor process allows.
+    pub async fn send_browser_command(&self, method: &str, params: Value) -> Result<Value, CdpError> {
+        self.ws.send(method, params, None).await
+    }
+
     /// Ends the session and the browser: idempotent, and safe to call after the process already went away.
     async fn stop(&self) {
         self.ws.close();
