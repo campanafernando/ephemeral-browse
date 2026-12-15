@@ -6,8 +6,9 @@
 > tools registradas ainda.
 >
 > **Exceção opt-in (integração):** com `OPENCODE_BROWSER_ROWSER_TOOLS=1` /
-> `ROWSER_TOOLS=1` no processo do relay, 7 tools Rowser entram na superfície
-> (ver §5 e [`INTEGRATION.md`](INTEGRATION.md)). **Flag OFF (default): nada muda —
+> `ROWSER_TOOLS=1` no processo do relay, 8 tools Rowser entram na superfície
+> (7 do relay + `vault_totp` da página; ver §5 e [`INTEGRATION.md`](INTEGRATION.md)).
+> **Flag OFF (default): nada muda —
 > 35 tools MCP com Labs off / 36 registradas, como abaixo.**
 
 ## 1. Superfícies
@@ -106,9 +107,11 @@ migração de prompts/automações.
 [`INTEGRATION.md`](INTEGRATION.md).
 
 Com `OPENCODE_BROWSER_ROWSER_TOOLS=1` ou `ROWSER_TOOLS=1` truthy no processo
-que monta as tools, `browse_relay::tools()` anexa 7 tools às 6 do relay
-(total registrado 43; 42 com Labs off, derivado). **Flag OFF (default):
-superfície intacta — 6 tools do relay, 35 MCP com Labs off / 36 registradas.**
+que monta as tools, `browse_relay::tools()` anexa 7 tools às 6 do relay e
+`browse::relay::local_tools()` anexa `vault_totp` da página: 14 tools do
+processo (total registrado 44; 43 com Labs off, derivado). **Flag OFF
+(default): superfície intacta — 6 tools do relay, 35 MCP com Labs off / 36
+registradas.**
 
 | Tool nova | O que faz | Superfícies |
 |---|---|---|
@@ -119,11 +122,12 @@ superfície intacta — 6 tools do relay, 35 MCP com Labs off / 36 registradas.*
 | `imprint_clone` | Clona imprint em Raptors novos isolados | `plain`, `all` |
 | `request_flare` | Pausa humana por aba via `handoff` atual, outcome `resumed`/`timeout`/`cancelled` | `plain`, `all` |
 | `vault_fill` | Alias que delega a `fill_secret` (mesmos args/saída) | `plain`, `all` |
+| `vault_totp` | Código TOTP RFC 6238 (6/30/SHA-1) de seed base32, com os mesmos args/guardas de `fill_secret`; saída `[hidden: 6 characters]` | `plain`, `all` |
 | `navigate` (existente) | Opera na aba Raptor retornada por `spawn_raptor` como nas demais abas | já existia |
 
 Superfícies (`surface.rs`): `plain` = tudo menos `execute`; `all` = tudo;
 `execute` = lista fixa (`execute, status, tabs, lease, job_status,
 job_cancel`) — os nomes Rowser **não** aparecem listados nela. `hunt` e `act`
 seguem **não registrados**. Schemas/retornos/erros de cada tool e pendências
-(memória, sem IndexedDB, TOTP fill não wired, E2E por cadeia ainda futura) em
-[`INTEGRATION.md`](INTEGRATION.md) e [`TOOLS.md`](TOOLS.md).
+(memória, sem IndexedDB, limites do TOTP, E2E real executado mas não via MCP
+stdio) em [`INTEGRATION.md`](INTEGRATION.md) e [`TOOLS.md`](TOOLS.md).

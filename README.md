@@ -36,8 +36,13 @@ nas 35 tools MCP com Labs off / 36 registradas):
 
 ```bash
 OPENCODE_BROWSER_ROWSER_TOOLS=1   # ou ROWSER_TOOLS=1
-rowser serve                      # relay com spawn_raptor, ax_snapshot, imprint, flare, vault_fill…
+rowser serve                      # relay com spawn_raptor, ax_snapshot, imprint, flare, vault_fill, vault_totp…
 ```
+
+Com a flag: 8 tools Rowser (7 do relay + `vault_totp` da página) → 44 tools
+registradas / 43 com Labs off (derivado). `vault_totp` preenche um código TOTP
+RFC 6238 a partir de uma seed no cofre, com a mesma resolução cega do
+`fill_secret` (saída `[hidden: 6 characters]`).
 
 Detalhes, contratos e limites honestos em
 [`docs/rowser/INTEGRATION.md`](docs/rowser/INTEGRATION.md).

@@ -2,7 +2,7 @@
 
 > Contrato de superfície para as fases 0–5. **Fase 0 não registra nenhuma tool nova** nem renomeia
 > as 35 atuais (superfície MCP intocada; ver [`MCP.md`](MCP.md)). **Exceção posterior:** a
-> integração registra 7 tools atrás de flag (default OFF) — estado real em “Status de
+> integração registra 8 tools atrás de flag (default OFF) — estado real em “Status de
 > implementação” abaixo e em [`INTEGRATION.md`](INTEGRATION.md); o contrato original das seções
 > segue intacto como alvo. Cada seção define alvo,
 > mapeamento 1:1 para a tool atual (ou “novo — fase N”), args, retorno, erros, garantias e exemplo
@@ -30,7 +30,7 @@ Convenções gerais:
 - Toda tool respeita lease (`OPENCODE_BROWSER_LEASE_ENFORCE=write|all`) e registry anti-egresso da
   aba/Raptor quando aplicável.
 
-## Status de implementação (integração @ `efddb6c`, 2026-12-15)
+## Status de implementação (integração @ `eedf12d`, 2026-12-15)
 
 > O contrato abaixo foi **preservado**; esta seção registra o que a integração
 > real (`rowser-integration`, atrás de `OPENCODE_BROWSER_ROWSER_TOOLS=1` /
@@ -44,9 +44,10 @@ Convenções gerais:
 | `destroy_raptor` | Novo, implementado atrás de flag | Não estava nas 9; encerra abas + processo por `raptor_id` ou `tab` |
 | `hunt` | **Não registrado** | Sem scheduler/barreira; segue alvo |
 | `navigate` | Existente, sem mudança | Opera na aba Raptor como tool de página comum |
-| `ax_snapshot` | Implementado atrás de flag | Modos `compact`/`aria`/`ax`; **sem `value`** (nunca emitido); `within`/`diff` não implementados |
+| `ax_snapshot` | Implementado atrás de flag | Modos `compact`/`aria`/`ax`; **sem `value`** (nunca emitido, nem descendentes textuais de valor); `within`/`diff` não implementados |
 | `act` | **Não registrado** | Seguem as tools granulares |
-| `vault_fill` | Implementado atrás de flag, parcial | **Alias que delega a `fill_secret`**; TOTP da `rowser-vault` pronta como lib/helper, **fill TOTP não wired** |
+| `vault_fill` | Implementado atrás de flag, parcial | **Alias que delega a `fill_secret`** (valor cru; TOTP não passa por ele) |
+| `vault_totp` | Implementado atrás de flag (tool adicional) | Mesmos args/guardas de `fill_secret`; preenche código TOTP RFC 6238 (6/30/SHA-1) de seed base32; saída `[hidden: 6 characters]`; seed/código nunca no output |
 | `request_flare` | Implementado atrás de flag, parcial | Via `handoff` atual + token interno `rowser-flare` (nunca exposto); retorno só `{outcome}`, sem `resolvedAt` |
 | `imprint_save` | Implementado atrás de flag, parcial | ChaCha20-Poly1305 (não age); store **em memória**, sem disco; **sem IndexedDB** |
 | `imprint_clone` | Implementado atrás de flag, parcial | Cookies antes de navegar + storage após load; verificação best-effort |
@@ -406,10 +407,26 @@ procura a `fill_secret` registrada no relay e chama com contexto/args intactos
 (mesma resolução cega, capability/lease/guardas e saída
 `[hidden: N characters]`). Sem `fill_secret` registrada → erro claro; nenhum
 caminho novo de leitura de segredo. A crate `rowser-vault` (`SecretValue`
-zeroizado; TOTP RFC 6238 com relógio injetado) é dependência do relay e há o
-helper interno `rowse_totp_code_at(secret, time_unix)`, mas o **fill TOTP não
-está wired** no schema nem na saída do `vault_fill` — nenhum código TOTP sai
-destas tools.
+zeroizado; TOTP RFC 6238 com relógio injetado) é dependência do relay/página;
+o fill TOTP é a tool separada `vault_totp` abaixo.
+
+### `vault_totp` (tool adicional além das 9, atrás da mesma flag)
+
+**Mapeamento:** não está nas 9 tools-alvo; é o caso TOTP do pilar Vault (fase 5)
+exposto como tool própria.
+
+**Args:** idênticos a `fill_secret` (`tab!`, `secret_ref?`/`ref?` quando
+`vault://`, `target_ref?`/`selector?`, `force?`, `timeout?`).
+
+**Retorno:** `{ref, target, filled: "[hidden: 6 characters]"}`.
+
+**Diferenças vs `vault_fill`/`fill_secret`:** a seed resolvida é decodificada de
+base32 e o campo recebe o código TOTP RFC 6238 (SHA-1, 6 dígitos, passo 30 s) do
+step atual em vez da seed. Mesma resolução cega, capability/lease/origem,
+recheck TOCTOU e retry. Seed e código nunca aparecem no output, em erros ou
+logs; só o código é registrado no registry da aba para scrub. Seed inválida
+(não-base32, vazia, <128 bits) → erro genérico e nada preenchido. Base32
+estrito do `rowser-vault`: maiúsculas, sem espaços internos.
 
 ---
 
@@ -569,7 +586,7 @@ perde). Por clone: processo/perfil novos, cookies via `Storage.setCookies`
 best-effort. `count` default 1, clamp 1..8. Falha em qualquer clone encerra os
 clones da chamada.
 
-**Tool nova fora deste contrato — `destroy_raptor`:** implementada atrás de
-flag (`{raptor_id?|tab?}` → `{destroyed:true, raptor_id, tab}`); encerra abas e
-o processo do Raptor (`disconnect_driver` com quit). Exigida para não vazar
-processos após `spawn_raptor`/`imprint_clone`.
+**Tools novas fora deste contrato:** `destroy_raptor` (implementada atrás de
+flag; `{raptor_id?|tab?}` → `{destroyed:true, raptor_id, tab}`; encerra abas e o
+processo do Raptor via `disconnect_driver` com quit, exigida para não vazar
+processos após `spawn_raptor`/`imprint_clone`) e `vault_totp` (acima).

@@ -93,8 +93,8 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
 | `demonstrate` redige só `type=password` | usar só quando não há segredo em outros campos. |
 | Updater: sem `OPENCODE_BROWSER_RELEASE_SERVICE`, nenhuma rede/instalação (Fase 0) | implementado e testado. |
 | Imprints só em memória do processo + **sem IndexedDB** (chave process-local sem env) | integração atrás de flag; restart perde envelopes/chave — persistência é pendência (ver §7). |
-| Proxy do Flank sem auth 407/PAC/`proxyRef` no driver (só `--proxy-server`) | protótipo da fase 1 provou `Fetch`/407 em teste; driver integrado não implementa — hardening em lane separada. |
-| Fill TOTP não wired (crate + helper interno apenas) | `rowser-vault` integrada como lib; nenhum código TOTP sai das tools atuais. |
+| Proxy do Flank sem auth 407/PAC/`proxyRef` no driver (só `--proxy-server`) | driver integrado não implementa; `flank_hardening.rs` (5 testes Chrome real) provou 407 HTTP/HTTPS CONNECT+TLS, SOCKS5, bypass e egress isolado no Chrome, não na tool. |
+| `vault_totp` só atrás da flag Rowser; base32 estrito (maiúsculas, sem espaços) e sem skew/reuso além da janela de 30 s | implementado em `browse-page`; seed e código nunca no output, código registrado no registry (§7). |
 | Flare: token interno best-effort por chamada; sem WebRTC/QUIC; ator da crate não wired | pausa visível é o `handoff` atual por aba (§7). |
 
 ## 7. Tools Rowser opt-in (atrás de flag)
@@ -103,13 +103,19 @@ Detalhes em [`INTEGRATION.md`](INTEGRATION.md). Nada aqui muda o default:
 sem `OPENCODE_BROWSER_ROWSER_TOOLS=1` / `ROWSER_TOOLS=1` nenhuma tool nova é
 registrada (6 tools do relay; 35 MCP com Labs off / 36 registradas).
 Registry anti-egresso (§2), capability (§1) e lease seguem **default off /
-como estavam** — as tools novas não ligam nada disso por conta própria.
+como estavam** — as tools novas não ligam nada disso por conta própria. O E2E
+real (`browse-relay/tests/rowse_e2e.rs`) roda a cadeia via relay com Chrome
+headless próprio do teste (nunca o Chrome do operador) e não cobre MCP stdio.
 
 - **`ax_snapshot` nunca emite `value`:** o nó coletado carrega só
   ref/backend_node_id/role/name (truncado a 100 chars)/state/bounds; valor de
-  campo (incl. senha) nem é lido para a saída. Os modos `compact`/`ax` leem a
+  campo (incl. senha) nem é lido para a saída, e descendentes textuais
+  (`StaticText`/`InlineTextBox`) sob papéis que carregam valor são descartados
+  (o Chrome espelha o valor do input neles). Os modos `compact`/`ax` leem a
   árvore via `protocol_send`, não pela tool `snapshot` (só `mode:"aria"`
-  delega a ela). O scrub pós-chamada do relay (§2) continua valendo.
+  delega a ela). O scrub pós-chamada do relay (§2) continua valendo. O E2E real
+  (`rowse_e2e.rs`) usa um canário em campo e asserta que ele não aparece no
+  output AX.
 - **`imprint_save`/`imprint_clone` cifrados:** ChaCha20-Poly1305, nonce
   aleatório por save, AAD `{imprint_id}|{origin}|1`, `sha256` do ciphertext
   verificado antes de decifrar (chave errada ou adulteração de
@@ -121,8 +127,15 @@ como estavam** — as tools novas não ligam nada disso por conta própria.
   process-local); **IndexedDB não capturado**.
 - **`vault_fill` delega `fill_secret`:** mesmos args/contexto/saída, mesma
   resolução cega e guardas da tool registrada — não é um caminho novo de
-  segredo. `rowser-vault` (TOTP/`SecretValue`) entra como lib/helper interno;
-  **fill TOTP não está wired** e nenhum código TOTP sai destas tools.
+  segredo. `rowser-vault` (`SecretValue`/TOTP) entra como lib; o
+  `vault_fill` preenche o valor cru.
+- **`vault_totp` (mesma flag):** mesmos args, resolução cega, capability,
+  lease, origem e recheck TOCTOU do `fill_secret`; a seed base32 resolvida é
+  transformada em código TOTP RFC 6238 (6 dígitos, 30 s, SHA-1) antes do fill.
+  Seed e código ficam em `SecretValue` zeroizado no drop; só o código é
+  registrado no registry da aba para scrub. Saída `[hidden: 6 characters]`;
+  erro de seed inválida é genérico, sem seed nem código. Flag OFF: a tool não
+  é registrada (teste garante que `browse_page::tools()` não a contém).
 - **`request_flare`:** pausa visível é o `handoff` do relay por aba (irmãos
   seguem). Um token single-use interno da `rowser-flare` é cunhado e verificado
   na mesma chamada (chave process-local, bind raptor/tab/origin, TTL curto
