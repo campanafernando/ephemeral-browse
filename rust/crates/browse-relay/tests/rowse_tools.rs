@@ -542,7 +542,8 @@ fn ctx(browser: Arc<FakeBrowser>) -> ToolContext {
 
 fn ax_driver() -> Arc<FakeDriver> {
     let nodes = json!([
-        { "nodeId": 1, "ignored": true, "role": { "value": "button" }, "name": { "value": "Ignored" }, "backendDOMNodeId": 99 },
+        // Ignored and not actionable: the generic pruning drops it (an ignored actionable node is kept).
+        { "nodeId": 1, "ignored": true, "role": { "value": "generic" }, "name": { "value": "Ignored" }, "backendDOMNodeId": 99 },
         { "nodeId": 2, "role": { "value": "button" }, "name": { "value": "Save" }, "backendDOMNodeId": 11,
           "properties": [{ "name": "disabled", "value": { "value": true } }] },
         { "nodeId": 3, "role": { "value": "textbox" }, "name": { "value": "Email" }, "value": { "value": "CANARY_SECRET_VALUE" }, "backendDOMNodeId": 12 },
@@ -694,6 +695,63 @@ async fn ax_snapshot_depth_and_aria_errors() {
     // Without a relay registering snapshot, aria mode fails clearly.
     let err = ax.call(ctx(browser), json!({ "tab": 1, "mode": "aria" })).await.unwrap_err().to_string();
     assert!(err.contains("snapshot tool"), "{err}");
+}
+
+#[tokio::test]
+async fn ax_snapshot_caps_max_nodes_and_bytes() {
+    let tools = browse_relay::rowse_tools();
+    let ax = tool_named(&tools, "ax_snapshot").clone();
+
+    // MAX_AX_NODES: one node over the hard cap fails closed, and the error never dumps the tree.
+    let over: Vec<Value> = (0..=rowse::MAX_AX_NODES)
+        .map(|index| json!({ "nodeId": index + 1, "role": { "value": "generic" }, "name": { "value": format!("node {index}") }, "value": { "value": "CAP-NODES-CANARY" } }))
+        .collect();
+    let driver = FakeDriver::new(Value::Array(over), HashMap::new());
+    let browser = FakeBrowser::new(driver, "continued");
+    let err = ax.call(ctx(browser), json!({ "tab": 1 })).await.unwrap_err().to_string();
+    assert!(err.contains("ResourceExhausted") && err.contains("MAX_AX_NODES"), "{err}");
+    assert!(!err.contains("CAP-NODES-CANARY") && !err.contains("node 0"), "the cap error must not dump nodes or values: {err}");
+
+    // MAX_AX_BYTES: an output projection over the hard cap fails closed before serializing.
+    let huge_role = "r".repeat(rowse::MAX_AX_BYTES);
+    let driver = FakeDriver::new(
+        json!([
+            { "nodeId": 1, "role": { "value": huge_role }, "name": { "value": "Huge" }, "value": { "value": "CAP-BYTES-CANARY" }, "backendDOMNodeId": 7 },
+        ]),
+        HashMap::new(),
+    );
+    let browser = FakeBrowser::new(driver, "continued");
+    let err = ax.call(ctx(browser), json!({ "tab": 1 })).await.unwrap_err().to_string();
+    assert!(err.contains("ResourceExhausted") && err.contains("MAX_AX_BYTES"), "{err}");
+    assert!(!err.contains("CAP-BYTES-CANARY") && !err.contains("Huge"), "the cap error must not dump nodes or values: {err}");
+
+    // The normal fixture stays under both caps.
+    let browser = FakeBrowser::new(ax_driver(), "continued");
+    let output = ax.call(ctx(browser), json!({ "tab": 1, "mode": "ax" })).await.unwrap();
+    let parsed: Value = serde_json::from_str(&text_of(&output)).unwrap();
+    assert_eq!(parsed["truncated"], false, "{parsed}");
+}
+
+#[tokio::test]
+async fn ax_snapshot_prune_keeps_focused_and_actionable() {
+    let tools = browse_relay::rowse_tools();
+    let ax = tool_named(&tools, "ax_snapshot").clone();
+    let nodes = json!([
+        { "nodeId": 1, "ignored": true, "role": { "value": "button" }, "name": { "value": "IgnoredActionable" }, "backendDOMNodeId": 11 },
+        { "nodeId": 2, "ignored": true, "role": { "value": "generic" }, "name": { "value": "IgnoredGeneric" } },
+        { "nodeId": 3, "ignored": true, "role": { "value": "generic" }, "name": { "value": "IgnoredFocused" },
+          "properties": [{ "name": "focused", "value": { "value": true } }] },
+        { "nodeId": 4, "role": { "value": "textbox" }, "name": { "value": "Field" }, "backendDOMNodeId": 12, "value": { "value": "FIELD-VALUE-CANARY" }, "childIds": [5] },
+        { "nodeId": 5, "role": { "value": "StaticText" }, "name": { "value": "FIELD-VALUE-CANARY" } },
+    ]);
+    let driver = FakeDriver::new(nodes, HashMap::new());
+    let browser = FakeBrowser::new(driver, "continued");
+    let output = ax.call(ctx(browser), json!({ "tab": 1, "mode": "ax", "includeBounds": false })).await.unwrap();
+    let text = text_of(&output);
+    let parsed: Value = serde_json::from_str(&text).unwrap();
+    let names: Vec<&str> = parsed["nodes"].as_array().unwrap().iter().filter_map(|node| node["name"].as_str()).collect();
+    assert_eq!(names, ["IgnoredActionable", "IgnoredFocused", "Field"], "{parsed}");
+    assert!(!text.contains("FIELD-VALUE-CANARY"), "a field's value text is pruned: {text}");
 }
 
 // ---------------------------------------------------------------------------
