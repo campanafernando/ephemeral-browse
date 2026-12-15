@@ -15,6 +15,7 @@ chacha20poly1305 = "0.10"
 rowser-flare = { path = "../rowser-flare" }
 rowser-pack.workspace = true
 rowser-raptor.workspace = true
+rowser-stream = { path = "../rowser-stream" }
 rowser-vault = { path = "../rowser-vault" }
 serde.workspace = true
 serde_json.workspace = true

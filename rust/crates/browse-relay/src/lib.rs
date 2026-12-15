@@ -8,6 +8,7 @@ pub mod domain;
 pub mod firefox;
 pub mod guardrails;
 pub mod http_resolver;
+pub mod human_control;
 pub mod log;
 pub mod origins;
 pub mod pairing;

@@ -24,7 +24,8 @@ const PROBE_ENV: &str = "BROWSE_SPAWN_RAPTOR_PROBE";
 const SURFACE_PROBE: &str = "surface";
 const MISSING_CHROME_PROBE: &str = "missing-chrome";
 const NOT_EXECUTABLE_PROBE: &str = "not-executable";
-const ROWSE_NAMES: [&str; 9] = ["spawn_raptor", "destroy_raptor", "ax_snapshot", "act", "imprint_save", "imprint_clone", "request_flare", "vault_fill", "hunt"];
+const ROWSE_NAMES: [&str; 10] =
+    ["spawn_raptor", "destroy_raptor", "ax_snapshot", "act", "imprint_save", "imprint_clone", "request_flare", "vault_fill", "hunt", "human_control"];
 const DEFAULT_NAMES: [&str; 6] = ["status", "tabs", "handoff", "demonstrate", "settings", "lease"];
 
 fn chrome_available() -> bool {
@@ -224,8 +225,8 @@ fn run_self(test: &str, probe: &str, env: &[(&str, &str)]) -> String {
 #[tokio::test]
 async fn spawn_raptor_surface_keeps_the_default_off_and_adds_rowser_tools_when_on() {
     if std::env::var(PROBE_ENV).ok().as_deref() == Some(SURFACE_PROBE) {
-        // Child process: the flag is on. `browse_relay::tools()` appends its nine Rowser tools; the page adds
-        // `vault_totp` through `browse_page::rowse_tools()`, for ten Rowser tools on top of the default surface.
+        // Child process: the flag is on. `browse_relay::tools()` appends its ten Rowser tools; the page adds
+        // `vault_totp` through `browse_page::rowse_tools()`, for eleven Rowser tools on top of the default surface.
         let names: Vec<String> = browse_relay::tools().iter().map(|tool| tool.spec().name).collect();
         assert_eq!(names.len(), DEFAULT_NAMES.len() + ROWSE_NAMES.len(), "{names:?}");
         for name in DEFAULT_NAMES.iter().chain(ROWSE_NAMES.iter()) {
@@ -243,7 +244,7 @@ async fn spawn_raptor_surface_keeps_the_default_off_and_adds_rowser_tools_when_o
     let page: Vec<String> = browse_page::tools().iter().map(|tool| tool.spec().name).collect();
     assert!(!page.iter().any(|name| name == "vault_totp"), "vault_totp is only registered through the flag: {page:?}");
 
-    // The explicit registration (embedders/tests) is the same nine relay tools with the flag off.
+    // The explicit registration (embedders/tests) is the same ten relay tools with the flag off.
     let rowse: Vec<String> = browse_relay::rowse_tools().iter().map(|tool| tool.spec().name).collect();
     assert_eq!(rowse, ROWSE_NAMES);
 

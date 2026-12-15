@@ -8,8 +8,11 @@
 > (`571385d`) e `rowser-pack` (`1cce7ff`), spike de limites CDP P1-11 (`a145376`),
 > `launch_raptor` tipado + Flank geolocation P1-08/P1-10 (`38f9559`), tool `act` P3-07
 > (`0704832`) + lease gate (`48805e8`) e soak curto/failpoints P1-12 (`84c6133`).
-> **Flag default OFF: a superfície padrão não muda.** Relay vivo, `opencode.json`,
-> OpenBao e painel não foram tocados por esta integração. E2E real executado: ver §7.
+> Sobre essa base entrou o `rowser-stream` (HumanControl/stream, branch `rowser-stream` @
+> `03eec3a`) e a tool `human_control` do relay (`browse-relay/src/human_control.rs`, atrás da
+> mesma flag). **Flag default OFF: a superfície padrão não muda.** Relay vivo,
+> `opencode.json`, OpenBao e painel não foram tocados por esta integração. E2E real
+> executado: ver §7.
 
 ## 1. Como habilitar
 
@@ -25,8 +28,8 @@ OPENCODE_BROWSER_ROWSER_TOOLS=1   # ou ROWSER_TOOLS=1
   (`status, tabs, handoff, demonstrate, settings, lease`,
   `browse-relay/src/tools.rs:728-741`) → total padrão **35 tools MCP com Labs
   off / 36 registradas** (`pdf` Labs off; `execute` conforme superfície).
-- ON: `browse_relay::tools()` anexa as 8 Rowser do relay (6+8=14) e
-  `browse::relay::local_tools()` anexa a `vault_totp` da página (§2) — 9 tools
+- ON: `browse_relay::tools()` anexa as 9 Rowser do relay (6+9=15) e
+  `browse::relay::local_tools()` anexa a `vault_totp` da página (§2) — 10 tools
   Rowser no total. Registro explícito sem env: `browse_relay::rowse_tools()` /
   `browse_page::rowse_tools()` (uso de testes/embedders).
 
@@ -34,7 +37,7 @@ Variáveis relacionadas (todas opcionais, nomes apenas — nunca valores em repo
 
 | Env | Efeito |
 |---|---|
-| `OPENCODE_BROWSER_ROWSER_TOOLS=1` / `ROWSER_TOOLS=1` | Liga as 9 tools Rowser (8 do relay + `vault_totp` da página). |
+| `OPENCODE_BROWSER_ROWSER_TOOLS=1` / `ROWSER_TOOLS=1` | Liga as 10 tools Rowser (9 do relay, incluindo `human_control`, + `vault_totp` da página). |
 | `OPENCODE_BROWSER_CHROME` | Executável Chromium explícito do Raptor (ver §3). |
 | `OPENCODE_BROWSER_CHROME_NO_SANDBOX` | Força `--no-sandbox` (também automático com euid 0). |
 | `OPENCODE_BROWSER_IMPRINT_KEY` | Chave base64 de 32 bytes dos imprints (§4); sem ela, chave process-local aleatória. |
@@ -42,8 +45,9 @@ Variáveis relacionadas (todas opcionais, nomes apenas — nunca valores em repo
 
 ## 2. Tools novas (9) + `navigate` existente em Raptor
 
-Ordem de `rowse_tools()` (`rowse.rs:3123-3134`):
-`spawn_raptor, destroy_raptor, ax_snapshot, act, imprint_save, imprint_clone, request_flare, vault_fill` (`act` desde P3-07, `0704832`);
+Ordem de `rowse_tools()`:
+`spawn_raptor, destroy_raptor, ax_snapshot, act, imprint_save, imprint_clone, request_flare, vault_fill, human_control`
+(`act` desde P3-07, `0704832`; `human_control` na integração do `rowser-stream`);
 `browse_page::rowse_tools()` (`browse-page/src/rowse.rs:53-55`) adiciona
 `vault_totp`.
 
@@ -58,6 +62,7 @@ Ordem de `rowse_tools()` (`rowse.rs:3123-3134`):
 | `request_flare` | `tab!`, `message?`, `timeoutSeconds?` (1..3600, default 600) | `{outcome}` — ver §5 | `tab` ausente; timeout fora da faixa; aba inutilizável |
 | `vault_fill` | mesmos args de `fill_secret` (`tab!`, `secret_ref?`/`ref?`, `target_ref?`/`selector?`, `force?`, `timeout?`) | **idêntico** ao da `fill_secret` delegada | `fill_secret` não registrada no relay; erros herdados de `fill_secret` |
 | `vault_totp` | mesmos args de `fill_secret` | `{ref, target, filled:"[hidden: 6 characters]"}` | seed não-base32/vazia/&lt;128 bits (erro genérico, nada preenchido); `tab`/alvo ausente; erros herdados de `fill_secret` |
+| `human_control` | `action!` (`request\|take_over\|release\|status`), `tab?`, `challenge_id?`, `raptor_id?`/`origin?` (só conferência), `challenge_kind?`, `timeoutSeconds?` (1..300), `region?` | metadata do lease `{challenge_id, state, raptor_id, tab_id, origin, expires_unix, ws_url, view, crop?, agent_paused, token_delivery:"out_of_band"}`; `status` inclui audit | aba não-Raptor/extensão/perfil; `raptor_id`/`origin` divergentes da aba; sem aba Raptor navegada; lease já ativo (`busy`); challenge inexistente/terminal |
 
 `flank` (compartilhado por `spawn_raptor`/`imprint_clone`): `{proxy?, proxyBypassList?,
 timezone?, locale?, viewport?: {width,height}|[w,h], userAgent?, geolocation?: {latitude, longitude, accuracy?}}`.
@@ -88,6 +93,7 @@ processo Chromium próprio do Raptor, não a extensão/perfil do operador.
 | `imprint_save`/`imprint_clone` | Implementados, parciais (§4) |
 | — `destroy_raptor` | Novo, fora das 9 originais; necessário ao ciclo de vida |
 | — `vault_totp` | Novo, fora das 9 originais; fill TOTP RFC 6238 com a resolução cega do `fill_secret` (§5) |
+| — `human_control` | Novo, fora das 9 originais; takeover nativo do Raptor (`rowser-stream`) atrás da flag (§5) |
 
 ## 3. Arquitetura
 
@@ -261,6 +267,31 @@ do `spawn_raptor` (que usa `launch_raptor` direto).
   (`rowser-flare::pause`) **não** está wired — quem pausa é o handoff do relay.
   Transporte WebRTC/QUIC/stream: deferido, não implementado.
 
+### `human_control` → takeover nativo do `rowser-stream` (flag Rowser)
+
+- Implementado em `browse-relay/src/human_control.rs` (módulo separado para não inflar o
+  `rowse.rs`), registrado por `rowse_tools()`: só existe com a flag Rowser ON. Ações
+  `request`/`take_over`/`release`/`status`.
+- Escopo obrigatório de **aba Raptor** (`driver:cdp:<raptor_id>`, `raptor_for_tab`): aba de
+  extensão/perfil é recusada; `raptor_id` e `origin` fornecidos são apenas conferidos contra a
+  aba (divergência = erro, a aba é autoritativa); a origem sai da URL do tab e tem de ser http(s).
+- `request` faz `begin_challenge` + `take_over`: o lease pausa (`handoff_requested → paused`),
+  o agente é considerado pausado para aquele escopo e o servidor de stream loopback
+  (`127.0.0.1:0`, WS) é criado/bound no primeiro uso. `register_tab` (screencast) ou, com
+  `region`, `register_tab_cropped` (`Page.captureScreenshot{clip}`) usando o `ViewMapping` real
+  do tab (viewport/DPR/zoom lidos do driver).
+- **Token/capability nunca sai na saída do tool**, em audit, evento ou erro. A entrega é
+  out-of-band: `browse_relay::human_control::take_pending_token(relay, challenge_id)` (gancho
+  interno de painel/teste, uso único) ou `WebhookNotifier` quando
+  `OPENCODE_BROWSER_HUMAN_CONTROL_WEBHOOK` está configurado (o webhook manda só metadata; ver
+  [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md)).
+- `status` devolve estado/lease/audit (metadados), `release` revoga credenciais, desregistra o
+  stream, para o servidor quando não há sessão e retoma o agente. `request_flare`/`handoff`
+  continuam intactos como fallback.
+- Pausa do agente: `GatedTab` cobre a superfície semântica do `TabDriver` e é provado nos testes
+  do crate; as tools do relay usam o driver cru/`GuardedTabDriver`, então `protocol_send` e as
+  demais tools **não** são bloqueadas por este lease nesta entrega (limite honesto, §8).
+
 ### `vault_fill` delega `fill_secret`; `vault_totp` preenche TOTP; `rowser-vault` como lib
 
 - `vault_fill` procura a tool `fill_secret` registrada no relay e chama com
@@ -283,7 +314,7 @@ do `spawn_raptor` (que usa `launch_raptor` direto).
 | Flag | Relay/page com Rowser | Total registrado | Labs off |
 |---|---|---|---|
 | OFF (default) | 6 relay (nenhuma Rowser) | 36 | **35** |
-| ON | 15 (6 relay + 8 Rowser do relay + 1 Rowser da página: `vault_totp`) | 45 | 44 (derivado) |
+| ON | 16 (6 relay + 9 Rowser do relay, incluindo `human_control` + 1 Rowser da página: `vault_totp`) | 46 | 45 (derivado) |
 
 Contagem ON **derivada** de `local_tools()` (`browse_relay::tools()` +
 `browse_page::tools()` + `browse_page::rowse_tools()` quando a flag está on) e
@@ -311,7 +342,8 @@ Rodar de `rust/` (variáveis de ambiente de build conforme cada relatório):
 | `cargo test -p rowser-pack --features fail --test soak --locked -- --test-threads=1` | 7 passed — soak curto (3 s) flat + failpoints/supervisor (P1-12); soak de 1 h **não** rodado |
 | `cargo test -p browse-cdp --test context_lifecycle --locked -- --test-threads=1` | 2 passed — 100 create/dispose volta ao baseline; kill de Chrome real → driver falha sem zumbi, relaunch ok |
 | `cargo test -p browse-cdp --test raptor_flank --locked -- --test-threads=1` | 4 passed — TZ/locale/UA/viewport/geo por Raptor (Chrome real) |
-| `cargo test -p browse-relay --test spawn_raptor --locked -- --test-threads=1` | 4 passed — OFF 6 / ON 13+1, erro `isolated_context_not_available`, 2 Raptors reais |
+| `cargo test -p browse-relay --test spawn_raptor --locked -- --test-threads=1` | 4 passed — OFF 6 / ON 15+1, erro `isolated_context_not_available`, 2 Raptors reais |
+| `cargo test -p browse-relay --test human_control --locked -- --test-threads=1` | 2 passed — OFF/ON da superfície e E2E real: scope recusado, request→status→WS auth/frame/pong→release, token só out-of-band |
 | `cargo test -p browse-relay --test rowse_act_e2e --locked -- --test-threads=1` | 1 passed — `act` por ref/backend id em Chrome real (P3-07) |
 | `cargo test -p browse-cdp --test raptor --locked -- --test-threads=1` | 6 passed — Chrome real, nível driver (launch/navigate/AX/isolamento/flank/proxy/quit) |
 | `cargo test -p browse-cdp --test flank_hardening --locked -- --test-threads=1` | 5 passed — Chrome real descartável: HTTP proxy+407, HTTPS CONNECT+407→túnel TLS, SOCKS5, bypass, egress IPs distintos e auth sem mistura entre contextos |
@@ -386,3 +418,23 @@ pressão de memória.
 - `TabOptions` do Raptor: o driver ignora opções na abertura (group/readOnly/
   keepOpen são política acima do driver, no relay); attach duplo à mesma aba
   não testado.
+- **`human_control`:**
+  - O gate `GatedTab` cobre a superfície semântica `TabDriver` (provado nos
+    testes do crate), mas as tools do relay continuam usando o driver
+    cru/`GuardedTabDriver`: `protocol_send` e as demais tools de escrita
+    **não** são recusadas pelo lease nesta entrega. Não tratar a pausa como
+    sandbox total do agente.
+  - Entrega do token é out-of-band: o tool nunca o devolve. Sem painel/notifier
+    integrado, o operador precisa de `take_pending_token` (gancho interno) ou
+    do webhook configurado; o webhook manda metadata, não o capability.
+  - `timeoutSeconds` é o TTL do capability inicial (1..300); o deadline de
+    pausa do lease vem do engine (`OPENCODE_BROWSER_HUMAN_CONTROL_PAUSE_TIMEOUT`,
+    default 600 s).
+  - B10 (senha revelada bloqueia captura) não está wired no stream; frames são
+    pixels do screencast/crop do driver.
+  - Estado de controllers, graça e replay cache é em memória (restart perde);
+    chave HMAC é process-local.
+  - WS loopback sem TLS; sem WebRTC/QUIC; crop é poll de
+    `captureScreenshot` (piso ~46 ms), não vídeo contínuo.
+  - OOPIF/captcha em iframe cross-origin, IME real do SO e touch/pinch em
+    device real não foram exercitados.

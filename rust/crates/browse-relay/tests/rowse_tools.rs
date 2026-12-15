@@ -572,7 +572,10 @@ fn flag_defaults_off_and_explicit_tools_are_the_new_nine() {
     assert_eq!(names, ["status", "tabs", "handoff", "demonstrate", "settings", "lease"]);
 
     let names: Vec<String> = browse_relay::rowse_tools().iter().map(|tool| tool.spec().name).collect();
-    assert_eq!(names, ["spawn_raptor", "destroy_raptor", "ax_snapshot", "act", "imprint_save", "imprint_clone", "request_flare", "vault_fill", "hunt"]);
+    assert_eq!(
+        names,
+        ["spawn_raptor", "destroy_raptor", "ax_snapshot", "act", "imprint_save", "imprint_clone", "request_flare", "vault_fill", "hunt", "human_control"]
+    );
     for tool in browse_relay::rowse_tools() {
         let spec = tool.spec();
         assert_eq!(spec.input_schema["type"], "object", "{} schema must be an object", spec.name);

@@ -2,7 +2,7 @@
 
 > Contrato de superfície para as fases 0–5. **Fase 0 não registra nenhuma tool nova** nem renomeia
 > as 35 atuais (superfície MCP intocada; ver [`MCP.md`](MCP.md)). **Exceção posterior:** a
-> integração registra 9 tools atrás de flag (default OFF) — estado real em “Status de
+> integração registra 10 tools atrás de flag (default OFF) — estado real em “Status de
 > implementação” abaixo e em [`INTEGRATION.md`](INTEGRATION.md); o contrato original das seções
 > segue intacto como alvo. Cada seção define alvo,
 > mapeamento 1:1 para a tool atual (ou “novo — fase N”), args, retorno, erros, garantias e exemplo
@@ -49,6 +49,7 @@ Convenções gerais:
 | `vault_fill` | Implementado atrás de flag, parcial | **Alias que delega a `fill_secret`** (valor cru; TOTP não passa por ele) |
 | `vault_totp` | Implementado atrás de flag (tool adicional) | Mesmos args/guardas de `fill_secret`; preenche código TOTP RFC 6238 (6/30/SHA-1) de seed base32; saída `[hidden: 6 characters]`; seed/código nunca no output |
 | `request_flare` | Implementado atrás de flag, parcial | Via `handoff` atual + token interno `rowser-flare` (nunca exposto); retorno só `{outcome}`, sem `resolvedAt` |
+| `human_control` | Novo, implementado atrás de flag | Takeover nativo (`rowser-stream`) em aba Raptor: lease pausado, WS loopback, metadata/audit; token só out-of-band, nunca no output |
 | `imprint_save` | Implementado atrás de flag, parcial | ChaCha20-Poly1305 (não age); store **em memória**, sem disco; **sem IndexedDB** |
 | `imprint_clone` | Implementado atrás de flag, parcial | Cookies antes de navegar + storage após load; verificação best-effort |
 
@@ -500,6 +501,77 @@ curto clampado a 300 s, chave process-local), verifica na hora e **nunca o
 retorna nem o loga** (best-effort: falha de mint não derruba a chamada). O ator
 de pausa `PausedForHuman` e o transporte WebRTC/QUIC da fase 4 **não** estão
 wired; validação de `timeoutSeconds` 1..3600 (default 600).
+
+---
+
+### `human_control` (tool adicional além das 9, atrás da mesma flag)
+
+**Mapeamento:** não está nas 9 tools-alvo; é a superfície de produto do
+HumanControl/Flare Handoff (fase 7, [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md))
+ligada ao relay atrás da flag Rowser. `request_flare`/`handoff` continuam como
+fallback.
+
+**Args**
+```json
+{
+  "action": "request",
+  "tab": 12,
+  "challenge_kind": "captcha",
+  "timeoutSeconds": 60,
+  "region": { "x": 0, "y": 0, "width": 320, "height": 200 }
+}
+```
+- `action!`: `request` | `take_over` | `release` | `status`.
+- `tab` obrigatório para `request`/`take_over`; `release`/`status` aceitam
+  `challenge_id` ou `tab`.
+- `raptor_id`/`origin` são opcionais e apenas **conferidos** contra a aba
+  (divergência = erro; a aba é autoritativa).
+- `challenge_kind`: rótulo do desafio (`captcha`, `2fa`, `consent`,
+  `generic` default).
+- `timeoutSeconds`: TTL do capability inicial (1..300, default 60); o deadline
+  de pausa do lease é do engine (default 600 s).
+- `region`: região CSS opcional para stream com crop server-side; default é o
+  viewport inteiro.
+
+**Retorno (metadata, nunca o token)**
+```json
+{
+  "challenge_id": "…", "state": "paused", "raptor_id": "r-e2e-1",
+  "tab_id": "12", "origin": "https://example.com", "expires_unix": 0,
+  "agent_paused": true, "ws_url": "ws://127.0.0.1:PORT/",
+  "view": "crop", "crop": { "x": 0, "y": 0, "width": 320, "height": 200 },
+  "token_delivery": "out_of_band"
+}
+```
+- `status` devolve `{sessions, ws_url, challenges:[{…, audit:[…]}]}` com audit
+  só de metadados; `release` devolve o lease final (`resumed`) e
+  `agent_paused:false`.
+
+**Erros**
+- Aba que não é Raptor (extensão/perfil) → erro de escopo; aba Raptor sem
+  origem http(s) navegada → erro; `raptor_id`/`origin` divergentes → erro.
+- Lease já ativo para a sessão (`busy`); `challenge_id` inexistente/terminal;
+  ação desconhecida.
+
+**Garantias**
+- Token/capability **nunca** na saída do tool, em audit, evento ou erro; o
+  `Display` do erro é genérico. Entrega out-of-band (webhook de metadata ou
+  gancho interno de painel/teste).
+- Escopo por Raptor + aba + origem + challenge; o servidor só autentica a
+  sessão que ele mesmo registrou; token single-use com TTL, replay cache,
+  revogação e rate-limit.
+- `GatedTab` recusa escritas semânticas do agente durante o lease (leituras
+  passam); `protocol_send` cru e as tools do relay **não** são bloqueadas
+  nesta entrega (limite honesto).
+- `request`/`take_over` pausam o agente; `release` retoma. Irmãos não pausam.
+
+**Exemplo**
+```text
+human_control({ action: "request", tab: 12, challenge_kind: "captcha" })
+→ { challenge_id, state: "paused", ws_url, … }   # token vai out-of-band
+human_control({ action: "release", challenge_id })
+→ { state: "resumed", agent_paused: false, … }
+```
 
 ---
 
