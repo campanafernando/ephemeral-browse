@@ -196,8 +196,17 @@ async fn killing_raptor_chrome_mid_work_fails_driver_and_relaunch_replaces() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(!profile.exists(), "orphan profile left behind: {}", profile.display());
-    let holders = processes_with(profile.to_string_lossy().as_ref());
-    assert!(holders.is_empty(), "processes still hold the dead profile: {holders:?}");
+    // Helper processes (zygote/renderer/crashpad) exit shortly after the killed browser; wait boundedly for
+    // them to release the profile instead of racing that teardown.
+    let holders_deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let holders = processes_with(profile.to_string_lossy().as_ref());
+        if holders.is_empty() {
+            break;
+        }
+        assert!(Instant::now() < holders_deadline, "processes still hold the dead profile: {holders:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 
     // Supervisor replacement at this layer: a fresh process works.
     let replacement = launch_raptor_typed(flank()).await.expect("replacement Raptor launches");
