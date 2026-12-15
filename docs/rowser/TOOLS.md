@@ -2,7 +2,7 @@
 
 > Contrato de superfície para as fases 0–5. **Fase 0 não registra nenhuma tool nova** nem renomeia
 > as 35 atuais (superfície MCP intocada; ver [`MCP.md`](MCP.md)). **Exceção posterior:** a
-> integração registra 8 tools atrás de flag (default OFF) — estado real em “Status de
+> integração registra 9 tools atrás de flag (default OFF) — estado real em “Status de
 > implementação” abaixo e em [`INTEGRATION.md`](INTEGRATION.md); o contrato original das seções
 > segue intacto como alvo. Cada seção define alvo,
 > mapeamento 1:1 para a tool atual (ou “novo — fase N”), args, retorno, erros, garantias e exemplo
@@ -30,7 +30,7 @@ Convenções gerais:
 - Toda tool respeita lease (`OPENCODE_BROWSER_LEASE_ENFORCE=write|all`) e registry anti-egresso da
   aba/Raptor quando aplicável.
 
-## Status de implementação (integração @ `eedf12d`, 2026-12-15)
+## Status de implementação (integração @ `82efabb`, 2026-12-15)
 
 > O contrato abaixo foi **preservado**; esta seção registra o que a integração
 > real (`rowser-integration`, atrás de `OPENCODE_BROWSER_ROWSER_TOOLS=1` /
@@ -40,12 +40,12 @@ Convenções gerais:
 
 | Tool alvo | Status real | Diferença-chave vs contrato original |
 |---|---|---|
-| `spawn_raptor` | Implementado atrás de flag | Um **processo Chromium por Raptor** (não contexto no processo do perfil); retorna `raptor_id` + `tab`; sem `proxyRef` do vault |
+| `spawn_raptor` | Implementado atrás de flag | Um **processo Chromium por Raptor** (não contexto no processo do perfil); retorna `raptor_id` + `tab`; erro tipado `isolated_context_not_available` sem fallback p/ perfil do usuário; Flank com `geolocation`; sem `proxyRef` do vault |
 | `destroy_raptor` | Novo, implementado atrás de flag | Não estava nas 9; encerra abas + processo por `raptor_id` ou `tab` |
-| `hunt` | **Não registrado** | Sem scheduler/barreira; segue alvo |
+| `hunt` | **Tool MCP não registrada (P1-09 pendente)** | Crate `rowser-pack` entregue (scheduler/`PackLimits`/barreira/CollectAll/FailFast/timeout/telemetria metadata-only, validados com executores fake); falta a tool no relay |
 | `navigate` | Existente, sem mudança | Opera na aba Raptor como tool de página comum |
 | `ax_snapshot` | Implementado atrás de flag | Modos `compact`/`aria`/`ax`; **sem `value`** (nunca emitido, nem descendentes textuais de valor); `within`/`diff` não implementados |
-| `act` | **Não registrado** | Seguem as tools granulares |
+| `act` | Implementado atrás de flag (P3-07) | Por `ref` AX/`backendNodeId` (sem CSS de nome/id, sem JS, sem `secret_ref`); recheck `DOM.describeNode` anti-TOCTOU; texto nunca ecoado; lease gate inclui `act` |
 | `vault_fill` | Implementado atrás de flag, parcial | **Alias que delega a `fill_secret`** (valor cru; TOTP não passa por ele) |
 | `vault_totp` | Implementado atrás de flag (tool adicional) | Mesmos args/guardas de `fill_secret`; preenche código TOTP RFC 6238 (6/30/SHA-1) de seed base32; saída `[hidden: 6 characters]`; seed/código nunca no output |
 | `request_flare` | Implementado atrás de flag, parcial | Via `handoff` atual + token interno `rowser-flare` (nunca exposto); retorno só `{outcome}`, sem `resolvedAt` |
@@ -113,16 +113,25 @@ spawn_raptor({ url: "https://example.com", id: "price-check-1", group: "price-ch
 ```
 
 **Implementação atual:** implementado atrás de flag via
-`browse_cdp::browser::launch_raptor`: **um processo Chromium headless isolado
-por Raptor** (perfil temporário único, porta DevTools efêmera), registrado no
+`browse_cdp::browser::launch_raptor` (P1-08, `38f9559`): **um processo Chromium
+headless isolado por Raptor** (perfil temporário único criado atomicamente com
+`chmod 0700`, porta DevTools efêmera, endpoint exigido loopback), registrado no
 relay como driver `driver:cdp:<raptor_id>`; a primeira aba é direct e endereçável
-pelo slug. `id` omitido gera `r-<8 hex>`. Retorno confere com o contrato
+pelo slug. `id` omitido gera `r-<8 hex>`. Falha de launch vira o erro tipado
+`IsolatedContextUnavailable` (`isolated_context_not_available`) — **sem fallback**
+para o perfil do usuário, sem aba aberta, perfil removido, proxy nunca no erro.
+Retorno confere com o contrato
 (`raptor_id`, `tab`, `url`, `title?`, `status:"ready"`, `group?`, `flank?` com
-proxy só `"configured"`). Diferenças: isolamento é **processo-por-Raptor**, não
-`BrowserContext` no perfil compartilhado (provado só em protótipo); **`proxyRef`
+proxy só `"configured"`; `flank.geolocation` ecoado quando configurado).
+Diferenças: isolamento é **processo-por-Raptor**, não
+`BrowserContext` no perfil compartilhado (provado só em protótipo; pela extensão
+é recusado — ver [`CDP-LIMITS.md`](CDP-LIMITS.md), P1-11); **`proxyRef`
 do vault não foi implementado** — `proxy` é string passada a `--proxy-server`,
 sem auth 407/PAC no driver; `executable` do Flank não é exposto pela tool
-(resolução por env/`PATH`).
+(resolução por env/`PATH`). Flank completo por Raptor (P1-10): TZ/locale/UA/
+viewport/`geolocation` aplicados na sessão do Raptor e provados em Chrome real
+(`raptor_flank`, `spawn_raptor`, `rowse_e2e`); `Browser.grantPermissions` de
+geolocation é browser-level **dentro do processo dedicado** do Raptor.
 
 ---
 
@@ -181,9 +190,15 @@ hunt({ tasks: [ { url: "https://example.com/a" }, { url: "https://example.com/b"
        concurrency: 2, barrier: true })
 ```
 
-**Implementação atual:** **não registrado** — não está em `rowse_tools()` nem em
-`tools()`. Sem scheduler, barreira ou telemetria de Hunt; o contrato acima segue
-como alvo. Coordenação hoje continua `execute` + `lease`.
+**Implementação atual:** a **tool MCP segue não registrada** (P1-09 pendente) —
+não está em `rowse_tools()` nem em `tools()`. A fundação, porém, existe como crate
+`rowser-pack` (P1-07/P1-13, `1cce7ff`): `PackLimits` (semáforos separados
+raptors/contextos/CDP em voo, permits RAII), scheduler sobre `JoinSet`,
+`Hunt::validate` antes de disparar, barreira, `CollectAll`/`FailFast`, timeout
+global que cancela e drena, e telemetria metadata-only (só ids Swarm/outcome/duração,
+sem texto de página/segredo). Evidência: 15 unit + 12 integração, p95 de barrier de 8
+~0,9–1,2 ms (fake, sem Chrome, meta <50 ms). Coordenação via agente hoje continua
+`execute` + `lease`; ligar a tool é o P1-09.
 
 ---
 
@@ -354,9 +369,17 @@ fora do schema atual. Conteúdo OOPIF pode ficar fora (sessão principal; ver
 act({ tab: 12, action: "click", ref: "e12" })
 ```
 
-**Implementação atual:** **não registrado**. As granulares (`click`, `fill`,
-`type`, …) seguem como superfície de ação, inclusive em abas Raptor.
-Contrato acima mantido como alvo.
+**Implementação atual:** implementado atrás de flag (P3-07, `0704832`; lease gate
+`48805e8`). Diferenças vs o contrato original acima (preservado como alvo): o alvo é
+**só** `ref` (`eN` do `ax_snapshot`) e/ou `backend_node_id` — `selector`, `x`/`y`
+soltos, JS e `secret_ref` são **recusados** antes de dispatch; sem CSS derivado de
+nome/id da página. Toda chamada recheca `DOM.describeNode` no backend id (TOCTOU:
+detached/navegação → stale, nada despachado). Ações: click/dblclick/fill-setValue/
+type/press-key/hover/select/scroll/focus; texto digitado nunca é ecoado (só
+contagens) e nada entra no secret registry da aba. `act` está no lease de escrita
+junto de `vault_fill`/`vault_totp`. Limitações: frame principal (OOPIF pode falhar),
+refs `aria` não resolvem, sem hit-test, sem upload/drag/dialog. Evidência:
+`rowse_tools` 18 + `rowse_act_e2e` 1 (Chrome real).
 
 ---
 

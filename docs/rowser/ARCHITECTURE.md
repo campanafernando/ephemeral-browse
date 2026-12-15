@@ -4,12 +4,16 @@
 > branch de trabalho `rowser-phase0`, versão `0.4.0`. Documento em PT-BR; identificadores e código
 > em inglês. Fonte de verdade do código atual: `rust/crates/*`.
 >
-> **Atualização integração (2026-12-15, `rowser-integration` @ `eedf12d`):** sobre a base
+> **Atualização integração (2026-12-15, `rowser-integration` @ `82efabb`):** sobre a base
 > acima entraram os protótipos das fases 1–5 e uma **integração em andamento atrás de flag**
 > (`OPENCODE_BROWSER_ROWSER_TOOLS=1`, default OFF): driver browser-level de Raptor
-> (`1defce1`), 7 tools Rowser no relay (`8530ab0`), delegação de `protocol_send` no
+> (`1defce1`), tools Rowser no relay (`8530ab0`), delegação de `protocol_send` no
 > `GuardedTabDriver` (`efddb6c`), `vault_totp` da página (`27b14f6`), Flank hardening
-> (`401b889`) e E2E real Chrome com o fix do `ax_snapshot` (`2099625`, `c523906`). Fonte de
+> (`401b889`), E2E real Chrome com o fix do `ax_snapshot` (`2099625`, `c523906`),
+> guarda P0-R3 do `execute` (`8c63bdb`), crates `rowser-raptor` (`571385d`) e
+> `rowser-pack` (`1cce7ff`), limites CDP medidos P1-11 (`a145376`, ver
+> [`CDP-LIMITS.md`](CDP-LIMITS.md)), launch tipado + Flank geo P1-08/P1-10 (`38f9559`),
+> `act` P3-07 (`0704832` + lease `48805e8`) e soak curto/failpoints P1-12 (`84c6133`). Fonte de
 > verdade dessa integração: [`INTEGRATION.md`](INTEGRATION.md). Relay vivo, `opencode.json`,
 > OpenBao e painel intocados.
 
@@ -30,6 +34,8 @@ dirige navegadores:
 | `browse-conformance` | Sweep cross-driver CDP × BiDi. |
 | `rowser-vault` | Lib offline: `SecretValue` (zeroize/redigido) + TOTP RFC 6238/4226 injetável; dependência do relay/página, usada por `vault_totp` atrás da flag. |
 | `rowser-flare` | Lib: token HMAC single-use + ator de pausa por Raptor; token interno usado no `request_flare`, ator/transporte não wired. |
+| `rowser-raptor` | Lib (P1-06): ator por Raptor — estados, `mpsc` limitado + `oneshot`, token de cancelamento pai→filho próprio, sem `Mutex`, pause/resume e `Failed`→reposicao via `attach`. Executor injetável; adaptador de driver real é P1-07/P1-08. |
+| `rowser-pack` | Lib (P1-07/P1-13/P1-12): `PackLimits` + semáforos RAII, scheduler `JoinSet`, `Hunt` validate/barrier/`CollectAll`/`FailFast`/timeout/drain, telemetria metadata-only (só ids Swarm), failpoints/supervisor atrás da feature `fail`. Sem tool MCP própria (P1-09 pendente). |
 | `browse` (pacote `rowser`) | Binário CLI/MCP `rowser` (alias `ephemeral-browse`), setup, update, `mcp serve`/`serve`. |
 
 Topologia atual:
@@ -47,16 +53,17 @@ agent (MCP stdio) ──► rowser mcp (stdio) ──HTTP──► rowser serve 
 - A extensão viva (0.3.1 no Chromium remoto) fala protocolo v3; pairing
   `opencode-browser-pairing-v3`, env `OPENCODE_BROWSER_*`, portas `19988` + fallback
   `19990–19997` e diretórios de estado permanecem intactos na Fase 0.
-- **Não existe** `//rowser` C++, `cxx::bridge`, pool multi-contexto de Chromium, tipos
-  `Pack`/`Hunt` de produção, snapshot de IndexedDB, proxy auth/SOCKS no driver
+- **Não existe** `//rowser` C++, `cxx::bridge`, pool multi-contexto de Chromium, tool MCP
+  `hunt` de produção, snapshot de IndexedDB, proxy auth/SOCKS no driver
   (hardening só em teste), transporte WebRTC/QUIC, Chromium build, K8s/Terraform. **Existe
   parcial, atrás de flag (default OFF):** Raptor = processo Chromium headless próprio via
   `browse-cdp::browser::launch_raptor` (driver `driver:cdp:<raptor_id>` no relay, abas
-  direct), tools `spawn_raptor`/`destroy_raptor`/`ax_snapshot`/`imprint_save`/
+  direct), tools `spawn_raptor`/`destroy_raptor`/`ax_snapshot`/`act`/`imprint_save`/
   `imprint_clone`/`request_flare`/`vault_fill` + `vault_totp` (página), imprint cifrado em
-  memória (cookies + local/sessionStorage, sem IndexedDB) e token interno `rowser-flare`
-  no flare. `hunt`/`act` seguem não registrados; a taxonomia Swarm continua
-  alvo/camada semântica.
+  memória (cookies + local/sessionStorage, sem IndexedDB), token interno `rowser-flare`
+  no flare e as libs `rowser-raptor`/`rowser-pack` (ator + scheduler/Hunt com executores
+  fake nos testes; a tool `hunt` é o P1-09 pendente). A taxonomia Swarm continua
+  alvo/camada semântica fora dessas crates.
 - Segurança cega já existe e é preservada: `fill_secret` com capability HMAC v1, bind
   `ref/origin/tab/fh`, replay cache, lease opt-in, guardas de egresso e guarda de senha revelada
   (detalhes em [`SECURITY.md`](SECURITY.md)).
@@ -130,6 +137,15 @@ Prova de conceito em `rust/crates/browse-cdp/tests/browser_context.rs` (2 testes
   URL — usar `Fetch`/`handleAuthRequests` ou proxy local). Bug histórico de `proxyServer` ignorado
   exige teste pinado na versão do Chrome. Fallback documentado: processo por identidade.
 - **Porta CDP:** bind loopback/UDS + auth local obrigatórios; nunca exposta em rede.
+- **Limites medidos (P1-11, [`CDP-LIMITS.md`](CDP-LIMITS.md)):** pela sessão de aba da
+  extensão (`chrome.debugger`, Chrome 159), comandos browser-level
+  (`Target.createBrowserContext`/`disposeBrowserContext`/`getBrowserContexts`/
+  `getTargets`/`attachToTarget`) respondem `Not allowed` e
+  `Emulation.setTimezoneOverride`/`setLocaleOverride` exigem trusted clients.
+  Decisão medida: **manter processo-por-Raptor**; a extensão fica no escopo de aba
+  (Page/Runtime/DOM/AX/Network/Fetch/Input/Storage.getCookies, Emulation sem
+  TZ/locale) e o Raptor/browser-level cuida de contextos, proxy por contexto,
+  TZ/locale, targets/sessões filhas e isolamento real.
 
 ### Fase 2 — Imprint
 - Cookies: `Storage.getCookies({browserContextId})` / `Storage.setCookies`.
@@ -232,9 +248,9 @@ Fonte de verdade: [`INTEGRATION.md`](INTEGRATION.md). Resumo do estado real:
 | Peça | Estado |
 |---|---|
 | Fase 0 | Feita: CLI/pacote `rowser`, updater isolado, docs; superfície default intacta (35 Labs off / 36 registradas) |
-| Fase 1 (protótipo + integração) | Protótipo `browser_context.rs` provou isolamento/proxy/407; **integrado = processo-por-Raptor** (`launch_raptor`), sem pool `createBrowserContext`; Flank hardening (5 testes Chrome real) provou 407 HTTP/HTTPS CONNECT+TLS, SOCKS5, bypass e egress isolado **no Chrome**, não na tool |
+| Fase 1 (protótipo + integração) | Protótipo `browser_context.rs` provou isolamento/proxy/407; **integrado = processo-por-Raptor** (`launch_raptor` tipado `isolated_context_not_available`, endpoint loopback, perfil `0700`), sem pool `createBrowserContext` (P1-11 mediu `Not allowed` pela extensão — [`CDP-LIMITS.md`](CDP-LIMITS.md)); crates `rowser-raptor` (ator) e `rowser-pack` (scheduler/Hunt/telemetria, executores fake) entregues, tool `hunt` pendente (P1-09); Flank hardening + geo por Raptor provados em Chrome real; soak curto 3 s flat (1 h manual não rodado, P1-12) |
 | Fase 2 (protótipo + integração) | Envelope ChaCha20-Poly1305/AAD/sha256 provado em protótipo; **integrado em memória**, cookies + local/sessionStorage, **sem IndexedDB** |
-| Fase 3 (protótipo + integração) | AXTree provada em protótipo (−90% na fixture); **`ax_snapshot` integrado** (`compact`/`aria`/`ax`, sem `value` nem descendentes textuais de valor), OOPIF fora da sessão principal; E2E real cobre o canário |
+| Fase 3 (protótipo + integração) | AXTree provada em protótipo (−90% na fixture); **`ax_snapshot` integrado** (`compact`/`aria`/`ax`, sem `value` nem descendentes textuais de valor) e **`act` integrado** por `ref`/`backendNodeId` com recheck `DOM.describeNode` (sem CSS de nome/id, sem JS/`secret_ref`, texto nunca ecoado); OOPIF fora da sessão principal; E2E real cobre canário e ação |
 | Fase 4 (protótipo + integração) | Crate `rowser-flare` provada (token + pausa 3-Raptors); **integrado = `handoff` atual por aba + token interno**; WebRTC/QUIC e ator não wired |
 | Fase 5 (protótipo + integração) | Crate `rowser-vault` provada (vetores RFC 6238); integrada como lib; **`vault_fill` delega `fill_secret` e `vault_totp` preenche código TOTP (6/30/SHA-1) atrás da flag** |
 | Fase 6 | Não iniciada; gatilhos inalterados |
@@ -243,11 +259,15 @@ Evidência: `browse-cdp/tests/raptor.rs` (6 testes, Chrome real, nível driver) 
 `browse-cdp/tests/flank_hardening.rs` (5 testes, Chrome real) +
 `browse-relay/tests/rowse_tools.rs` (12 testes com fakes, sem Chrome) +
 `browse-relay/tests/rowse_e2e.rs` (**E2E real via relay**, Chrome headless próprio) +
-testes das crates `rowser-vault`/`rowser-flare` (comandos e limites em
-[`INTEGRATION.md`](INTEGRATION.md) §7–§8). Pendências que seguem abertas: pool
-multi-contexto/`hunt`, IndexedDB e persistência de imprint, proxy
-auth/SOCKS no driver, OOPIF no Flank/AX, transporte de Flare e o
-**P0 do `execute`** ([`SECURITY.md`](SECURITY.md)).
+testes das crates `rowser-vault`/`rowser-flare`/`rowser-raptor`/`rowser-pack`
+(comandos e limites em [`INTEGRATION.md`](INTEGRATION.md) §7–§8) e do
+`browse-script --test execute_secret_guard` (P0-R3). Pendências que seguem abertas:
+tool `hunt` (P1-09) sobre a crate `rowser-pack`, pool multi-contexto (descartado
+pela medição P1-11), IndexedDB e persistência de imprint, proxy auth/SOCKS no
+driver, OOPIF no Flank/AX, transporte de Flare e o soak de 1 h (manual, P1-12).
+O gap **P0 do `execute` está fechado com qualificação** (P0-R3:
+`eval`/`page.evaluate`/`locator.evaluate`/`query`/`$$eval`/`evaluateAll` recusados
+em aba com segredo, antes do attach; ver [`SECURITY.md`](SECURITY.md)).
 
 ## 6. Operação, repositórios e gates
 
@@ -256,8 +276,10 @@ auth/SOCKS no driver, OOPIF no Flank/AX, transporte de Flare e o
 - **Deploy:** troca de binário em `/root/.local/bin/rowser` + `opencode.json` só em janela gated
   (G1/G2); não fazer na Fase 0. Automações (`browse-health-5m`, `browse-cleanup-15m`,
   `browse-relay-guard-5m`) continuam apontando para o binário vivo até o swap.
-- **Observabilidade:** adicionar `raptor_id/session_id/hunt_id/imprint_id` às linhas de auditoria
-  (nunca valor). Relay loga `tool.error|outcome|slow` sem ref por fill.
+- **Observabilidade:** a telemetria da crate `rowser-pack` (P1-13) já emite só ids
+  Swarm/outcome/duração (sem texto livre); falta ligá-la ao relay/auditoria de
+  produção (`raptor_id/session_id/hunt_id/imprint_id`, nunca valor). Relay loga
+  `tool.error|outcome|slow` sem ref por fill.
 - **Infra futura:** Hetzner CAX11 + CPX42 (K3s/control + nó Rowser), migração em fases F0–F5 com
   rollback; nada novo em Railway. Detalhes em
   `ephemeral-opencode/docs/infra-hosting-research-2026-12-15.md`.

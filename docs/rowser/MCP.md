@@ -6,8 +6,8 @@
 > tools registradas ainda.
 >
 > **Exceção opt-in (integração):** com `OPENCODE_BROWSER_ROWSER_TOOLS=1` /
-> `ROWSER_TOOLS=1` no processo do relay, 8 tools Rowser entram na superfície
-> (7 do relay + `vault_totp` da página; ver §5 e [`INTEGRATION.md`](INTEGRATION.md)).
+> `ROWSER_TOOLS=1` no processo do relay, 9 tools Rowser entram na superfície
+> (8 do relay + `vault_totp` da página; ver §5 e [`INTEGRATION.md`](INTEGRATION.md)).
 > **Flag OFF (default): nada muda —
 > 35 tools MCP com Labs off / 36 registradas, como abaixo.**
 
@@ -91,7 +91,7 @@ Detalhes de args/retornos/erros/garantias/exemplos em [`TOOLS.md`](TOOLS.md).
 | `hunt` | `execute` + `lease` | **não registrado** — alvo |
 | `navigate` | `navigate` | direto (nome já igual); opera também em aba Raptor |
 | `ax_snapshot` | `snapshot` (DOM/aria) | implementado atrás de flag (`compact`/`aria`/`ax`) |
-| `act` | `click`/`fill`/`type`/`press`/`select`/`hover`/`drag`/`scroll`/`dialog`/`upload` | **não registrado** — granulares seguem |
+| `act` | `click`/`fill`/`type`/`press`/`select`/`hover`/`drag`/`scroll`/`dialog`/`upload` | implementado atrás de flag por `ref`/backendNodeId (P3-07) — ver §5 |
 | `vault_fill` | `fill_secret` | implementado atrás de flag como alias que delega a `fill_secret` |
 | `request_flare` | `handoff` + `hitl` | implementado atrás de flag via `handoff` atual |
 | `imprint_save` | — | implementado atrás de flag, parcial (memória, sem IndexedDB) |
@@ -107,9 +107,10 @@ migração de prompts/automações.
 [`INTEGRATION.md`](INTEGRATION.md).
 
 Com `OPENCODE_BROWSER_ROWSER_TOOLS=1` ou `ROWSER_TOOLS=1` truthy no processo
-que monta as tools, `browse_relay::tools()` anexa 7 tools às 6 do relay e
-`browse::relay::local_tools()` anexa `vault_totp` da página: 14 tools do
-processo (total registrado 44; 43 com Labs off, derivado). **Flag OFF
+que monta as tools, `browse_relay::tools()` anexa 8 tools às 6 do relay (14) e
+`browse::relay::local_tools()` anexa `vault_totp` da página: 9 tools Rowser
+(15 no subconjunto relay/página; total registrado 45; 44 com Labs off, derivado
+de `local_tools()`/`surface.rs`). **Flag OFF
 (default): superfície intacta — 6 tools do relay, 35 MCP com Labs off / 36
 registradas.**
 
@@ -118,6 +119,7 @@ registradas.**
 | `spawn_raptor` | Processo Chromium headless isolado (Raptor) + primeira aba | `plain`, `all` |
 | `destroy_raptor` | Encerra o Raptor (abas + processo) — novo, fora das 9 originais | `plain`, `all` |
 | `ax_snapshot` | Árvore AX via CDP (`compact`/`aria`/`ax`), sem valores de campo | `plain`, `all` |
+| `act` | Ação por `ref` AX/`backendNodeId` (sem CSS/JS/`secret_ref`); recheck anti-TOCTOU; texto nunca ecoado | `plain`, `all` |
 | `imprint_save` | Snapshot cifrado (cookies + storage) em memória do processo | `plain`, `all` |
 | `imprint_clone` | Clona imprint em Raptors novos isolados | `plain`, `all` |
 | `request_flare` | Pausa humana por aba via `handoff` atual, outcome `resumed`/`timeout`/`cancelled` | `plain`, `all` |
@@ -127,7 +129,7 @@ registradas.**
 
 Superfícies (`surface.rs`): `plain` = tudo menos `execute`; `all` = tudo;
 `execute` = lista fixa (`execute, status, tabs, lease, job_status,
-job_cancel`) — os nomes Rowser **não** aparecem listados nela. `hunt` e `act`
-seguem **não registrados**. Schemas/retornos/erros de cada tool e pendências
+job_cancel`) — os nomes Rowser **não** aparecem listados nela. A tool MCP `hunt`
+segue **não registrada** (P1-09 pendente; a crate `rowser-pack` já existe). Schemas/retornos/erros de cada tool e pendências
 (memória, sem IndexedDB, limites do TOTP, E2E real executado mas não via MCP
 stdio) em [`INTEGRATION.md`](INTEGRATION.md) e [`TOOLS.md`](TOOLS.md).

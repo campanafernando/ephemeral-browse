@@ -36,11 +36,11 @@ nas 35 tools MCP com Labs off / 36 registradas):
 
 ```bash
 OPENCODE_BROWSER_ROWSER_TOOLS=1   # ou ROWSER_TOOLS=1
-rowser serve                      # relay com spawn_raptor, ax_snapshot, imprint, flare, vault_fill, vault_totp…
+rowser serve                      # relay com spawn_raptor, ax_snapshot, act, imprint, flare, vault_fill, vault_totp…
 ```
 
-Com a flag: 8 tools Rowser (7 do relay + `vault_totp` da página) → 44 tools
-registradas / 43 com Labs off (derivado). `vault_totp` preenche um código TOTP
+Com a flag: 9 tools Rowser (8 do relay, incl. `act`, + `vault_totp` da página) →
+45 tools registradas / 44 com Labs off (derivado). `vault_totp` preenche um código TOTP
 RFC 6238 a partir de uma seed no cofre, com a mesma resolução cega do
 `fill_secret` (saída `[hidden: 6 characters]`).
 
@@ -102,7 +102,9 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
   `imprint_save`, `imprint_clone`).
 - [`docs/rowser/BRAND.md`](docs/rowser/BRAND.md) — marca, paleta, tom e glossário.
 - [`docs/rowser/INTEGRATION.md`](docs/rowser/INTEGRATION.md) — integração atrás de flag:
-  como habilitar, contratos das 7 tools, arquitetura e pendências.
+  como habilitar, contratos das 9 tools, arquitetura e pendências.
+- [`docs/rowser/CDP-LIMITS.md`](docs/rowser/CDP-LIMITS.md) — limites medidos do relay/extensão
+  (`chrome.debugger`) e a decisão processo-por-Raptor (P1-11).
 - [`docs/rowser/ROADMAP.md`](docs/rowser/ROADMAP.md) — status real das fases 0–6 e próximos passos.
 - [`brand/BRAND.md`](brand/BRAND.md) — contexto visual original (assets preservados).
 - Pesquisa prévia e addenda do fork: [`docs/federation-v1.md`](docs/federation-v1.md),
