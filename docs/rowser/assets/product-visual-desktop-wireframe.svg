@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1720" height="1020" viewBox="0 0 1720 1020" font-family="Inter, 'Helvetica Neue', Arial, sans-serif">
+  <title>Rowser — wireframe do conceito desktop/web my.ephemeral.co/rowser (derivado da imagem de 2026-12-15; não é screenshot)</title>
+  <desc>Browser window with tabs Hunt (New Command), Swarm Execution (#HUNT-741), Automated Packs (Workflows) and three views side by side. Footnotes mark C9 Chromium //content (Phase 6 gated P6-03, untouched today) and C13 my.ephemeral.co concept domain.</desc>
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#0F172A" flood-opacity="0.12"/>
+    </filter>
+    <clipPath id="windowClip"><rect x="30" y="24" width="1660" height="830" rx="20"/></clipPath>
+    <style>
+      .bg { fill: #F5F6F8; }
+      .window { fill: #FFFFFF; stroke: #0F172A; stroke-width: 2.5; }
+      .tabbar { fill: #E9EEF3; }
+      .tab { fill: #FFFFFF; stroke: #E2E8F0; stroke-width: 1.2; }
+      .card { fill: #FFFFFF; stroke: #E2E8F0; stroke-width: 1.5; }
+      .pill { fill: #FFFFFF; stroke: #E2E8F0; stroke-width: 1.2; }
+      .accent-fill { fill: #D9531E; }
+      .t-tab { font-size: 15px; fill: #0F172A; }
+      .t-label { font-size: 12px; fill: #94A3B8; letter-spacing: 1.2px; font-weight: 600; }
+      .t-title { font-size: 26px; font-weight: 700; fill: #0F172A; }
+      .t-sub { font-size: 14px; fill: #475569; }
+      .t-card { font-size: 15px; font-weight: 600; fill: #0F172A; }
+      .t-small { font-size: 13px; fill: #475569; }
+      .t-muted { font-size: 12px; fill: #94A3B8; }
+      .t-note { font-size: 13px; fill: #475569; }
+      .t-mark { font-size: 14px; font-weight: 700; fill: #D9531E; }
+    </style>
+  </defs>
+
+  <rect class="bg" width="1720" height="1020"/>
+  <rect x="30" y="24" width="1660" height="830" rx="20" class="window" filter="url(#shadow)"/>
+
+  <!-- Browser chrome: tabs + address bar -->
+  <g clip-path="url(#windowClip)">
+    <rect x="30" y="24" width="1660" height="84" class="tabbar"/>
+  </g>
+  <g>
+    <rect x="48" y="38" width="400" height="46" rx="10" class="tab"/>
+    <text x="70" y="67" class="t-tab" font-weight="600">Hunt (New Command)</text>
+    <text x="420" y="67" class="t-muted" font-size="15">×</text>
+
+    <rect x="458" y="38" width="460" height="46" rx="10" class="tab"/>
+    <rect x="458" y="80" width="460" height="4" rx="2" class="accent-fill"/>
+    <text x="480" y="67" class="t-tab" font-weight="600">Swarm Execution (#HUNT-741)</text>
+    <text x="888" y="67" class="t-muted" font-size="15">×</text>
+
+    <rect x="928" y="38" width="430" height="46" rx="10" class="tab"/>
+    <text x="950" y="67" class="t-tab" font-weight="600">Automated Packs (Workflows)</text>
+    <text x="1328" y="67" class="t-muted" font-size="15">×</text>
+
+    <text x="1388" y="69" font-size="22" fill="#94A3B8">+</text>
+    <text x="1560" y="67" font-size="17" font-weight="700" fill="#0F172A">rowser</text>
+  </g>
+  <g>
+    <rect x="48" y="122" width="1624" height="40" rx="20" fill="#F5F6F8" stroke="#E2E8F0" stroke-width="1.2"/>
+    <rect x="68" y="136" width="11" height="12" rx="2" fill="none" stroke="#475569" stroke-width="1.6"/>
+    <path d="M70 136v-3a4 4 0 0 1 8 0v3" fill="none" stroke="#475569" stroke-width="1.6"/>
+    <text x="92" y="148" font-size="15" fill="#475569">my.ephemeral.co/rowser<tspan class="t-mark"> †</tspan></text>
+    <text x="1640" y="148" text-anchor="end" font-size="12" font-weight="700" fill="#D9531E">† C13</text>
+  </g>
+  <line x1="568" y1="182" x2="568" y2="822" stroke="#E2E8F0"/>
+  <line x1="1125" y1="182" x2="1125" y2="822" stroke="#E2E8F0"/>
+
+  <!-- View 1: Hunt (New Command) -->
+  <g>
+    <text x="48" y="202" class="t-label">1. HUNT (NEW COMMAND)</text>
+    <text x="48" y="244" class="t-title">What are we running</text>
+    <text x="48" y="274" class="t-title">after today?</text>
+    <text x="48" y="302" class="t-sub">Describe your goal. Rowser will orchestrate</text>
+    <text x="48" y="322" class="t-sub">isolated parallel Raptors.</text>
+
+    <rect x="48" y="340" width="505" height="92" rx="12" class="card"/>
+    <text x="68" y="368" font-size="15" fill="#0F172A">Comprar passagem SP-RJ mais barata</text>
+    <text x="68" y="390" font-size="15" fill="#0F172A">para sexta pós 18h</text>
+    <rect x="405" y="390" width="128" height="30" rx="8" class="accent-fill"/>
+    <text x="469" y="410" text-anchor="middle" font-size="13" font-weight="700" fill="#FFFFFF">Run Hunt</text>
+
+    <text x="48" y="466" class="t-muted">Suggestions:</text>
+    <rect x="48" y="478" width="190" height="32" rx="16" class="pill"/>
+    <text x="62" y="499" class="t-small">Flight aggregation</text>
+    <rect x="250" y="478" width="255" height="32" rx="16" class="pill"/>
+    <text x="264" y="499" class="t-small">Linkedin lead extraction</text>
+    <rect x="48" y="522" width="230" height="32" rx="16" class="pill"/>
+    <text x="62" y="543" class="t-small">ERP invoice download</text>
+    <rect x="290" y="522" width="263" height="32" rx="16" class="pill"/>
+    <text x="304" y="543" class="t-small">Competitor price monitoring</text>
+
+    <circle cx="58" cy="600" r="5" fill="#475569"/>
+    <text x="72" y="605" font-size="14" fill="#475569">Pack ready · 64 isolated Raptors idle</text>
+  </g>
+
+  <!-- View 2: Swarm Execution -->
+  <g>
+    <text x="583" y="202" font-size="16" font-weight="700" fill="#0F172A">PACK #HUNT-741 · ACTIVE</text>
+    <text x="583" y="224" class="t-small">(4 Raptors Running) · 0m42s</text>
+    <text x="583" y="252" class="t-muted">Progress</text>
+    <text x="1110" y="252" text-anchor="end" class="t-small" font-weight="600">65% complete</text>
+    <rect x="583" y="262" width="527" height="8" rx="4" fill="#E2E8F0"/>
+    <rect x="583" y="262" width="343" height="8" rx="4" class="accent-fill"/>
+
+    <g transform="translate(583 286)">
+      <rect width="527" height="92" rx="12" class="card"/>
+      <text x="20" y="28" class="t-card">Raptor 01 · Auth &amp; Navigation</text>
+      <text x="20" y="52" class="t-small">vault://airline/auth · active</text>
+      <text x="20" y="74" class="t-muted">Flank: BR-SP-01</text>
+    </g>
+    <g transform="translate(583 388)">
+      <rect width="527" height="92" rx="12" class="card"/>
+      <text x="20" y="28" class="t-card">Raptor 02 · AXTree Extraction</text>
+      <text x="20" y="52" class="t-small">Parsing 42 items · DOM stable</text>
+      <text x="20" y="74" class="t-muted">Flank: BR-RJ-02</text>
+    </g>
+    <g transform="translate(583 490)">
+      <rect width="527" height="92" rx="12" class="card"/>
+      <text x="20" y="28" class="t-card">Raptor 03 · Price Aggregation</text>
+      <text x="20" y="52" class="t-small">Scanning flights &gt;18:00</text>
+      <text x="20" y="74" class="t-muted">Flank: BR-MG-01</text>
+    </g>
+    <g transform="translate(583 592)">
+      <rect width="527" height="92" rx="12" class="card"/>
+      <text x="20" y="28" class="t-card">Raptor 04 · Option Compiling</text>
+      <text x="20" y="52" class="t-small">Compiling results · storing data</text>
+      <text x="20" y="74" class="t-muted">Flank: BR-SP-02</text>
+    </g>
+    <text x="583" y="718" class="t-small">4 isolated instances running on Chromium //content<tspan class="t-mark">*</tspan> · 0 Flares</text>
+  </g>
+
+  <!-- View 3: Automated Packs -->
+  <g>
+    <text x="1140" y="202" class="t-label">3. AUTOMATED PACKS</text>
+    <text x="1140" y="238" font-size="22" font-weight="700" fill="#0F172A">Automated Workflows</text>
+    <rect x="1472" y="214" width="200" height="38" rx="10" class="accent-fill"/>
+    <text x="1572" y="239" text-anchor="middle" font-size="14" font-weight="700" fill="#FFFFFF">+ New Pack</text>
+
+    <rect x="1140" y="262" width="532" height="38" rx="10" class="card"/>
+    <circle cx="1163" cy="281" r="6" fill="none" stroke="#94A3B8" stroke-width="1.8"/>
+    <path d="M1168 286l5 5" stroke="#94A3B8" stroke-width="1.8"/>
+    <text x="1184" y="287" class="t-sub">Search automations...</text>
+
+    <g transform="translate(1140 318)">
+      <rect width="532" height="96" rx="12" class="card"/>
+      <text x="20" y="30" class="t-card">SP-RJ Friday Flight Scan</text>
+      <text x="20" y="56" class="t-small">Daily · 18:00 · 4 Raptors</text>
+      <rect x="300" y="52" width="44" height="24" rx="12" fill="#475569"/><circle cx="334" cy="64" r="9" fill="#FFFFFF"/>
+      <rect x="356" y="48" width="56" height="32" rx="8" fill="#FFFFFF" stroke="#D9531E" stroke-width="1.4"/>
+      <text x="384" y="69" text-anchor="middle" font-size="13" font-weight="600" fill="#D9531E">Run</text>
+    </g>
+    <g transform="translate(1140 426)">
+      <rect width="532" height="96" rx="12" class="card"/>
+      <text x="20" y="30" class="t-card">LinkedIn Lead Extraction</text>
+      <text x="20" y="56" class="t-small">Weekly · Monday · 8 Raptors</text>
+      <rect x="300" y="52" width="44" height="24" rx="12" fill="#475569"/><circle cx="334" cy="64" r="9" fill="#FFFFFF"/>
+      <rect x="356" y="48" width="56" height="32" rx="8" fill="#FFFFFF" stroke="#D9531E" stroke-width="1.4"/>
+      <text x="384" y="69" text-anchor="middle" font-size="13" font-weight="600" fill="#D9531E">Run</text>
+    </g>
+    <g transform="translate(1140 534)">
+      <rect width="532" height="96" rx="12" class="card"/>
+      <text x="20" y="30" class="t-card">ERP Invoice Auto-Download</text>
+      <text x="20" y="56" class="t-small">Monthly · 2 Raptors · vault://erp</text>
+      <rect x="356" y="48" width="56" height="32" rx="8" fill="#FFFFFF" stroke="#D9531E" stroke-width="1.4"/>
+      <text x="384" y="69" text-anchor="middle" font-size="13" font-weight="600" fill="#D9531E">Run</text>
+    </g>
+    <g transform="translate(1140 642)">
+      <rect width="532" height="96" rx="12" class="card"/>
+      <text x="20" y="30" class="t-card">Cloud Server Price Monitor</text>
+      <text x="20" y="56" class="t-small">Trigger: &lt; $120 · 3 Raptors</text>
+      <rect x="356" y="48" width="56" height="32" rx="8" fill="#FFFFFF" stroke="#D9531E" stroke-width="1.4"/>
+      <text x="384" y="69" text-anchor="middle" font-size="13" font-weight="600" fill="#D9531E">Run</text>
+    </g>
+  </g>
+
+  <!-- Footnotes: honest markers C9 / C13 (+ C10/C11/C12/C14/C15) -->
+  <text x="30" y="890" font-size="14" font-weight="700" fill="#0F172A">Wireframe derivado da imagem desktop 2026-12-15 — não é screenshot nem UI implementada · sem PII · vault:// são refs, nunca valores.</text>
+  <text x="30" y="916" class="t-note"><tspan class="t-mark">* C9</tspan> Chromium //content: conceito Fase 6 gated P6-03 intocado — hoje Chromium headless CDP, processo-por-Raptor.   <tspan class="t-mark">† C13</tspan> my.ephemeral.co: domínio de conceito (hoje rowser.ephemeral.co; cloud.ephemeral.co privado) — decisão do operador.</text>
+  <text x="30" y="942" class="t-note">C10 PACK #HUNT-741 mistura Pack×Hunt · C11 0 Flares, C12 64 idle e C15 0m42s/65%: ilustrativos, sem métrica/endpoint hoje · C14 Flank IDs = label; Run Hunt/Run/+ New Pack = futuros.</text>
+  <text x="30" y="968" class="t-muted" font-size="12">Paleta #0F172A / #D9531E / #475569 / #94A3B8 sobre claro · conceito completo: PRODUCT-VISUAL.md §8 · mobile: product-visual-wireframe.svg</text>
+</svg>
