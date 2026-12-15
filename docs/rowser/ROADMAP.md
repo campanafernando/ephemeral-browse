@@ -1,4 +1,4 @@
-# Rowser — Roadmap executável (fases 0–6)
+# Rowser — Roadmap executável (fases 0–7)
 
 > Derivado de: `ARCHITECTURE.md`, `MCP.md`, `SECURITY.md`, `TOOLS.md`, handoff
 > `rowser-20261215` (contrato/decisões), `phase1-subagent-report.md`, `rust-research-report.md`,
@@ -16,6 +16,7 @@
 | 4 | Flare HITL por Raptor | **Protótipo provado + integração parcial** | Crate `rowser-flare`: token single-use + teste 3 Raptors (irmãos seguem). Integrado: `request_flare` via `handoff` atual + token interno; ator/WebRTC/QUIC **não wired** |
 | 5 | Vault + TOTP | **Protótipo provado + integração parcial** | `rowser-vault`: vetores RFC 6238 validados, `SecretValue` zeroizado. Integrado como lib/helper; `vault_fill` delega a `fill_secret`, **fill TOTP não wired** |
 | 6 | Engine `//content` | **Não iniciada** | Gatilhos de [`ARCHITECTURE.md`](ARCHITECTURE.md) inalterados (exigência de produção impossível via CDP + impacto medido + equipe C++ aprovada) |
+| 7 | HumanControl / Flare Handoff (produto) | **P0 provado em protótipo; P1 em andamento** | Crate `rowser-stream` @ `1abf27f` (branch `rowser-stream`): estados/token/WS/input/`GatedTab`, E2E com 2 Raptors, clippy 0; p95 337 ms (alvo ≤150–250 ms não atingido); sem deploy/relay, 35 tools intactas |
 
 ## 1. Estado medido (2026-12-15)
 
@@ -210,3 +211,61 @@ Checklist mínimo (todas as caixas antes de pedir review):
 | Regressão de segurança no fill | valor em log/snapshot/resposta | gate de redaction; reverter PR |
 | Custo de hospedagem | >orçamento por Raptor | medir RSS real na fase 1 antes de dimensionar host |
 | Fase 6 por entusiasmo | PR de C++ sem P6-03 | bloquear: decisão do operador é pré-requisito |
+
+## 14. Fase 7 — HumanControl / Flare Handoff (produto)
+
+> Camada de produto sobre a fase 4, derivada da decisão do operador de 2026-12-15
+> (`ADDENDUM-browser-x-brand.md` §7.2): controle humano é **ator nativo do motor**, não uma
+> transmissão externa. Contrato de produto/UX: [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md); pesquisa,
+> medições e ADRs: [`STREAM-RESEARCH.md`](STREAM-RESEARCH.md). Esta fase **não** renumera a fase 6
+> e pode andar em paralelo às fases 1–5.
+
+### 14.1 Estado real (2026-12-15)
+
+| Peça | Status | Evidência |
+|---|---|---|
+| Crate `rowser-stream` (P0) | **Feito em protótipo** | branch `rowser-stream` @ `1abf27f` (base `c523906`); ~4k linhas src+tests; sem deploy/relay |
+| Estados/lease nativo | Feito | `HumanControl`/`SessionLease`; um lease por `(raptor,tab,origin)`; irmãos seguem |
+| Token/capability | Feito | `rstr1` HMAC single-use, TTL 1–300 s, bind raptor/tab/origin/challenge, replay, revoke, rate-limit |
+| WS v1 + frames/ack | Feito | binário `[len][header][JPEG]`, `seq`, ack window 8, hub latest-only, drop-not-block |
+| Input completo | Feito no contrato/fake | pointer/drag interpolado, wheel, teclado/texto, IME, touch/pinch, foco; device real/IME de SO não testados |
+| `GatedTab` (pausa do agente) | Feito | escritas semânticas recusadas; leituras livres; `protocol_send` delegado |
+| E2E slider 2 Raptors | Feito | 25 moves/419 ms, irmão intacto, release→`resumed`, primeiro frame ≈44 ms; p95 **337,2 ms** |
+| Pixel-crop server-side | **Em andamento (lane `stream-evolve`)** | P0 manda viewport cheio; crop é metadata; sem evidência publicada aqui |
+| SDK/CLI/webhook/UI/mobile/a11y | Não iniciado | P1 abaixo |
+| Relay/MCP/integração | Não iniciado | `rowse.rs` intocado; 35 tools/protocolo v3 intactos |
+
+### 14.2 Backlog P1
+
+Convenções de teste/esforço: as mesmas do §2. `H7-*` depende de `P4-04` (transporte atual) e da
+integração do motor; nenhum item toca o relay vivo sem a flag e o gate.
+
+| ID | Tarefa | Escopo (arquivos prováveis) | Deps | Aceite verificável | Teste | E | Risco/gatilho |
+|---|---|---|---|---|---|---|---|
+| H7-01 | Fechar p95 de input | `rowser-stream/src/server.rs`, `coords.rs` | — | p95 input→paint ≤250 ms local com cliente grosseiro (alvo ≤150–250); coalescer moves enfileirados, dispatch sem `await` por ponto ou cadência adaptativa; típico ≤66 ms mantido | `T1 rowser-stream e2e_slider` + medição real | M | reordenar/dropar move muda trajetória do slider → teste de caminho mínimo |
+| H7-02 | Pixel-crop + zoom regional | `rowser-stream/src/server.rs`, `coords.rs`, `browse-cdp` capture | H7-01 | `view=crop` default com clip no servidor; `view=full` explícito; zoom/fullscreen normalizado ao crop; medir pipelining do piso de ~46 ms | medidor + `T1 rowser-stream crop` | L | piso do compositor limita a ~15–20 fps → não prometer fluidez sem medida |
+| H7-03 | Desconexão/reconexão explícita | `state.rs`, `server.rs` | H7-01 | humano cai → `verifying`/`expired` com `reason:"disconnected"` (sem lease órfão); resume com ticket rotativo retoma `seq`/credit; 1 reconexão por ticket | caos de rede + `T1 rowser-stream reconnect` | M | reconexão dupla rouba lease → ticket single-use + teste |
+| H7-04 | Multi-operador / 2ª conexão | `state.rs`, `server.rs` | H7-03 | 2ª conexão não dirige sem arbitragem; substituição explícita (`4410`) ou recusa; auditoria de quem/quando | `T1 rowser-stream multi_operator` | M | operador legítimo bloqueado → política explícita + release |
+| H7-05 | SDK/CLI/eventos/webhook | crate/SDK, `cli/`, relay | H7-03 | `browser.handoff.request/takeOver/release/on("handoff.state")`; CLI `rowser handoff …`; webhook HMAC `handoff.requested/resolved` só metadados | unit + fixture HTTP | L | contrato vira dívida → versionar `contract:1` e campos opcionais |
+| H7-06 | Mobile/touch/pinch real + a11y | UI/console, `rowser-stream` touch | H7-02 | toque/pinça em device real; botão devolver sempre alcançável; foco/contraste/aria-live/teclado/reduced-motion | E2E mobile + checklist a11y | M | pixel canvas sem DOM paralelo → camada de status/controles |
+| H7-07 | Gravação/replay opt-in | `browse-capture`, `rowser-stream` sink | H7-02 | off por padrão; opt-in reusa MJPEG→MKV/webm; retenção declarada; campo revelado nunca gravado | `T1 browse-capture recording` | M | gravar frame com senha revelada → B10 antes do start |
+| H7-08 | WebRTC só com gatilho | `trait Transport`, crate nova | H7-01,H7-02 | só se p95 real >250 ms com WS, banda móvel > orçamento com corpus real ou requisito de vídeo contínuo; ICE/TURN/SDP testados | harness de rede/NAT | L | complexidade sem ganho medido → ADR-2 bloqueia |
+| H7-09 | Integração relay/MCP atrás de flag | `browse-relay/src/rowse.rs`, `tools.rs` | H7-03,H7-05 | `human_control {request|take_over|release|status}` atrás de flag; `request_flare` compatível; `GatedTab` no caminho do agente; 35 tools default intactas | `T1 browse-relay human_control` | L | regressão da superfície → paridade byte-a-byte sem flag |
+| H7-10 | Detector Arkose/FunCaptcha | `browse-page/src/challenge.rs` | — | vendor/kind reconhecidos; desconhecido → `generic`; sem falso positivo no corpus | fixture + `T1 browse-page challenge_arkose` | M | variação de widget → kind `interactive`/`block` explícito |
+| H7-11 | OOPIF/captcha cross-origin | `browse-page`, `rowser-stream` input | H7-02 | captcha em iframe filho recebe input/crop corretos; limitação documentada se não cobrir | E2E iframe | M | frame sintético fora do AX/screenshot → sessão por frame |
+| H7-12 | B10 no stream/gravação | `rowser-stream/server.rs`, relay gate | H7-07 | senha revelada recusa frame/gravação (mesmo B10 do relay); campo `type=password` mascarado por padrão; nenhum pixel "redigido" por conta | `T1 rowser-stream b10` | S | integrar sem furar o gate atual → reusar a checagem do relay |
+| H7-13 | Token/lease/audit duráveis | `token.rs`, `state.rs`, OpenBao | H7-03 | chave via OpenBao/rotação; restart não reabilita token gasto; leases órfãos expiram; purge do replay cache | `T1 rowser-stream durability` | M | replay após restart → cache persistido ou TTL curto + fail-closed |
+| H7-14 | Unificar `rowser-flare` + `HumanControl` | `rowser-flare/src/pause.rs`, `state.rs` | H7-04 | estados `PausedForHuman` ↔ lease (`paused/human_active`) sem dois atores; token único com bind de challenge | `T1 rowser-flare human_control_bridge` | M | duas fontes de verdade → um dono do estado por Raptor |
+| H7-15 | E2E com captcha real (gated) | operador via `handoff` | H7-09 | hCaptcha/reCAPTCHA/Turnstile/Arkose resolvidos por humano real; drag/teclado/2FA; outcome + auditoria sem conteúdo | sessão gated | S | captcha de terceiro/ToS → só conta do operador, sem loop de retry |
+
+### 14.3 Pronto da fase 7
+
+1. p95 de input ≤250 ms em rede local com cliente grosseiro (alvo ≤150–250 ms) e sem regressão do
+   caminho do agente.
+2. Pixel-crop/zoom medido (não prometido) e `view=crop` como default de privacidade.
+3. Desconexão/reconexão e multi-operador com estado explícito, sem lease órfão.
+4. SDK/CLI/webhook/notificação e UI/mobile/a11y entregues com contrato `contract:1`.
+5. Integração relay/MCP atrás de flag, 35 tools/protocolo v3 intactos sem a flag, `request_flare`
+   compatível.
+6. Zero token/texto/cookie/frame em log/audit/evento; B10 respeitado no stream/gravação.
+7. E2E real com operador (captcha/2FA) e auditoria só de metadados.
