@@ -148,7 +148,7 @@ pub struct AuditRecord {
     pub raptor_id: String,
     pub tab_id: String,
     pub origin: String,
-    /// `start|take_over|auth|resume_auth|release|revoke|fail|expire|auth_failed`
+    /// `start|take_over|auth|resume_auth|auth_renewed|release|revoke|fail|expire|disconnect|auth_failed`
     pub event: String,
     pub outcome: String,
 }
@@ -340,6 +340,36 @@ impl HumanControl {
     pub fn take_over_for(&self, raptor_id: &str, tab_id: &str, origin: &str, challenge_kind: &str, token_ttl: Duration) -> Result<TakeOver> {
         let view = self.begin_challenge(raptor_id, tab_id, origin, challenge_kind)?;
         self.take_over(&view.challenge_id, token_ttl)
+    }
+
+    /// Renew the out-of-band capability of a `Paused` lease whose `Auth` token expired: a fresh
+    /// single-use token replaces the previous one (which never authenticates again), the pause
+    /// deadline is untouched and only metadata (`auth_renewed`) is audited. Refused `busy` when
+    /// the lease is not paused, already has a controller, or still holds an unexpired capability.
+    pub fn renew_auth(&self, challenge_id: &str, token_ttl: Duration) -> Result<IssuedToken> {
+        self.renew_auth_at(challenge_id, token_ttl, unix_now())
+    }
+
+    pub fn renew_auth_at(&self, challenge_id: &str, token_ttl: Duration, now: u64) -> Result<IssuedToken> {
+        let scope = {
+            let mut inner = self.inner.lock().unwrap();
+            self.expire_due_locked(&mut inner, now);
+            let lease = inner.leases.get(challenge_id).ok_or(StreamError::NotFound)?;
+            if lease.state == LeaseState::Expired {
+                return Err(StreamError::Expired);
+            }
+            if lease.state != LeaseState::Paused || lease.controller.is_some() {
+                return Err(StreamError::Busy);
+            }
+            lease.scope.clone()
+        };
+        if self.tokens.auth_expiry(challenge_id).is_some_and(|exp| exp > now) {
+            return Err(StreamError::Busy);
+        }
+        let token = self.tokens.issue(TokenKind::Auth, &scope.expect(), token_ttl, now)?;
+        let mut inner = self.inner.lock().unwrap();
+        push_audit(&mut inner, &scope, now, "auth_renewed", "paused");
+        Ok(token)
     }
 
     /// Verify a client credential (auth or rotating resume) against the lease scope, mark the human
@@ -633,8 +663,13 @@ impl HumanControl {
     }
 
     pub fn state(&self, challenge_id: &str) -> Result<LeaseView> {
+        self.state_at(challenge_id, unix_now())
+    }
+
+    /// [`Self::state`] on an injected clock (virtual time in tests).
+    pub fn state_at(&self, challenge_id: &str, now: u64) -> Result<LeaseView> {
         let mut inner = self.inner.lock().unwrap();
-        self.expire_due_locked(&mut inner, unix_now());
+        self.expire_due_locked(&mut inner, now);
         inner.leases.get(challenge_id).map(|l| l.view()).ok_or(StreamError::NotFound)
     }
 

@@ -177,7 +177,50 @@ fn human_control_output_schema_covers_lease_and_status_metadata() {
 }
 
 // ---------------------------------------------------------------------------
+// Token TTL × pause TTL (virtual clock, no Chrome)
+// ---------------------------------------------------------------------------
+
+/// The capability lives 60 s by default while the pause lives 600 s: an expired capability is
+/// dead, a renewal in the paused lease mints a fresh single-use one (superseding the old), the
+/// pause deadline does not move, and the audit records the renewal without ever the token.
+#[test]
+fn token_ttl_renewal_keeps_the_pause_and_supersedes_the_capability() {
+    use rowser_stream::StreamError;
+    use rowser_stream::state::{HumanControl, HumanControlConfig, LeaseState};
+    use rowser_stream::token::{StreamKey, TokenExpect, TokenKind, TokenService};
+
+    let control = HumanControl::with_config(
+        Arc::new(TokenService::new(Arc::new(StreamKey::generate()))),
+        HumanControlConfig { pause_timeout: Duration::from_secs(600), resume_ttl: Duration::from_secs(120) },
+    );
+    let started = control.begin_challenge_at("r-ttl", "10", "https://ttl.example", "captcha", 1_000).expect("the challenge starts");
+    let first = control.take_over_at(&started.challenge_id, Duration::from_secs(60), 1_000).expect("the first capability");
+    let first_token = first.token.token().to_string();
+    let expect = TokenExpect::new("r-ttl", "10", "https://ttl.example", &started.challenge_id);
+
+    // The capability expired at 1060: it authenticates nothing (and spends nothing).
+    assert_eq!(control.tokens().verify(&first_token, TokenKind::Auth, &expect, 1_060).unwrap_err(), StreamError::Expired);
+    // A renewal while paused mints a new one; the old one stays dead.
+    let renewed = control.renew_auth_at(&started.challenge_id, Duration::from_secs(60), 1_100).expect("renewed in the paused lease");
+    assert_eq!(control.tokens().verify(&first_token, TokenKind::Auth, &expect, 1_100).unwrap_err(), StreamError::Expired);
+    control.tokens().verify(renewed.token(), TokenKind::Auth, &expect, 1_100).expect("the renewed capability authenticates");
+    assert!(control.tokens().verify(renewed.token(), TokenKind::Auth, &expect, 1_100).is_err(), "single use");
+    // The fresh capability is still valid: no second renewal.
+    assert!(control.renew_auth_at(&started.challenge_id, Duration::from_secs(60), 1_100).is_err());
+    // The pause deadline is the engine's, untouched by the token renewal.
+    let view = control.state_at(&started.challenge_id, 1_100).expect("the lease");
+    assert_eq!(view.expires_unix, 1_600, "pause deadline unchanged");
+    assert_eq!(view.state, LeaseState::Paused);
+    // Metadata-only audit: the renewal is a closed-field record, never the capability.
+    let audit = control.audit();
+    assert_eq!(audit.iter().filter(|record| record.event == "auth_renewed").count(), 1, "{audit:?}");
+    let joined = format!("{audit:?}");
+    assert!(!joined.contains(&first_token) && !joined.contains("rstr1."), "{joined}");
+}
+
+// ---------------------------------------------------------------------------
 // Flag surface
+// ---------------------------------------------------------------------------
 
 #[tokio::test]
 async fn human_control_joins_only_with_the_rowse_flag() {

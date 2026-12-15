@@ -153,6 +153,9 @@ pub struct TokenService {
     key: Arc<StreamKey>,
     spent: Mutex<HashMap<String, u64>>,
     revoked_challenges: Mutex<HashSet<String>>,
+    /// The newest `Auth` capability per challenge `(jti, exp_unix)`: a renewal replaces the entry,
+    /// so the previous capability can never authenticate again even if it is still unexpired.
+    auth_current: Mutex<HashMap<String, (String, u64)>>,
     failures: Mutex<HashMap<String, VecDeque<u64>>>,
     max_spent: usize,
 }
@@ -163,6 +166,7 @@ impl TokenService {
             key,
             spent: Mutex::new(HashMap::new()),
             revoked_challenges: Mutex::new(HashSet::new()),
+            auth_current: Mutex::new(HashMap::new()),
             failures: Mutex::new(HashMap::new()),
             max_spent: DEFAULT_MAX_SPENT,
         }
@@ -194,7 +198,17 @@ impl TokenService {
         }
         let mac = sign(self.key.as_bytes(), &payload);
         let token = format!("{TOKEN_PREFIX}.{}.{}", URL_SAFE_NO_PAD.encode(&payload), URL_SAFE_NO_PAD.encode(mac));
+        if kind == TokenKind::Auth {
+            // A renewal supersedes the previous capability of the challenge (single active auth).
+            self.auth_current.lock().unwrap().insert(bind.challenge_id.clone(), (bind.jti.clone(), bind.exp_unix));
+        }
         Ok(IssuedToken { token: Zeroizing::new(token), bind })
+    }
+
+    /// When the current `Auth` capability of `challenge_id` expires (`None` when none is live).
+    /// Metadata only: the `jti` never leaves this type.
+    pub fn auth_expiry(&self, challenge_id: &str) -> Option<u64> {
+        self.auth_current.lock().unwrap().get(challenge_id).map(|(_, exp)| *exp)
     }
 
     /// Peek at the (unauthenticated) bind, to find which lease a presented token claims. Callers must
@@ -233,6 +247,14 @@ impl TokenService {
         if self.revoked_challenges.lock().unwrap().contains(&bind.challenge_id) {
             return Err(StreamError::Revoked);
         }
+        if kind == TokenKind::Auth {
+            // Only the newest capability of a challenge authenticates; a renewed-out one is dead
+            // even while unexpired (its jti is not spent, it is superseded).
+            let current = self.auth_current.lock().unwrap();
+            if current.get(&bind.challenge_id).is_none_or(|(jti, _)| *jti != bind.jti) {
+                return Err(StreamError::AuthFailed);
+            }
+        }
         let mut spent = self.spent.lock().unwrap();
         spent.retain(|_, exp| *exp > now_unix);
         if spent.contains_key(&bind.jti) {
@@ -248,6 +270,7 @@ impl TokenService {
     /// Revoke every token of a challenge immediately (release, revoke, expiry, failure).
     pub fn revoke_challenge(&self, challenge_id: &str) {
         self.revoked_challenges.lock().unwrap().insert(challenge_id.to_string());
+        self.auth_current.lock().unwrap().remove(challenge_id);
     }
 
     pub fn is_revoked(&self, challenge_id: &str) -> bool {
@@ -366,6 +389,23 @@ mod tests {
         assert!(svc.verify(&token, TokenKind::Resume, &expect(), 100).is_err(), "kind mismatch");
         svc.verify(&token, TokenKind::Auth, &expect(), 100).unwrap();
         assert!(svc.verify(&token, TokenKind::Auth, &expect(), 100).is_err(), "replay spent");
+    }
+
+    #[test]
+    fn auth_renewal_supersedes_the_previous_capability() {
+        let svc = TokenService::new(Arc::new(StreamKey::from_bytes([11u8; 32])));
+        let first = svc.issue(TokenKind::Auth, &expect(), Duration::from_secs(60), 100).unwrap();
+        let first_token = first.token().to_string();
+        assert_eq!(svc.auth_expiry("c1"), Some(160), "metadata only: the expiry, never the token");
+        // Still unexpired, but a renewal makes it the only valid capability.
+        let second = svc.issue(TokenKind::Auth, &expect(), Duration::from_secs(60), 120).unwrap();
+        assert_eq!(svc.verify(&first_token, TokenKind::Auth, &expect(), 120).unwrap_err(), StreamError::AuthFailed, "the renewed-out capability is dead");
+        svc.verify(second.token(), TokenKind::Auth, &expect(), 120).unwrap();
+        // Revocation drops the current capability too.
+        svc.revoke_challenge("c1");
+        assert_eq!(svc.auth_expiry("c1"), None);
+        let third = svc.issue(TokenKind::Auth, &expect(), Duration::from_secs(60), 130).unwrap();
+        assert_eq!(svc.verify(third.token(), TokenKind::Auth, &expect(), 130).unwrap_err(), StreamError::Revoked);
     }
 
     #[test]

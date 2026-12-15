@@ -1037,6 +1037,13 @@ pub trait TabPolicy: Send + Sync {
     fn check_input(&self, _action: &str) -> Result<(), String> {
         Ok(())
     }
+    /// Checked before every write and every raw protocol command (`action`: "navigate",
+    /// "pointer", "protocol_send", ...): while a human holds the tab's lease the agent is paused
+    /// and must reach nothing, raw CDP included. Reads still flow outside a pause; a policy
+    /// without a human lease returns `Ok`.
+    fn check_paused(&self, _action: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Wraps any `TabDriver` to enforce `TabPolicy` uniformly regardless of underlying protocol.
@@ -1051,6 +1058,9 @@ impl GuardedTabDriver {
     }
 
     fn check_write(&self, action: &str) -> DriverResult<()> {
+        // A human lease outranks the tab's own flags: during a pause nothing of the agent's
+        // reaches the browser, not even a write a read-only tab would already refuse.
+        self.policy.check_paused(action).map_err(DriverError::Refused)?;
         if self.policy.is_read_only() {
             return Err(DriverError::Refused(crate::read_only_refusal(action)));
         }
@@ -1138,8 +1148,11 @@ guarded_tab_driver! {
         }
 
         /// Raw protocol commands are used by read-only Rowser perception (AXTree); the underlying driver still
-        /// applies its own guardrails and policy checks.
+        /// applies its own guardrails and policy checks. During a human pause the raw seam is closed too
+        /// (`Runtime.evaluate`, `Page.navigate` and the input domains are write primitives): the policy
+        /// refuses before anything reaches the browser.
         async fn protocol_send(&self, method: &str, params: Value) -> DriverResult<Value> {
+            self.policy.check_paused("protocol_send").map_err(DriverError::Refused)?;
             self.inner.protocol_send(method, params).await
         }
     }

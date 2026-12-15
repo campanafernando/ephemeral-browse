@@ -103,3 +103,56 @@ fn flare_unified_lease_pauses_one_raptor_and_audits_without_token() {
     assert!(actor.journal_entries().is_empty(), "finished pauses leave no journal entry: {:?}", actor.journal_entries());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A pause resolved outside the actor (the stream's own `release` message, or a deadline seen by
+/// a state read) is finished by `reconcile` with the lease's true outcome, once, so the two audit
+/// trails agree and both stay metadata-only/closed.
+#[test]
+fn terminal_pause_reconciled_once_in_both_trails_with_closed_fields() {
+    let dir = scratch("reconcile");
+    let control = control();
+    let log = EventLog::new();
+    let actor = FlareActor::new(control.clone(), log.clone(), Arc::new(PauseJournal::open(dir.join("journal.json"))));
+
+    // Resumed outside the actor: the journal entry must not survive to be reaped as a timeout.
+    let mut a = actor.begin_at("r-a", "10", "https://a.example", "flare", Duration::from_secs(60), 1_000).expect("A starts");
+    let token_a = a.take_token().expect("A's capability").token().to_string();
+    let released = control.release_at(&a.challenge_id, 1_030).expect("A released out of band");
+    assert_eq!(released.state, LeaseState::Resumed);
+    assert!(actor.reconcile(&released), "the stale pause is finished with its true outcome");
+    assert!(!actor.reconcile(&released), "reconcile is idempotent");
+    let lines = log.lines().join("\n");
+    assert!(lines.contains("\"event\":\"resumed\"") && !lines.contains("\"event\":\"timed_out\""), "a resumed pause is never audited as a timeout:\n{lines}");
+    assert!(actor.journal_entries().is_empty(), "{:?}", actor.journal_entries());
+
+    // Expired: reconciled as a timeout.
+    let b = actor.begin_at("r-b", "11", "https://b.example", "flare", Duration::from_secs(60), 2_000).expect("B starts");
+    assert_eq!(control.expire_due_at(2_000 + PAUSE.as_secs()), 1);
+    let expired = control.state(&b.challenge_id).expect("B is still known");
+    assert_eq!(expired.state, LeaseState::Expired);
+    assert!(actor.reconcile(&expired));
+    let lines = log.lines().join("\n");
+    assert!(lines.contains("\"raptor_id\":\"r-b\"") && lines.contains("\"event\":\"timed_out\""), "{lines}");
+    assert!(actor.journal_entries().is_empty(), "{:?}", actor.journal_entries());
+
+    // Trail 1 (Flare EventLog): every line has exactly the closed seven-field set.
+    let closed = ["at_unix_ms", "event", "hunt_id", "origin", "outcome", "raptor_id", "ttl_seconds"];
+    for line in log.lines() {
+        let value: serde_json::Value = serde_json::from_str(&line).expect("an audit line is JSON");
+        let object = value.as_object().expect("an audit line is an object");
+        assert_eq!(object.len(), closed.len(), "{line}");
+        assert!(object.keys().all(|key| closed.contains(&key.as_str())), "unexpected field in {line}");
+    }
+
+    // Trail 2 (HumanControl AuditRecord): documented event/outcome vocabulary only, no capability.
+    let audit = control.audit();
+    let events = ["start", "take_over", "auth", "resume_auth", "auth_renewed", "release", "revoke", "expire", "disconnect", "auth_failed"];
+    assert!(audit.iter().any(|record| record.event == "release" && record.outcome == "resumed"), "{audit:?}");
+    assert!(audit.iter().any(|record| record.event == "expire" && record.outcome == "expired"), "{audit:?}");
+    for record in &audit {
+        assert!(events.contains(&record.event.as_str()), "undocumented audit event {:?}", record.event);
+        let line = format!("{record:?}");
+        assert!(!line.contains("rstr1.") && !line.contains(&token_a), "the capability never reaches the audit: {line}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

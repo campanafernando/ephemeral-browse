@@ -131,6 +131,9 @@ fn spawn_reaper(runtime: &Arc<Runtime>) {
         loop {
             tokio::time::sleep(REAPER_TICK).await;
             let Some(runtime) = weak.upgrade() else { break };
+            // Reconcile first: a lease already resumed must leave the journal before a reap
+            // could mistake its old deadline for a timeout.
+            runtime.reconcile_terminals();
             runtime.actor.reap_due(unix_now());
         }
     });
@@ -159,6 +162,8 @@ impl Runtime {
     /// Start one pause for `tab`: refuses a second HITL on a tab already leased, then creates
     /// the lease, pauses the agent, journals the deadline and audits the start.
     fn begin(&self, raptor_id: &str, tab: i64, origin: &str, kind: &str, token_ttl: Duration) -> rowser_stream::Result<FlareBegin> {
+        // A lease resolved outside the actor frees the tab now, not at the next reaper tick.
+        self.reconcile_terminals();
         if self.challenge_for_tab(tab).is_some() {
             return Err(rowser_stream::StreamError::Busy);
         }
@@ -172,6 +177,24 @@ impl Runtime {
         self.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(challenge_id);
         self.leases.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(challenge_id);
         self.server.unregister(challenge_id);
+    }
+
+    /// Finish pauses resolved outside the actor (the stream's own `release` message, the
+    /// disconnect grace, a deadline seen by `state()`): records the terminal audit line once with
+    /// the lease's true outcome, revokes any leftover capability and forgets the pause. Without
+    /// this a journal entry could outlive its lease and a later reap would audit `timed_out` for
+    /// a pause that was actually resumed (and the tab would stay "busy" for a new takeover).
+    fn reconcile_terminals(&self) {
+        let challenges: Vec<String> = self.leases.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).keys().cloned().collect();
+        for challenge in challenges {
+            let Ok(view) = self.control.state(&challenge) else { continue };
+            if !view.state.is_terminal() {
+                continue;
+            }
+            self.control.tokens().revoke_challenge(&challenge);
+            self.actor.reconcile(&view);
+            self.finish(&challenge);
+        }
     }
 }
 
@@ -322,6 +345,27 @@ impl FlareActor {
         };
         self.log.record(&context, kind);
         let _ = self.journal.remove(challenge_id);
+    }
+
+    /// Finish a pause resolved outside the actor (stream release, disconnect grace, deadline
+    /// seen by a state read): records the terminal audit line once, with the lease's true
+    /// outcome, and drops the journal entry. Idempotent: a pause the actor already finished has
+    /// no journal entry and records nothing.
+    pub fn reconcile(&self, view: &LeaseView) -> bool {
+        let Some(entry) = self.journal.entries().into_iter().find(|entry| entry.challenge_id == view.challenge_id) else {
+            return false;
+        };
+        let kind = match view.state {
+            LeaseState::Resumed => FlareEventKind::Resumed,
+            LeaseState::Expired => FlareEventKind::TimedOut,
+            LeaseState::Failed if view.outcome.as_deref() == Some("timed_out") => FlareEventKind::TimedOut,
+            LeaseState::Failed => FlareEventKind::Cancelled,
+            _ => return false,
+        };
+        let context = self.context(&entry.raptor_id, &entry.origin, entry.ttl_seconds);
+        self.log.record(&context, kind);
+        let _ = self.journal.remove(&view.challenge_id);
+        true
     }
 
     /// Reap journal entries whose deadline passed at `now_unix` (after a restart there is no
@@ -553,6 +597,21 @@ async fn continue_takeover(relay: &Arc<Relay>, ctx: &ToolContext, args: &Value) 
         }
         return Ok(lease_json(&lease, &runtime, &ws_url, mode, Some(&mapping)));
     }
+    // The token lives 60 s by default while the pause lives 600 s: a human who connects late
+    // gets a renewed single-use capability (the previous one is superseded and never
+    // authenticates again). The pause deadline is untouched; only metadata is audited.
+    if view.state == LeaseState::Paused {
+        let now = unix_now();
+        if runtime.control.tokens().auth_expiry(&challenge_id).is_none_or(|exp| exp <= now) {
+            let token_ttl = Duration::from_secs(clamped_int(args, "timeoutSeconds", DEFAULT_TOKEN_TTL_SECS, 1, 300)? as u64);
+            let token = runtime.control.renew_auth_at(&challenge_id, token_ttl, now).map_err(stream_error)?;
+            runtime.pending.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(challenge_id.clone(), token);
+            let ws_url = runtime.bound.lock().await.clone().unwrap_or_default();
+            let mut value = lease_json(&view, &runtime, &ws_url, "renewed", None);
+            value["token_renewed"] = true.into();
+            return Ok(value);
+        }
+    }
     let ws_url = runtime.bound.lock().await.clone().unwrap_or_default();
     Ok(lease_json(&view, &runtime, &ws_url, "existing", None))
 }
@@ -587,6 +646,7 @@ async fn resolve_challenge(relay: &Arc<Relay>, args: &Value, runtime: &Runtime) 
 async fn status(relay: &Arc<Relay>, args: &Value) -> anyhow::Result<Value> {
     let runtime = existing_runtime(relay).ok_or_else(|| anyhow::anyhow!("no human control session exists in this relay"))?;
     // Status also drives the durable reaper, so a long-idle relay still releases expired pauses.
+    runtime.reconcile_terminals();
     runtime.actor.reap_due(unix_now());
     let challenges: Vec<String> = if let Some(challenge_id) = string(args, "challenge_id") {
         vec![challenge_id]
@@ -652,7 +712,15 @@ pub async fn run_flare(relay: &Arc<Relay>, tab: i64, origin: &str, raptor_id: &s
                     let Ok(event) = event else { break Ok(rowser_flare::FlareOutcome::Cancelled) };
                     if event.challenge_id != challenge_id { continue; }
                     match event.state {
-                        LeaseState::Resumed => break Ok(rowser_flare::FlareOutcome::Cancelled),
+                        LeaseState::Resumed => {
+                            // The lease was resolved outside the card (stream/tool release):
+                            // record its true terminal outcome before the card's own cancelled
+                            // bookkeeping runs, so the two audit trails agree.
+                            if let Ok(view) = runtime.control.state(&challenge_id) {
+                                runtime.actor.reconcile(&view);
+                            }
+                            break Ok(rowser_flare::FlareOutcome::Cancelled);
+                        }
                         LeaseState::Expired => break Ok(rowser_flare::FlareOutcome::Timeout),
                         LeaseState::Failed => break Ok(if event.outcome.as_deref() == Some("timed_out") { rowser_flare::FlareOutcome::Timeout } else { rowser_flare::FlareOutcome::Cancelled }),
                         _ => {}
@@ -753,7 +821,7 @@ impl Tool for HumanControlTool {
                     "origin": { "type": "string", "description": "Optional, must match the tab's http(s) origin (the tab is authoritative)." },
                     "challenge_id": { "type": "string", "description": "For take_over/release/status: the lease id returned by request." },
                     "challenge_kind": { "type": "string", "description": "What the human handles: captcha, 2fa, consent, generic (default)." },
-                    "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 300, "description": "TTL of the first human capability (default 60). The lease pause deadline is the engine's." },
+                    "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": 300, "description": "TTL of the human capability (default 60, max 300): take_over renews it when the previous one expired. The lease pause deadline is the engine's." },
                     "region": {
                         "type": "object",
                         "description": "Optional viewport region to stream (server-side crop). Defaults to the full viewport.",
