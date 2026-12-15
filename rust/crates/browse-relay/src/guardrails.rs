@@ -305,6 +305,29 @@ mod tests {
         assert_eq!(scoped["cookies"].as_array().unwrap().len(), 1);
     }
 
+    /// The relay forwards browser-context, proxy-auth and stream/input commands; Chrome's own chrome.debugger
+    /// whitelist is what refuses Target.createBrowserContext/disposeBrowserContext and per-context proxy
+    /// (docs/rowser/CDP-LIMITS.md). Read-only tabs refuse the same commands earlier, at the relay.
+    #[test]
+    fn context_and_stream_commands_are_chrome_limited() {
+        let urls = || vec!["https://app.example.com/x".to_string()];
+        for method in [
+            "Target.createBrowserContext",
+            "Target.disposeBrowserContext",
+            "Target.createTarget",
+            "Fetch.enable",
+            "Page.startScreencast",
+            "Input.dispatchMouseEvent",
+        ] {
+            assert!(guard(method, &json!({}), false, &urls).is_none(), "the relay must not block {method}");
+        }
+        for method in ["Target.createBrowserContext", "Fetch.enable", "Page.startScreencast", "Input.dispatchMouseEvent"] {
+            let refusal = guard(method, &json!({}), true, &urls).expect("read-only tabs refuse it");
+            assert!(refusal.contains("read-only"), "{method}: {refusal}");
+        }
+        assert!(guard("Target.getTargetInfo", &json!({}), true, &urls).is_none());
+    }
+
     #[test]
     fn bring_to_front_is_opt_in() {
         let urls = || vec!["https://app.example.com/x".to_string()];
