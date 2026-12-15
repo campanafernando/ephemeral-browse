@@ -20,6 +20,7 @@ pub mod rowse;
 pub mod secrets;
 pub mod settings;
 pub mod surface;
+pub mod vault_resolver;
 
 mod browser;
 mod cdp;
@@ -43,6 +44,7 @@ pub use relay::{AutoUpdateStatus, InstalledBrowsers, Relay};
 pub use rowse::{rowse_enabled, rowse_tools};
 pub use serve::{RelayHandle, ServeOptions, call_tool, clear_secret_resolver, serve, serve_until, set_secret_resolver, start};
 pub use tools::tools;
+pub use vault_resolver::{OpenBaoBinding, OpenBaoSecretResolver};
 
 #[cfg(test)]
 mod tests;
