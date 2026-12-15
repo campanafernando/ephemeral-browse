@@ -47,10 +47,13 @@
 > - **Pesquisas 5–6 consolidadas @ `6610597` (2026-12-15, lane `research2-docs`):**
 >   [`RUST-PERF-LOWLEVEL.md`](RUST-PERF-LOWLEVEL.md) (IDs `PF-*`, §6) e
 >   [`RUST-LLM-AGENTS.md`](RUST-LLM-AGENTS.md) (IDs `LA-*`, spikes S1–S7, §7).
->   **Nenhum `PF-*`/`LA-*` aplicado** — leitura de código/docs [C] nas notas fonte, sem
->   bench/spike novo nesta lane; todo ganho PF/LA é hipótese [P] até a medição da
->   própria tarefa. RA-STREAM-05 segue **parcial** e RA-STREAM-07 **aplicado**
->   (conferido nos docs atuais @ `4269f50`/`6610597`; manter — não promover o 05 a
+>   **Atualização @ `eee9661` (2026-12-15, lane `la-p0` `c00ac0f`):** LA-P0-01 **aplicado**,
+>   LA-P0-02 **auditado sem mudança** (tool errors já `isError:true`; teste MCP tool
+>   desconhecida vs protocol errors), LA-P0-04 **medido** (`tools/list` real via MCP stdio
+>   `--tools all` + extensão fake: OFF 35/36, ON 46/47 — bate com docs), LA-P0-05 **mantido**
+>   (server próprio). **PF-* nada aplicado**; LA-P0-03 (tokenizer real/modelo-alvo+bench)
+>   segue pendente — `maxTokens*4` continua. RA-STREAM-05 segue **parcial** e RA-STREAM-07
+>   **aplicado** (conferido nos docs atuais @ `4269f50`/`6610597`; manter — não promover o 05 a
 >   aplicado sem fechar `browse-bidi/src/capture.rs`).
 
 ## 1. P0 — stream/backpressure hardening (caminho CDP)
@@ -183,23 +186,23 @@ pequeno; shm entre Raptors/Chrome sem gate; FFI/CEF/`//content` antes de P6-03;
 
 ## 7. P0/P1/P2 — LLM/agents/MCP (pesquisa 6: `RUST-LLM-AGENTS.md`)
 
-> **Status: nada aplicado.** Leitura @ `6610597`: server MCP próprio já stdio 2 eras
-> (`2025-11-25`…`2024-11-05` + `2026-07-28` discover/_meta) + skills SEP-2640 via
-> instalador opencode/Claude/Codex/etc.; sem HTTP/OAuth; default 35/36 e flag ON
-> 47/46 **derivado de código, não medido via `tools/list` real** [C]. Nenhum spike
-> S1–S7 compilado nesta consolidação. Gaps P0 reais: `outputSchema=None` em
-> `ax_snapshot`/`vault_fill`/`human_control`, budget `chars/4` sem tokenizer,
-> erro tool≠protocol não separado.
+> **Status @ `eee9661`: LA-P0-01/02/04/05 aplicados/auditados; LA-P0-03 pendente.**
+> Server MCP próprio já stdio 2 eras (`2025-11-25`…`2024-11-05` + `2026-07-28`
+> discover/_meta) + skills SEP-2640 via instalador opencode/Claude/Codex/etc.; sem
+> HTTP/OAuth. Contagens default 35/36 e flag ON 46/47 **medidas via `tools/list` real**
+> (stdio `--tools all` + extensão fake, Labs `pdf` off/on; superfície `plain` do OpenCode
+> tem menos — `execute` fora — e não foi medida). Nenhum spike S1–S7 compilado. Resta:
+> budget `chars/4` (`maxTokens*4`) sem tokenizer real/modelo-alvo (LA-P0-03).
 
 ### LA-P0 — adotar agora (sem trocar plataforma)
 
 | ID | Atividade/lane | Escopo/arquivos | Aceite verificável | Teste/medição | E | Risco/gatilho | Pri | Dono/fase |
 |---|---|---|---|---|---|---|---|---|
-| LA-P0-01 | Completar `outputSchema` faltantes | `browse-core` helper `output_schema`/`schema_mismatch` (`lib.rs:548-562,810-825`); `ax_snapshot` `rowse.rs:837`, `vault_fill` `:3085`, `human_control` `human_control.rs:399` (hoje `None`; `act`/`hunt` já têm) | `structuredContent` validado no subset (type/properties/required); erro de forma = `isError:true` genérico, nunca panic; default 35/flag OFF intactos | teste schema por tool (`schema_mismatch`) + suíte relay existente | M | schema estrito demais rejeitar chave extra legítima — manter semântica loose (“may carry more keys”) | P0 | F3/F4/F5 |
-| LA-P0-02 | Separar erro tool-level ≠ protocol-level | `browse-core` `ToolOutput`/`isError` (`lib.rs:791-808`) + dispatch `browse/src/mcp.rs` (referência `rmcp` [E]) | request inválido ≠ tool que rodou e falhou: um vira erro de protocolo opaco, outro `isError:true` visível ao usuário | unit: request malformado vs tool com erro; sem regressão nos clientes atuais | M | cliente que hoje lê todo erro como tool pode mudar leitura — teste por surface | P0 | F1 |
-| LA-P0-03 | Declarar modelo-alvo de tokens + bench S3 | decisão operador/cliente registrada; corpus AX ≥10 págs versionado (P3-09); comparar `chars/4` vs `tiktoken-rs` vs HF `tokenizers` | erro % mediana/p95 vs usage do provedor, latência p95/snapshot, RSS vocab; `chars/4` segue declarado heurística até decisão | bench S3 da nota LLM §5 (mesmo corpus, 3 contadores) | M | modelo-alvo multi-modelo/troca invalida bench — registrar modelo+tokenizer+data | P0 | F3 (P3-09) |
-| LA-P0-04 | Conformance S7 + contagens reais via `tools/list` | suíte fixa: eras `initialize` + `2026-07-28` discover/_meta, skills SEP-2640, surfaces `plain`/`execute`/`all` | casos verdes; **35/36 OFF e 47/46 ON conferidos via listagem real** (hoje derivado [C]); pré-requisito de LA-P1-01/02 | suíte S7 antes/depois de qualquer troca de SDK | M | sem isto, troca de SDK não tem paridade mensurável | P0 | F1 |
-| LA-P0-05 | Manter server próprio como contrato público (guarda de decisão) | nenhum SDK agente/MCP novo no workspace (`rmcp`/`rust-mcp-sdk`/Rig/Swarms/`llm` só em spike LA-P1-*) | nenhuma dep promovida sem spike+paridade; 35 default/protocolo v3/flag OFF intactos; libs terceiros nunca no nome da tool | review de diff + LA-P0-04 verde | S | troca por estética reescreve relay/skills/surfaces já funcionais | P0 | transversal |
+| LA-P0-01 | **APLICADO @ `c00ac0f`** — completar `outputSchema` faltantes (`ax_snapshot`/`vault_fill`/`human_control`) | `browse-core` helper `output_schema`/`schema_mismatch` (`lib.rs:548-562,810-825`); `ax_snapshot` `rowse.rs:837`, `vault_fill` `:3085`, `human_control` `human_control.rs:399` (hoje `None`; `act`/`hunt` já têm) | `structuredContent` validado no subset (type/properties/required); erro de forma = `isError:true` genérico, nunca panic; default 35/flag OFF intactos | teste schema por tool (`schema_mismatch`) + suíte relay existente | M | schema estrito demais rejeitar chave extra legítima — manter semântica loose (“may carry more keys”) | P0 | F3/F4/F5 |
+| LA-P0-02 | **AUDITADO sem mudança @ `c00ac0f`** — já separado: toda falha de tool vira resultado `isError:true`; só parse/método/URI viram erro JSON-RPC; teste MCP cobre tool desconhecida vs protocol errors — separar erro tool-level ≠ protocol-level | `browse-core` `ToolOutput`/`isError` (`lib.rs:791-808`) + dispatch `browse/src/mcp.rs` (referência `rmcp` [E]) | request inválido ≠ tool que rodou e falhou: um vira erro de protocolo opaco, outro `isError:true` visível ao usuário | unit: request malformado vs tool com erro; sem regressão nos clientes atuais | M | cliente que hoje lê todo erro como tool pode mudar leitura — teste por surface | P0 | F1 |
+| LA-P0-03 | **PENDENTE** — declarar modelo-alvo de tokens + bench S3 (tokenizer real ainda sem aplicação; `maxTokens*4` continua) | decisão operador/cliente registrada; corpus AX ≥10 págs versionado (P3-09); comparar `chars/4` vs `tiktoken-rs` vs HF `tokenizers` | erro % mediana/p95 vs usage do provedor, latência p95/snapshot, RSS vocab; `chars/4` segue declarado heurística até decisão | bench S3 da nota LLM §5 (mesmo corpus, 3 contadores) | M | modelo-alvo multi-modelo/troca invalida bench — registrar modelo+tokenizer+data | P0 | F3 (P3-09) |
+| LA-P0-04 | **MEDIDO @ `c00ac0f`** — conformance S7 + contagens reais via `tools/list` (stdio `--tools all`: OFF 35/36, ON 46/47, Labs off/on; bate com docs; `plain` tem menos, não medida) | suíte fixa: eras `initialize` + `2026-07-28` discover/_meta, skills SEP-2640, surfaces `plain`/`execute`/`all` | casos verdes; **35/36 OFF e 47/46 ON conferidos via listagem real** (hoje derivado [C]); pré-requisito de LA-P1-01/02 | suíte S7 antes/depois de qualquer troca de SDK | M | sem isto, troca de SDK não tem paridade mensurável | P0 | F1 |
+| LA-P0-05 | **MANTIDO @ `c00ac0f`** — manter server próprio como contrato público (guarda de decisão); nenhum SDK promovido | nenhum SDK agente/MCP novo no workspace (`rmcp`/`rust-mcp-sdk`/Rig/Swarms/`llm` só em spike LA-P1-*) | nenhuma dep promovida sem spike+paridade; 35 default/protocolo v3/flag OFF intactos; libs terceiros nunca no nome da tool | review de diff + LA-P0-04 verde | S | troca por estética reescreve relay/skills/surfaces já funcionais | P0 | transversal |
 
 ### LA-P1 — com gatilho medido (spike antes de dependência; escolher ≤1 SDK HTTP)
 
@@ -233,8 +236,8 @@ pequeno; shm entre Raptors/Chrome sem gate; FFI/CEF/`//content` antes de P6-03;
    de lane, não falha.
 4. IDs RA-PERF-02/03 e RA-ENG-04..08 têm gatilho: sem o gatilho de
    `RESEARCH-SYNTHESIS.md` §3, ficam em fila, não em execução.
-5. IDs `PF-*` (§6) e `LA-*` (§7) idem: PF-P0/LA-P0 são medição/decisão barata e
-   precedem PF-P1/LA-P1; spike PF/LA sem tabela go/no-go anexada não fecha, e
+5. IDs `PF-*` (§6) e `LA-*` (§7) idem: PF-P0 e o restante de LA-P0 (LA-P0-03
+   tokenizer/modelo-alvo) são medição/decisão barata e precedem PF-P1/LA-P1; spike PF/LA sem tabela go/no-go anexada não fecha, e
    reprovação vira “não fazer” documentado (sucesso de lane). Sobreposições
    PF-P1-03↔RA-PERF-02, PF-P1-08↔RA-PERF-05 e PF-P0-01↔RA-PERF-01: uma medição
    só, dois IDs fechados com a mesma evidência.

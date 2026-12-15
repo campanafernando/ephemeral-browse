@@ -19,7 +19,11 @@
 > kill+supervisor em teste único (`dd41727`/`43f62ba`, arg `supervise` do `hunt`),
 > RA-STREAM-05 parcial + RA-STREAM-07 aplicado (`1f7f178`/`d591169`, `StreamMetrics`) e
 > egresso via tool medido ([`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md), `4287ddc`/`4269f50`;
-> 407 autenticado via tool **não suportado**).
+> 407 autenticado via tool **não suportado**, à época).
+> **Atualização @ `eee9661`:** `p1-proxy-auth` (`a373bc7`, merge `cab3b7c`) fecha o 407 via
+> tool (HTTP+CONNECT, `flank.proxyRef`+`Fetch` pump); `la-p0` (`c00ac0f`, merge `eee9661`)
+> aplica `outputSchema` dos 3 tools e mede contagens `tools/list` reais (OFF 35/36,
+> ON 46/47, superfície `all`). research2 em `d431b99`.
 > **Flag default OFF: a superfície padrão não muda.** Relay vivo,
 > `opencode.json`, OpenBao e painel não foram tocados por esta integração. E2E real
 > executado: ver §7.
@@ -66,22 +70,30 @@ do `rowser-stream` @ `3cc43c1`);
 |---|---|---|---|
 | `spawn_raptor` | `url?`, `id?` (slug), campos de `TabOptions` (`group`, `allowedOrigins`, `readOnly`, `keepOpen`, …), `flank?` | `{raptor_id, tab, url, title?, status:"ready", group?, flank?}` | id inválido/em uso; `isolated_context_not_available` (erro tipado, sem fallback p/ perfil do usuário); falha de launch/registro/primeira aba (Raptor encerrado, sem vazar processo/perfil) |
 | `destroy_raptor` | `raptor_id?` **ou** `tab?` (um obrigatório) | `{destroyed:true, raptor_id, tab}` (`tab:null` sem aba) | nenhum dos dois; id/aba inexistente; não é aba Raptor |
-| `ax_snapshot` | `tab!`, `mode?: compact\|aria\|ax`, `interactive?`, `find?`, `depth?`, `maxItems?`, `includeBounds?`, `maxTokens?` | texto compacto **ou** JSON (modo `ax`) | `tab` ausente; driver sem leitura AX; modo `aria` sem tool `snapshot` registrada |
+| `ax_snapshot` | `tab!`, `mode?: compact\|aria\|ax`, `interactive?`, `find?`, `depth?`, `maxItems?`, `includeBounds?`, `maxTokens?` | texto compacto **ou** JSON (modo `ax`); `outputSchema` (LA-P0-01) descreve o objeto `ax` — `compact`/`aria` texto sem `structuredContent`, sem erro | `tab` ausente; driver sem leitura AX; modo `aria` sem tool `snapshot` registrada |
 | `act` | `tab!`, `action!`, alvo por `ref` (`eN`) e/ou `backend_node_id` (sem `selector`/`x`/`y`/JS/`secret_ref`) | `{ok, action, target, backend_node_id, ref?, aftermath, …}` — texto digitado nunca ecoado | ref desconhecida/stale (nó removido/navegação aposenta o cache), mismatch ref×backend, alvo inválido, read-only/lease |
 | `imprint_save` | `tab?` **ou** `raptor_id?`, `name?`, `origins?` | `{imprint_id, name?, sha256, entries, bytes, encrypted:true, algorithm:"chacha20poly1305"}` | aba não-Raptor (extensão/perfil recusados); chave env inválida; falha de captura/cifra |
 | `imprint_clone` | `imprint_id!`, `count?` (1..8, clamp), `flank?`, `url?` | `{imprint_id, raptor_ids:[…], tabs:[…]}` | id desconhecido (memória vazia/restart); decriptação/AAD/sha256; falha em qualquer clone derruba os clones da chamada |
 | `request_flare` | `tab!`, `message?`, `timeoutSeconds?` (1..3600, default 600) | `{outcome}` — ver §5 | `tab` ausente; timeout fora da faixa; aba inutilizável |
-| `vault_fill` | mesmos args de `fill_secret` (`tab!`, `secret_ref?`/`ref?`, `target_ref?`/`selector?`, `force?`, `timeout?`) | **idêntico** ao da `fill_secret` delegada | `fill_secret` não registrada no relay; erros herdados de `fill_secret` |
+| `vault_fill` | mesmos args de `fill_secret` (`tab!`, `secret_ref?`/`ref?`, `target_ref?`/`selector?`, `force?`, `timeout?`) | **idêntico** ao da `fill_secret` delegada; `outputSchema` espelha `fill_secret` (LA-P0-01) | `fill_secret` não registrada no relay; erros herdados de `fill_secret` |
 | `vault_totp` | mesmos args de `fill_secret` | `{ref, target, filled:"[hidden: 6 characters]"}` | seed não-base32/vazia/&lt;128 bits (erro genérico, nada preenchido); `tab`/alvo ausente; erros herdados de `fill_secret` |
 | `hunt` | `tasks!` (1..8; cada uma só `id?`/`url?`/`flank?`), `concurrency?` (1..8, default 1), `mode?` (`collectAll` default \| `failFast`), `timeoutSeconds?` (1..3600, default 120), `barrier?` (default `true`; exige `concurrency >= tasks`), `flank?` global, `supervise?` (bool, default `true`; só `CollectAll`) | `{hunt_id, status, mode, concurrency, barrier, supervise, replacements, replacementAttempts, results:[{id, raptor_id, tab?, ok, outcome, error, url?, title?, flank?, replaced?, previous_raptor_id?, previous_error?, durationMs}], durationMs}` — parciais com `ok:false` são dado, não erro da tool; reposição só de `Failed/driver_lost` ≤1× com deadline restante | campo/`eval`/`script`/`steps`/`expression` ou URL `javascript:`/`data:`/com credencial/`vault://` (recusado na validação, antes de spawnar); id em uso; timeout/fail-fast cancelam e destroem os Raptors da chamada; `FailFast` nunca repõe, URL recusada não retenta |
-| `human_control` | `action!` (`request\|take_over\|release\|status`), `tab?`, `challenge_id?`, `raptor_id?`/`origin?` (só conferência), `challenge_kind?`, `timeoutSeconds?` (1..300), `region?` | metadata do lease `{challenge_id, state, raptor_id, tab_id, origin, expires_unix, ws_url, view, crop?, agent_paused, token_delivery:"out_of_band"}`; `status` inclui audit | aba não-Raptor/extensão/perfil; `raptor_id`/`origin` divergentes da aba; sem aba Raptor navegada; lease já ativo (`busy`); challenge inexistente/terminal |
+| `human_control` | `action!` (`request\|take_over\|release\|status`), `tab?`, `challenge_id?`, `raptor_id?`/`origin?` (só conferência), `challenge_kind?`, `timeoutSeconds?` (1..300), `region?` | metadata do lease (schema frouxo LA-P0-01, sem `required`, token nunca tem campo) — ver §2 `{challenge_id, state, raptor_id, tab_id, origin, expires_unix, ws_url, view, crop?, agent_paused, token_delivery:"out_of_band"}`; `status` inclui audit | aba não-Raptor/extensão/perfil; `raptor_id`/`origin` divergentes da aba; sem aba Raptor navegada; lease já ativo (`busy`); challenge inexistente/terminal |
 
-`flank` (compartilhado por `spawn_raptor`/`imprint_clone`): `{proxy?, proxyBypassList?,
+`flank` (compartilhado por `spawn_raptor`/`imprint_clone`/`hunt`): `{proxy?, proxyRef?, proxyBypassList?,
 timezone?, locale?, viewport?: {width,height}|[w,h], userAgent?, geolocation?: {latitude, longitude, accuracy?}}`.
 `geolocation` valida lat −90..=90, lon −180..=180, accuracy ≥0 (default 50) e é
 reportada publicamente no `flank` de retorno (não é segredo). O proxy é
-reportado só como `"configured"` — valor/userinfo nunca ecoam no retorno. Não há
-`proxyRef: vault://` implementado (o contrato original previa; ver pendências).
+reportado só como `"configured"` — valor/userinfo/`proxyRef` nunca ecoam no retorno.
+**`flank.proxyRef`** (schema opcional, `vault://…`): exige `flank.proxy` sem userinfo;
+resolvido pelo secret resolver antes de qualquer launch com binding a
+`https://proxy.invalid` (o resolver real deve vincular o ref a essa origem;
+capability-mint falha fechado nesse caminho); formatos `username:password` ou JSON
+`{username,password}`; valor zeroizado, `Debug` redigido, nunca em argv/URL/log.
+Credencial inline (`flank.username`/`flank.password`) é recusada sem ecoar valor.
+O `RaptorDriver` arma `Fetch.enable{handleAuthRequests:true}` pré-navigate e um pump
+dedicado responde `Fetch.authRequired` (`source=Proxy`→`continueWithAuth`;
+origem→`Default`) e `Fetch.requestPaused`→`continueRequest`.
 
 ### `navigate` (existente) numa aba Raptor
 
@@ -254,7 +266,7 @@ o `spawn_raptor` isolado continua usando `launch_raptor` direto.
 - Filtros: `ignored` fora; `interactive` (papéis acionáveis); `find`
   case-insensitive em role/name; `depth` via BFS por `childIds/nodeId`.
   Names truncados a 100 chars; budgets `maxItems` (default 200, clamp 1..1000)
-  e `maxTokens` (default 2000, clamp 100..20000; heurística chars/4) com
+  e `maxTokens` (default 2000, clamp 100..20000; `maxTokens*4` — LA-P0-03 pendente) com
   `truncated`. Bounds por nó mantido via `DOM.getBoxModel` (fallback
   `DOM.getContentQuads`), `includeBounds` default `true`.
 - **Nunca emite `value`** de campo: o nó coletado nem carrega o valor
@@ -364,12 +376,14 @@ o `spawn_raptor` isolado continua usando `launch_raptor` direto.
 | Flag | Relay/page com Rowser | Total registrado | Labs off |
 |---|---|---|---|
 | OFF (default) | 6 relay (nenhuma Rowser) | 36 | **35** |
-| ON | 16 (6 relay + 10 Rowser do relay, incluindo `hunt` e `human_control`) + 1 Rowser da página (`vault_totp`) = 11 Rowser | 47 | 46 (derivado) |
+| ON | 16 (6 relay + 10 Rowser do relay, incluindo `hunt` e `human_control`) + 1 Rowser da página (`vault_totp`) = 11 Rowser | 47 | 46 — **medido** `tools/list` (`all`, Labs off) |
 
-Contagem ON **derivada** de `local_tools()` (`browse/src/relay.rs`:
-`browse_relay::tools()` 6 + `rowse_tools()` 10 quando a flag está on, `browse_page::tools()`
-18 + `browse_page::rowse_tools()` 1, `browse_capture::tools()` 11, `execute` 1) e de
-`surface.rs`; não é listagem MCP medida. O total OFF (36/35) é o mesmo do resto dos docs.
+Contagens **medidas via `tools/list` real** (LA-P0-04, `c00ac0f`): MCP stdio
+`browse mcp --tools all` contra relay real + extensão fake, Labs `pdf` ligado pelo evento
+`settings` — OFF 35 (pdf off) / 36 (pdf on), ON 46 (pdf off) / 47 (pdf on); bate com a
+derivação de `local_tools()`/`surface.rs`. Superfície `plain` do OpenCode tem menos
+(`execute` fora) e **não** foi medida. Teste `mcp_protocol` afirma os 11 nomes Rowser,
+ausência com flag off, `proxyRef` no schema de `spawn_raptor` e os 3 `outputSchema`.
 
 Superfícies (`browse-relay/src/surface.rs`): `plain` = tudo menos `execute`
 (OpenCode default — inclui os nomes Rowser com a flag ON); `all` = tudo;
@@ -392,7 +406,8 @@ Rodar de `rust/` (variáveis de ambiente de build conforme cada relatório):
 | `cargo test -p rowser-pack --features fail --test soak --locked -- --test-threads=1` | 7 passed — soak curto (3 s) flat + failpoints/supervisor (P1-12); soak 300 s medido (39.538 hunts/316.304 tasks, RSS slope 0,63 kB/s); soak de 1 h **não** rodado |
 | `cargo test -p browse-cdp --test browser_context_lifecycle --locked -- --test-threads=1` | 2 passed — 100 browser-context create/dispose 512 ms (getBrowserContexts/getTargets/fds no baseline); 2 contexts isolam cookies/localStorage (`ace2d10`) |
 | `cargo test -p browse-relay --test hunt_kill_supervisor --locked -- --test-threads=1` | 1 passed — kill PID Chrome mid-Hunt → `Failed/driver_lost` → reposição ≤1× em `CollectAll`, irmã segue, cleanup 0 (`dd41727`) |
-| `cargo test -p browse-relay --test egress_tool --locked -- --test-threads=1` | 3 passed — egress A/B distintos, bypass, DNS no proxy, 407 via tool falha, WebRTC srflx local fora do proxy ([`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md), `4287ddc`) |
+| `cargo test -p browse-relay --test egress_tool --locked -- --test-threads=1` | **4 passed** — egress A/B distintos, bypass, DNS no proxy, **407 autenticado via tool HTTP+CONNECT** (`proxyRef`+`Fetch`, `a373bc7`), negativos zero-launch, WebRTC srflx local fora do proxy ([`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md)) |
+| `cargo test -p rowser --test mcp_protocol --locked -- --test-threads=1` | 10 passed — conformance: `tools/list` 35/36/46/47 (`all`), tool desconhecida `isError:true` vs protocol errors `-32700`/`-32601`, `outputSchema` dos 3 tools (LA-P0, `c00ac0f`) |
 | `cargo test -p rowser-stream --test stream_drop_metrics --locked -- --test-threads=1` | 1 passed (×3) — `StreamMetrics` coalesced/dropped contados sob flood, input segue (`1f7f178`, RA-STREAM-07) |
 | `cargo test -p browse-cdp --test context_lifecycle --locked -- --test-threads=1` | 2 passed — 100 create/dispose volta ao baseline; kill de Chrome real → driver falha sem zumbi, relaunch ok |
 | `cargo test -p browse-cdp --test raptor_flank --locked -- --test-threads=1` | 4 passed — TZ/locale/UA/viewport/geo por Raptor (Chrome real) |
@@ -446,19 +461,17 @@ pressão de memória.
   filhos OOPIF/workers têm eventos roteados, mas não recebem a emulação — e
   `ax_snapshot` lê a sessão principal (conteúdo OOPIF pode ficar fora, como no
   protótipo da fase 3).
-- **Proxy:** no driver integrado, só `--proxy-server`/`--proxy-bypass-list`
-  por processo. Sem auth 407 via `Fetch` no driver, sem PAC, sem `proxyRef`
-  do vault. O hardening (`browse-cdp/tests/flank_hardening.rs`) prova o
-  comportamento do **Chrome** por `BrowserContext` (HTTP 407, HTTPS
-  `CONNECT`+407 com túnel TLS, SOCKS5, bypass, egress IP distinto e auth sem
-  mistura entre contextos). Medido **via tool** em [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md)
-  (`egress_tool` 3 testes): egress A/B 127.0.0.1/127.0.0.2 distintos, bypass IPv4
-  real honrado, DNS resolvido no proxy, WebRTC host mDNS + srflx STUN local
-  127.0.0.1 com egress 127.0.0.2 (não segue proxy HTTP); HTTP 407 desafia mas spawn
-  falha `ERR_INVALID_AUTH_CREDENTIALS` — **407 autenticado via tool NÃO suportado**
-  (só CDP-level `Fetch`); userinfo → `ERR_NO_SUPPORTED_PROXIES`, output
-  `configured` sem segredo; HTTPS CONNECT via tool chega ao proxy, TLS self-signed
-  não carrega; egress público/DNS intercept não medidos.
+- **Proxy:** `--proxy-server`/`--proxy-bypass-list` por processo + **auth 407 via tool**
+  (`a373bc7`): `flank.proxyRef` (resolver, binding `https://proxy.invalid`) + `Fetch` pump
+  no `RaptorDriver` (`Fetch.enable` pré-navigate, `authRequired` Proxy→`continueWithAuth`,
+  `requestPaused`→`continueRequest`). Medido **via tool** em [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md)
+  (`egress_tool` 4 testes): egress A/B distintos, bypass IPv4 real, DNS no proxy, HTTP 407
+  autenticado → `proxied-ok`, HTTPS CONNECT autenticado → túnel TLS bytes>0 (página TLS não
+  carrega: cert self-signed, sem flag insegura); negativos zero-launch/canário ausente;
+  userinfo → `ERR_NO_SUPPORTED_PROXIES`, output `configured` sem segredo. Sem PAC.
+  Limites: resolver real deve bindar a `https://proxy.invalid`, capability-mint falha
+  fechado, SOCKS5/Digest/NTLM auth não medidos, sessão filha best-effort; egress
+  público/STUN público/DNS intercept formal ainda não medidos.
 - **Flare:** WebRTC/QUIC/stream deferidos; token interno é best-effort por
   chamada (cunhado e verificado na mesma chamada, nunca sai do processo — o
   replay cache do wiring atual não é compartilhado entre chamadas/processos);

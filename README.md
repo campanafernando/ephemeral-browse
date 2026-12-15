@@ -48,8 +48,9 @@ rowser serve                      # relay com spawn_raptor, ax_snapshot, act, hu
 Com a flag: 11 tools Rowser (10 do relay — `spawn_raptor`, `destroy_raptor`, `ax_snapshot`,
 `act`, `imprint_save`, `imprint_clone`, `request_flare`, `vault_fill`, `hunt`, `human_control`
 — + `vault_totp` da página) → relay 6+10=16, página 18+1=19, capture 11, `execute` 1:
-**47 registradas / 46 com Labs off** (derivado de `local_tools()`/`rowse_tools()` lidos no
-código; não medido via listagem MCP real). `hunt` (P1-09; arg `supervise` default `true` só
+**47 registradas / 46 com Labs off** — **medidos** via `tools/list` real (MCP stdio
+`--tools all` + extensão fake, LA-P0-04 `c00ac0f`: OFF 35/36, ON 46/47 Labs off/on;
+superfície `plain` do OpenCode tem menos, não medida). `hunt` (P1-09; arg `supervise` default `true` só
 em `collectAll`) spawna Raptors paralelos validados
 antes de disparar, sem `eval`/JS/`steps`; `human_control` pede takeover de uma aba Raptor.
 `vault_totp` preenche um código
@@ -123,15 +124,16 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
   [`RUST-LLM-AGENTS.md`](docs/rowser/RUST-LLM-AGENTS.md) (LLM/agents/MCP, IDs `LA-*`, spikes S1–S7),
   [`RESEARCH-SYNTHESIS.md`](docs/rowser/RESEARCH-SYNTHESIS.md) (síntese/ADRs, §1A pesquisas 5–6),
   [`RESEARCH-ACTIONS.md`](docs/rowser/RESEARCH-ACTIONS.md) (backlog RA-*/PF-*/LA-* com status aplicado;
-  PF/LA nada aplicado @ `6610597`)
+  LA-P0-01/02/04/05 aplicados @ `eee9661`, PF-* nada, LA-P0-03 pendente)
   e [`P6-01-HEADLESS-TELLS.md`](docs/rowser/P6-01-HEADLESS-TELLS.md) (baseline de tells).
 - [`docs/rowser/CDP-LIMITS.md`](docs/rowser/CDP-LIMITS.md) — limites medidos do relay/extensão
   (`chrome.debugger`) e a decisão processo-por-Raptor (P1-11); 100 browser-contexts
   browser-level dentro do processo do Raptor medidos (`browser_context_lifecycle`, `ace2d10`).
 - [`docs/rowser/EGRESS-MEASUREMENTS.md`](docs/rowser/EGRESS-MEASUREMENTS.md) — egresso/bypass/
-  WebRTC/DNS medidos **via tool** (`egress_tool`, `4287ddc`); 407 autenticado via tool
-  **não suportado** (só CDP-level `Fetch`) e egress público não medido. Gap-wave da Fase 1
-  @ `4269f50`: soak 300 s medido (1 h manual pendente), kill+supervisor em teste único
+  WebRTC/DNS medidos **via tool** (`egress_tool`, `4287ddc`); **407 autenticado via tool
+  FECHADO** HTTP+CONNECT (`flank.proxyRef`+`Fetch`, `a373bc7`/`eee9661`; limites cert
+  TLS/capability-mint/SOCKS) e egress público não medido. Gap-wave da Fase 1
+  @ `4269f50`: soak 300 s medido (1 h em background), kill+supervisor em teste único
   (`hunt supervise`), RA-STREAM-05 parcial / RA-STREAM-07 aplicado (`StreamMetrics`).
 - [`docs/rowser/ROADMAP.md`](docs/rowser/ROADMAP.md) — status real das fases 0–7 e próximos passos.
 - [`docs/rowser/HUMAN-CONTROL.md`](docs/rowser/HUMAN-CONTROL.md) — contrato de produto/UX do

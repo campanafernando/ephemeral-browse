@@ -37,7 +37,7 @@
 > [`RESEARCH-SYNTHESIS.md`](RESEARCH-SYNTHESIS.md) (§1A pesquisas 5–6) ·
 > [`RESEARCH-ACTIONS.md`](RESEARCH-ACTIONS.md). Decisão mantida: Chromium
 > processo-por-Raptor até o gate P6-03; engines Rust só em spikes isolados;
-> **nenhum item PF-*/LA-* aplicado @ `6610597`** (só leitura/consolidação, sem bench/spike novo).
+> **@ `eee9661`:** LA-P0-01/02/04/05 aplicados/auditados/medidos (`c00ac0f`); PF-* nada aplicado; LA-P0-03 pendente.
 > **Backpressure do caminho CDP aplicado** (`f4312f1`): writer WS bounded
 > (`OUTBOUND_QUEUE_CAPACITY=64`, timeout tipado), `WS_MAX_MESSAGE_SIZE=128 MiB`,
 > screencast latest-only com fila bounded 2 + ack em task única (fila 64),
@@ -89,8 +89,9 @@ agent (MCP stdio) ──► rowser mcp (stdio) ──HTTP──► rowser serve 
   `opencode-browser-pairing-v3`, env `OPENCODE_BROWSER_*`, portas `19988` + fallback
   `19990–19997` e diretórios de estado permanecem intactos na Fase 0.
 - **Não existe** `//rowser` C++, `cxx::bridge`, pool multi-contexto de Chromium,
-  snapshot real de IndexedDB, proxy auth/SOCKS no driver
-  (hardening só em teste), transporte WebRTC/QUIC, Chromium build, K8s/Terraform. **Existe
+  snapshot real de IndexedDB, SOCKS auth medido no driver, transporte WebRTC/QUIC,
+  Chromium build, K8s/Terraform. (Proxy auth HTTP 407 **existe** no driver via
+  `flank.proxyRef`+`Fetch` pump, `a373bc7`.) **Existe
   parcial, atrás de flag (default OFF):** Raptor = processo Chromium headless próprio via
   `browse-cdp::browser::launch_raptor` (driver `driver:cdp:<raptor_id>` no relay, abas
   direct), 11 tools Rowser (10 do relay: `spawn_raptor`/`destroy_raptor`/`ax_snapshot`/`act`/
@@ -290,11 +291,11 @@ Fonte de verdade: [`INTEGRATION.md`](INTEGRATION.md). Resumo do estado real:
 | Peça | Estado |
 |---|---|
 | Fase 0 | Feita: CLI/pacote `rowser`, updater isolado, docs; superfície default intacta (35 Labs off / 36 registradas) |
-| Fase 1 (protótipo + integração) | Protótipo `browser_context.rs` provou isolamento/proxy/407; **integrado = processo-por-Raptor** (`launch_raptor` tipado `isolated_context_not_available`, endpoint loopback, perfil `0700`), sem pool `createBrowserContext` (P1-11 mediu `Not allowed` pela extensão — [`CDP-LIMITS.md`](CDP-LIMITS.md)); crates `rowser-raptor` (ator) e `rowser-pack` (scheduler/Hunt/telemetria) entregues e tool `hunt` P1-09 registrada atrás da flag (v1 sem `steps`/JS); Flank hardening + geo por Raptor + egress/bypass/WebRTC via tool provados em Chrome real ([`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md), `4287ddc`; 407 autenticado via tool **não suportado**; 100 browser-contexts browser-level dentro do Raptor em `browser_context_lifecycle`, `ace2d10`); `hunt` com arg `supervise` (kill+supervisor em teste único, `dd41727`); soak 300 s medido flat (1 h manual não rodado, P1-12) |
+| Fase 1 (protótipo + integração) | Protótipo `browser_context.rs` provou isolamento/proxy/407; **integrado = processo-por-Raptor** (`launch_raptor` tipado `isolated_context_not_available`, endpoint loopback, perfil `0700`), sem pool `createBrowserContext` (P1-11 mediu `Not allowed` pela extensão — [`CDP-LIMITS.md`](CDP-LIMITS.md)); crates `rowser-raptor` (ator) e `rowser-pack` (scheduler/Hunt/telemetria) entregues e tool `hunt` P1-09 registrada atrás da flag (v1 sem `steps`/JS); Flank hardening + geo por Raptor + egress/bypass/WebRTC via tool provados em Chrome real ([`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md), `4287ddc`; **407 autenticado via tool FECHADO** HTTP+CONNECT, `a373bc7`/`eee9661`; 100 browser-contexts browser-level dentro do Raptor em `browser_context_lifecycle`, `ace2d10`); `hunt` com arg `supervise` (kill+supervisor em teste único, `dd41727`); soak 300 s medido flat (1 h manual não rodado, P1-12) |
 | Fase 2 (protótipo + integração) | Envelope ChaCha20-Poly1305/AAD/sha256 provado em protótipo; **integrado em memória**, cookies + local/sessionStorage, **sem IndexedDB** |
 | Fase 3 (protótipo + integração) | AXTree provada em protótipo (−90% na fixture); **`ax_snapshot` integrado** (`compact`/`aria`/`ax`, sem `value` nem descendentes textuais de valor) e **`act` integrado** por `ref`/`backendNodeId` com recheck `DOM.describeNode` (sem CSS de nome/id, sem JS/`secret_ref`, texto nunca ecoado); OOPIF fora da sessão principal; E2E real cobre canário e ação |
 | Fase 4 (protótipo + integração) | Crate `rowser-flare` provada (token + pausa 3-Raptors); **integrado = `handoff` atual por aba + token interno**; WebRTC/QUIC e ator não wired |
-| Fase 5 (protótipo + integração) | Crate `rowser-vault` provada (vetores RFC 6238); integrada como lib; **`vault_fill` delega `fill_secret` e `vault_totp` preenche código TOTP (6/30/SHA-1) atrás da flag** |
+| Fase 5 (protótipo + integração) | Crate `rowser-vault` provada (vetores RFC 6238); integrada como lib; **`vault_fill` delega `fill_secret` (com `outputSchema` espelhado, LA-P0-01), `vault_totp` preenche código TOTP (6/30/SHA-1) e `flank.proxyRef` resolve credencial de proxy atrás da flag** |
 | Fase 6 | Não iniciada; gatilhos inalterados |
 
 Evidência: `browse-cdp/tests/raptor.rs` (6 testes, Chrome real, nível driver) +
@@ -305,8 +306,9 @@ testes das crates `rowser-vault`/`rowser-flare`/`rowser-raptor`/`rowser-pack`
 (comandos e limites em [`INTEGRATION.md`](INTEGRATION.md) §7–§8) e do
 `browse-script --test execute_secret_guard` (P0-R3). Pendências que seguem abertas:
 pool multi-contexto (descartado pela medição P1-11), IndexedDB real (hoje
-`PartialCapture`), persistência de imprint **sem** env key, proxy auth/SOCKS no
-driver (407 autenticado via tool não suportado — [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md)), OOPIF no Flank/AX, transporte de Flare (WebRTC/QUIC), o soak de 1 h
+`PartialCapture`), persistência de imprint **sem** env key, SOCKS5/Digest/NTLM auth
+não medidos e egress público/DNS formal pendentes (407 HTTP+CONNECT via tool fechado —
+[`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md)), OOPIF no Flank/AX, transporte de Flare (WebRTC/QUIC), o soak de 1 h
 (manual, P1-12; 300 s já medido), RA-STREAM-05 restante (`browse-bidi/src/capture.rs` unbounded), gate `protocol_send`
 do `human_control` no dispatch do relay e corpus formal P6-01.
 O gap **P0 do `execute` está fechado com qualificação** (P0-R3:
