@@ -10,6 +10,19 @@
 > externa datada lida (URL/versão no §9) · **[C]** código/doc local do Rowser ·
 > **[P]** proposta/julgamento (não é fato nem medição). Número sem marcador medido é
 > estimativa rotulada ou não entra.
+>
+> **Atualização `p6-docs` (2026-12-15, Wave 1 integrada @ `b6398f3`):** esta
+> avaliação segue válida (CEF medido e **recomendado**, não preterido; nenhum
+> binário CEF executado). Supersessões: (i) o corpus P6-01 que o §1/§8 davam
+> como pendente foi **medido** pela lane paralela — 216 sessões, 40,1%
+> bloqueado, atribuição a tells **não provada** ([`P6-01-CORPUS.md`](P6-01-CORPUS.md));
+> (ii) a bridge mínima do §5/§7 («não escrita aqui») foi entregue como
+> hello-world `cxx` **standalone 5/5** pelo P6-04 (`engine/**`), ainda **sem**
+> árvore/build Chromium; (iii) P6-05 entregou `trait Engine`+`CdpEngine`+seam
+> fail-closed (17 testes) — backend `Content` real/paridade = `p6-05b`
+> pendente. A tabela §12-6 vigente é a de [`P6-ENGINE.md`](P6-ENGINE.md) §7
+> (item a item, com ressalvas); as tabelas §1/§7 abaixo preservam a leitura
+> original da lane P6-02.
 
 ## 1. Decisão em 5 linhas
 

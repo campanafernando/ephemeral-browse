@@ -69,6 +69,21 @@
 > ack ADR-12 documentado).
 > **P6-01 baseline aplicado** (`e87932d`, [`P6-01-HEADLESS-TELLS.md`](P6-01-HEADLESS-TELLS.md)):
 > tells medidos em 1 host Chrome 159; mitigação não aplicada; corpus formal pendente.
+>
+> **Atualização Fase 6 (2026-12-15, Wave 1 integrada @ `b6398f3`):** diretiva do
+> operador de ~21:25 UTC **registra o P6-03** (go para executar a Fase 6; não é
+> aceite formal nem prova dos 3 gatilhos do §4). Medido: **P6-01** corpus de 216
+> sessões com 40,1% bloqueado, mas atribuição a tells **não provada** e teto de
+> pids ~6 Raptors (por memória 22–81) ([`P6-01-CORPUS.md`](P6-01-CORPUS.md));
+> **P6-02** CEF prebuilt `156.0.35+…8078.149` medido (wrapper 179/179 em 19,0 s) e
+> **recomendado, não preterido**, sem runtime executado
+> ([`ENGINE-EVAL.md`](ENGINE-EVAL.md)); **P6-04** scaffold `engine/**` + bridge
+> `cxx` hello-world 5/5 standalone, sem checkout/build Chromium (inviável no
+> host), Path B CEF recomendado; **P6-05** crate `rowser-engine` com
+> `trait Engine` + `CdpEngine` + seam `ContentEngine` fail-closed (17 testes,
+> rollback no nível do trait). `ContentEngine` real/paridade = lane `p6-05b`
+> **pendente**. **§12-6 não fechado** — consolidação em
+> [`P6-ENGINE.md`](P6-ENGINE.md).
 
 ## 1. O que existe hoje (não inventar beyond código)
 
@@ -90,6 +105,7 @@ dirige navegadores:
 | `rowser-raptor` | Lib (P1-06): ator por Raptor — estados, `mpsc` limitado + `oneshot`, token de cancelamento pai→filho próprio, sem `Mutex`, pause/resume e `Failed`→reposicao via `attach`. Executor injetável; adaptador de driver real é P1-07/P1-08. |
 | `rowser-pack` | Lib (P1-07/P1-13/P1-12): `PackLimits` + semáforos RAII, scheduler `JoinSet`, `Hunt` validate/barrier/`CollectAll`/`FailFast`/timeout/drain, telemetria metadata-only (só ids Swarm), failpoints/supervisor atrás da feature `fail`. A tool `hunt` (P1-09) está registrada atrás da flag sobre esta crate, com arg `supervise` (default `true`, só `CollectAll`; repõe ≤1× `driver_lost` — teste único `hunt_kill_supervisor`, `dd41727`). |
 | `rowser-stream` | **Mergeado na integração @ `3cc43c1`** (era protótipo P0 `1abf27f` + evolução P1 `86833c0`): `HumanControl`/`SessionLease` nativo, token `rstr1` single-use, WS binário JPEG com ack, input CDP completo, `GatedTab`, pixel-crop, `WebhookNotifier` e audit só de metadados. Tool `human_control` no relay atrás da flag Rowser (`659309c`). |
+| `rowser-engine` | **Novo na Fase 6 (P6-05, `e3f16ad`; merge `8b14bf0`):** fronteira `trait Engine` (= um Raptor e seus tabs) com `CdpEngine` adapter sobre `browse-cdp`/`browse-core`, seam `ContentEngine` fail-closed (`linked_backend=None`, sem FFI nesta Wave 1), parser AX mínimo sem `value` (caps 20k/2M) e suíte de conformidade Memory×Cdp (17 testes na lane). Default `Cdp`; fases 1–5 não acopladas ao `cxx`. Detalhe em [`P6-ENGINE.md`](P6-ENGINE.md) §5. O scaffold C++ fica fora do workspace Rust em `engine/**` (P6-04). |
 | `browse` (pacote `rowser`) | Binário CLI/MCP `rowser` (alias `ephemeral-browse`), setup, update, `mcp serve`/`serve`. |
 
 Topologia atual:
@@ -107,9 +123,13 @@ agent (MCP stdio) ──► rowser mcp (stdio) ──HTTP──► rowser serve 
 - A extensão viva (0.3.1 no Chromium remoto) fala protocolo v3; pairing
   `opencode-browser-pairing-v3`, env `OPENCODE_BROWSER_*`, portas `19988` + fallback
   `19990–19997` e diretórios de estado permanecem intactos na Fase 0.
-- **Não existe** `//rowser` C++, `cxx::bridge`, pool multi-contexto de Chromium,
+- **Não existe** embedder `//rowser`/`//content` construído, pool multi-contexto de Chromium,
   snapshot real de IndexedDB, SOCKS auth medido no driver, transporte WebRTC/QUIC,
-  Chromium build, K8s/Terraform. (Proxy auth HTTP 407 **existe** no driver via
+  Chromium build, K8s/Terraform. **Existe scaffold fora da árvore Chromium**
+  (`engine/**`, P6-04 `f0bcc4a`): `core/` C++ mínimo + bridge `cxx` hello-world
+  bidirecional standalone 5/5 em `engine/rust/rowser-ffi` — sem checkout, sem
+  `gn gen`, sem build Chromium (inviável no host da lane); e a fronteira Rust
+  `rowser-engine` (P6-05) **sem** FFI linkado. (Proxy auth HTTP 407 **existe** no driver via
   `flank.proxyRef`+`Fetch` pump, `a373bc7`.) **Existe
   parcial, atrás de flag (default OFF):** Raptor = processo Chromium headless próprio via
   `browse-cdp::browser::launch_raptor` (driver `driver:cdp:<raptor_id>` no relay, abas
@@ -184,6 +204,32 @@ Prova de conceito em `rust/crates/browse-cdp/tests/browser_context.rs` (2 testes
 - Não provado ainda: túnel HTTPS `CONNECT` com auth fim-a-fim, `proxyBypassList`, credenciais na
   URL/SOCKS, e se `chrome.debugger`/relay do usuário expõe `Target.createBrowserContext` (tratar
   como limite provável; pool headless próprio é a rota da fase 1).
+
+### Fase 6 — estado medido dos gatilhos (2026-12-15, Wave 1 @ `b6398f3`)
+
+> **P6-03 registrado:** diretiva do operador de 2026-12-15 ~21:25 UTC para
+> executar a Fase 6 com sessão top-level nova. Isto é o go registrado; **não**
+> declara os gatilhos abaixo satisfeitos/assinados nem aceite formal
+> (consolidação em [`P6-ENGINE.md`](P6-ENGINE.md) §1/§7):
+
+| Gatilho (§4, fase 6) | Medido | Leitura honesta |
+|---|---|---|
+| (1) Requisito de produção impossível via CDP/headless após ≥1 ciclo tentado com evidência | Nenhuma lane mediu um requisito impossível no caminho CDP atual | **Não provado** |
+| (2a) >30% das sessões bloqueadas **por tells** CDP/headless | Corpus de 216 sessões: **40,1% bloqueado** (121 ok × 81 blocked, 0 inconclusive); tells (`webdriver`, UA headless, tela 800×600, WebGL ausente) em 202/202, **iguais em ok e blocked**; egresso único, sem proxy limpo | Número excedido, **atribuição não provada ⇒ gatilho indefinido**, não satisfeito ([`P6-01-CORPUS.md`](P6-01-CORPUS.md)) |
+| (2b) >100 Raptors/host inatingível no orçamento | Por memória: 22 (8 GB) / 81 (25% do disponível); teto prático do cgroup `pids.max=1000` compartilhado ~6, máximo seguro medido 4 (onda 8 estourou o cgroup) | **Não demonstrado** neste host |
+| (3) ≥1 senior C++/Chromium + build/QA por ≥2 trimestres aprovados | Sem evidência nas lanes Wave 1 (a diretiva P6-03 é go para executar a fase, não evidência de staffing) | **Não evidenciado** — não inventar |
+
+Fora dos gatilhos, o §12-6 também exige CEF/bridge/paridade/rollback
+honestos: **CEF avaliado com números e recomendado, não preterido** (letra
+do critério não cumprida; prebuilt `156.0.35+…8078.149` medido, wrapper
+179/179 em 19,0 s, **nenhum binário CEF executado**); bridge `cxx`
+hello-world **standalone 5/5** sem árvore Chromium (P6-04, Path B CEF
+recomendado); `ContentEngine` apenas **seam fail-closed** atrás do trait
+(P6-05, 17 testes, rollback no nível da seleção) — backend real e
+paridade são da lane `p6-05b`, **pendente** nesta consolidação. Logo o
+§12-6 **não** está fechado só com a Wave 1; ver tabela item a item em
+[`P6-ENGINE.md`](P6-ENGINE.md) §7. Nenhuma promessa de `//content`/CEF
+sem evidência (C9).
 
 ## 5. Detalhamento das fases 1–5 (desenho)
 
@@ -316,7 +362,7 @@ Fonte de verdade: [`INTEGRATION.md`](INTEGRATION.md). Resumo do estado real:
 | Fase 3 (protótipo + integração) | AXTree provada em protótipo (−90% na fixture, `ea7337c`); **`ax_snapshot` integrado** (`compact`/`aria`/`ax`, sem `value` nem descendentes textuais de valor) e **`act` integrado** por `ref`/`backendNodeId` com recheck `DOM.describeNode` (sem CSS de nome/id, sem JS/`secret_ref`, texto nunca ecoado); OOPIF fora da sessão principal; E2E real cobre canário e ação. **§12-3 medido (2026-12-15):** corpus 12 páginas mediana 92,30% o200k (`2a20502`), round-trip 58/58 (`67d0eb5`), p95 5k 375 ms O2/613 ms debug + caps (`a269f65`), `mode:"aria"` byte-idêntico, OOPIF limitação medida, SoM `screenshot{som:true}` com B10 (`30a189a`) — consolidado em [`PERCEPTION.md`](PERCEPTION.md) |
 | Fase 4 (protótipo + integração) | Crate `rowser-flare` provada (token + pausa 3-Raptors); **integrado @ `8304a9c`:** `request_flare` unificado ao `HumanControl` (`FlareActor`), auditoria integrada, reaper durável, B10 no stream e gate `protocol_send` no dispatch ([`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8); **p4-core @ `00ddb3e`:** gate no driver/`check_lease` (`execute` aninhado), renovação single-use do token em `Paused` expirado (`view:"renewed"`/`token_renewed`) e reconciliação das trilhas; **p4-acceptance @ `b19010c`:** 4 testes formais do §12-4 (Hunt de 3 Chrome real, token replay/expirado/origem, túnel, auditoria) verdes. WebRTC/QUIC **não iniciado**; **fase não declarada fechada** (critérios medidos tecnicamente, aceite formal = operador) |
 | Fase 5 (protótipo + integração) | Crate `rowser-vault` provada (vetores RFC 6238); integrada como lib; **`vault_fill` delega `fill_secret` (com `outputSchema` espelhado, LA-P0-01), `vault_totp` preenche código TOTP (6/30/SHA-1) e `flank.proxyRef` resolve credencial de proxy atrás da flag**; **p5-wiring @ `0c1df3b`:** `ScopedSecretRegistry` zeroize/quotas/formas/B10 vivo e `VaultAuditRecord` emitido no dispatch com ids/`tab_hash` sem valor; **p5-residual `eb72999`:** G1-a/b/c e G2-a/b/c fechados com limites (Raptor real/clear paths, `jti_hash`, proveniência, audit do `execute`, reason estrutural); **p5-otp `4bccc44`:** OTP IMAP/webhook crate-level (mailbox = `handoff`); **p5-openbao `1330317`:** `VaultUnavailable` ponta-a-ponta em fake (resolver opt-in). §12-5 medido tecnicamente com ressalvas, aceite formal = operador ([`VAULT-AUDIT.md`](VAULT-AUDIT.md)); fase **não** declarada fechada (P5-07 mailbox/P5-08 parked) |
-| Fase 6 | Não iniciada; gatilhos inalterados |
+| Fase 6 | **Ativa por diretiva registrada do operador (P6-03, 2026-12-15); Wave 1 integrada @ `b6398f3`** — P6-01 corpus 216 sessões/40,1% bloqueado sem atribuição a tells provada e teto de pids ~6 (memória 22–81); P6-02 CEF prebuilt medido e **recomendado** (não preterido, sem runtime); P6-04 scaffold `engine/**` + bridge `cxx` hello-world 5/5 standalone **sem** build Chromium; P6-05 `trait Engine`+`CdpEngine`+seam `ContentEngine` fail-closed (17 testes). `p6-05b` (backend real/paridade) **pendente**; **§12-6 não fechado**, gatilho 3 sem evidência — ver [`P6-ENGINE.md`](P6-ENGINE.md) |
 
 Evidência: `browse-cdp/tests/raptor.rs` (6 testes, Chrome real, nível driver) +
 `browse-cdp/tests/flank_hardening.rs` (5 testes, Chrome real) +
@@ -330,7 +376,7 @@ pool multi-contexto (descartado pela medição P1-11), IndexedDB real (hoje
 não medidos e egress público/DNS formal pendentes (407 HTTP+CONNECT via tool fechado —
 [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md)), OOPIF no Flank/AX, transporte de Flare (WebRTC/QUIC), RA-STREAM-05 restante (`browse-bidi/src/capture.rs` unbounded),
 `execute` aninhado fora do gate de pausa humana (o gate `protocol_send` do dispatch foi fechado em
-`8304a9c`; `GuardedTabDriver` do `browse-core` segue) e corpus formal P6-01.
+`8304a9c`; `GuardedTabDriver` do `browse-core` segue) e atribuição causal do corpus P6-01 (216 sessões medidas na Fase 6, sem atribuição a tells — [`P6-01-CORPUS.md`](P6-01-CORPUS.md)).
 O gap **P0 do `execute` está fechado com qualificação** (P0-R3:
 `eval`/`page.evaluate`/`locator.evaluate`/`query`/`$$eval`/`evaluateAll` recusados
 em aba com segredo, antes do attach; ver [`SECURITY.md`](SECURITY.md)).
@@ -467,6 +513,7 @@ Raptor (TabDriver, Flank, lease)
 - Sem tocar as 35 tools/protocolo v3 default até a flag de ativação.
 - **Norte visual desktop/web (2026-12-15):** [`PRODUCT-VISUAL.md`](PRODUCT-VISUAL.md) §8
   (console em 3 abas Hunt → Swarm Execution → Automated Packs; correções C9–C15: `//content`
-  só na Fase 6/P6-03, `PACK` × `HUNT`, `0 Flares`, 64 slots, domínio, Flank IDs e progresso
+  só na Fase 6 — P6-03 hoje registrado como diretiva, `//content` não construído e §12-6
+  não fechado (C9, [`P6-ENGINE.md`](P6-ENGINE.md)), `PACK` × `HUNT`, `0 Flares`, 64 slots, domínio, Flank IDs e progresso
   agregado; wireframe `assets/product-visual-desktop-wireframe.svg`). Vault/Metrics ausentes
   no desktop = gap/decisão do operador; UI não implementada.

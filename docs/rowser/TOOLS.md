@@ -38,6 +38,13 @@ Convenções gerais:
 > `ROWSER_TOOLS=1`, default OFF) implementou, o que é parcial e o que ainda não
 > existe. Detalhes em [`INTEGRATION.md`](INTEGRATION.md). Cada seção ganhou uma
 > nota “Implementação atual” com as diferenças.
+>
+> **Fase 6 (2026-12-15, Wave 1 @ `b6398f3`): nenhuma tool nova.** O crate
+> `rowser-engine` (`trait Engine`/`CdpEngine`, P6-05) é fronteira de
+> biblioteca **não registrada** no relay/MCP e o scaffold `engine/**` (P6-04)
+> é standalone: contagens **35/36 OFF e 46/47 ON intactas** por construção
+> (gate final da fase re-mede). Contratos abaixo inalterados; ver
+> [`P6-ENGINE.md`](P6-ENGINE.md).
 
 | Tool alvo | Status real | Diferença-chave vs contrato original |
 |---|---|---|

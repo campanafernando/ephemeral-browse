@@ -12,6 +12,12 @@
 > **Flag OFF (default): nada muda —
 > 35 tools MCP com Labs off / 36 registradas, como abaixo.**
 >
+> **Atualização Fase 6 (2026-12-15, Wave 1 @ `b6398f3`):** nenhuma tool nova —
+> `rowser-engine`/`engine/**` não registram nada no relay/MCP (fronteira de
+> biblioteca + scaffold standalone). Contagens **inalteradas por construção:
+> OFF 35/36 e ON 46/47** (Labs off/on); a re-medição é do gate final da fase.
+> Ver [`P6-ENGINE.md`](P6-ENGINE.md).
+>
 > **Atualização Fase 3 (2026-12-15):** nenhuma tool nova nas lanes P3-08..P3-11. A tool
 > `screenshot` ganhou só o param booleano `som` (default `false`; overlay numerado + mapa,
 > B10 antes da captura — [`SOM.md`](SOM.md)) e `ax_snapshot` manteve o `outputSchema` (descreve
