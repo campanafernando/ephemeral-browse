@@ -15,6 +15,7 @@ pub mod human;
 pub mod input;
 mod navigation;
 pub mod page;
+mod rowse;
 mod schemas;
 mod scripts;
 pub(crate) mod secret;
@@ -27,6 +28,7 @@ mod upload;
 mod webmcp;
 
 pub use page::{Element, TabPage};
+pub use rowse::rowse_tools;
 pub use tools::tools;
 
 use std::sync::Arc;

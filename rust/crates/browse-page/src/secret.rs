@@ -7,10 +7,12 @@
 //! at any length. The site still receives the value when filled; that is the honest limit of blind injection.
 
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow, bail};
-use browse_core::secrets::{CAPABILITY_ENV, PasswordTarget, ResolvedSecret, SecretRef, SecretRegistry, SecretResolveContext, SecretResolver, capability_flag_on, tab_registry};
+use browse_core::secrets::{
+    CAPABILITY_ENV, PasswordTarget, ResolvedSecret, SecretRef, SecretRegistry, SecretResolveContext, SecretResolver, SecretValue, capability_flag_on, tab_registry,
+};
 use browse_core::{TabId, ToolContext, ToolOutput, sha256_hex};
 use serde_json::{Value, json};
 
@@ -140,9 +142,44 @@ async fn resolve_once(
     }
 }
 
+/// What [fill_secret_with] writes into the field: the resolved secret itself, or an RFC 6238 TOTP
+/// code derived from it at `time_unix` (base32 seed, SHA-1, 6 digits, 30 s step).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Transform {
+    Raw,
+    Totp(i64),
+}
+
 pub(crate) async fn fill_secret(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
+    fill_secret_with(ctx, args, Transform::Raw).await
+}
+
+/// `vault_totp`: the same blind resolution and guardrails as `fill_secret`, but the field receives a
+/// TOTP code derived from the resolved base32 seed instead of the seed itself.
+pub(crate) async fn vault_totp(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
+    vault_totp_at(ctx, args, unix_now()?).await
+}
+
+/// [vault_totp] at an injected Unix time, so RFC vectors are pinned without touching the clock.
+pub(crate) async fn vault_totp_at(ctx: ToolContext, args: Value, time_unix: i64) -> Result<ToolOutput> {
+    fill_secret_with(ctx, args, Transform::Totp(time_unix)).await
+}
+
+fn unix_now() -> Result<i64> {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| anyhow!("the system clock is before the Unix epoch, so no TOTP code was generated"))?
+        .as_secs();
+    i64::try_from(seconds).map_err(|_| anyhow!("the system clock is out of range, so no TOTP code was generated"))
+}
+
+async fn fill_secret_with(ctx: ToolContext, args: Value, transform: Transform) -> Result<ToolOutput> {
+    let tool = match transform {
+        Transform::Raw => "fill_secret",
+        Transform::Totp(_) => "vault_totp",
+    };
     // Parse first: an invalid ref or a missing target refuses before the page is touched and before any resolve.
-    let (reference, spec) = parse_secret_args(&args)?;
+    let (reference, spec) = parse_secret_args_for(&args, tool)?;
     let resolver = ctx
         .browser
         .secret_resolver()
@@ -150,7 +187,7 @@ pub(crate) async fn fill_secret(ctx: ToolContext, args: Value) -> Result<ToolOut
             let cause = ctx.browser.secret_resolver_error().map(|error| format!(": {error}")).unwrap_or_default();
             anyhow!("no secret resolver is configured{cause}, so {reference} cannot be filled; nothing was filled")
         })?;
-    let c = open_input(&ctx, &args, "fill_secret").await?;
+    let c = open_input(&ctx, &args, tool).await?;
     let timeout = timeout_arg(&args, crate::tools::ACTION_TIMEOUT_MS);
     let force = bool_arg(&args, "force");
     run_action(&c, AfterOptions::default(), move |c, input, out| {
@@ -186,7 +223,17 @@ pub(crate) async fn fill_secret(ctx: ToolContext, args: Value) -> Result<ToolOut
             // Pair binding: the ref's own origins must include this frame's origin, not only the tab allowlist.
             check_target(c, &frame_url, resolved.origins()).await?;
 
-            let value = resolved.value();
+            // The value that will be typed: the resolved secret, or a TOTP code derived from it. The code
+            // lives in its own zeroizing SecretValue and the resolved seed is zeroized when `resolved`
+            // drops; neither ever reaches output, errors or logs.
+            let code;
+            let value = match transform {
+                Transform::Raw => resolved.value(),
+                Transform::Totp(time_unix) => {
+                    code = totp_code_value(resolved.value().expose(), time_unix)?;
+                    &code
+                }
+            };
             let chars = value.chars();
             let registry = tab_registry(&c.ctx, c.page.tab()).await?;
             registry.register(value.expose());
@@ -204,12 +251,18 @@ pub(crate) async fn fill_secret(ctx: ToolContext, args: Value) -> Result<ToolOut
 /// The secret ref and the target spec from `fill_secret` arguments. The vault ref rides in `secret_ref`, or in
 /// `ref` when it starts with `vault://`; the target is a `selector`, a `target_ref`, or a snapshot `ref` when
 /// `secret_ref` named the secret.
+#[cfg(test)]
 pub(crate) fn parse_secret_args(args: &Value) -> Result<(SecretRef, Spec)> {
+    parse_secret_args_for(args, "fill_secret")
+}
+
+/// [parse_secret_args] with the tool name in its refusals: `vault_totp` takes the same arguments.
+fn parse_secret_args_for(args: &Value, tool: &str) -> Result<(SecretRef, Spec)> {
     let secret_ref = str_arg(args, "secret_ref").filter(|text| !text.trim().is_empty());
     let plain_ref = str_arg(args, "ref").filter(|text| !text.trim().is_empty());
     let raw = secret_ref
         .or_else(|| plain_ref.filter(|text| text.trim().starts_with("vault://")))
-        .ok_or_else(|| anyhow!("fill_secret needs a secret ref: secret_ref (or ref) like vault://team/app/password"))?;
+        .ok_or_else(|| anyhow!("{tool} needs a secret ref: secret_ref (or ref) like vault://team/app/password"))?;
     let reference = SecretRef::parse(raw)?;
     let selector = str_arg(args, "selector").filter(|text| !text.trim().is_empty());
     let target_ref = str_arg(args, "target_ref")
@@ -218,9 +271,19 @@ pub(crate) fn parse_secret_args(args: &Value) -> Result<(SecretRef, Spec)> {
     let spec = match (selector, target_ref) {
         (Some(selector), _) => Spec::Selector(selector.to_string()),
         (None, Some(reference_ref)) => Spec::Ref(reference_ref.trim().to_string()),
-        (None, None) => bail!("fill_secret needs a target: a selector, or the field's snapshot ref"),
+        (None, None) => bail!("{tool} needs a target: a selector, or the field's snapshot ref"),
     };
     Ok((reference, spec))
+}
+
+/// The TOTP code for `time_unix` from a base32 seed (RFC 6238 defaults: SHA-1, 6 digits, 30 s),
+/// held in a zeroizing [SecretValue]. Any unusable seed (bad base32, empty, shorter than RFC 4226's
+/// 128 bits) refuses generically: no error string carries the seed or a code.
+fn totp_code_value(seed: &str, time_unix: i64) -> Result<SecretValue> {
+    let refuse = || anyhow!("the secret is not a usable TOTP seed (base32, at least 128 bits), so nothing was filled");
+    let decoded = rowser_vault::decode_base32(seed).map_err(|_| refuse())?;
+    let code = rowser_vault::Totp::new(decoded).code_at(time_unix).map_err(|_| refuse())?;
+    SecretValue::new(code).map_err(|_| refuse())
 }
 
 /// `scheme://authority` of a frame URL, lowercased (userinfo kept); None when the URL names no authority.
@@ -446,6 +509,8 @@ mod tests {
 
     const CANARY: &str = "CANARY-p@ss w0rd";
     const REF: &str = "vault://team/app/password";
+    /// RFC 4648 base32 of RFC 4226's test secret "12345678901234567890".
+    const RFC_SEED: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 
     // -- argument parsing ---------------------------------------------------
 
@@ -964,6 +1029,12 @@ mod tests {
         tool.call(harness.ctx.clone(), args).await.unwrap()
     }
 
+    async fn call_rowse_tool(harness: &Harness, name: &str, args: Value) -> ToolOutput {
+        let tools = crate::rowse_tools();
+        let tool = tools.iter().find(|tool| tool.spec().name == name).unwrap();
+        tool.call(harness.ctx.clone(), args).await.unwrap()
+    }
+
     fn output_text(output: &ToolOutput) -> String {
         let mut text = output
             .content
@@ -1026,6 +1097,91 @@ mod tests {
         assert!(!output.is_error, "{}", output_text(&output));
         assert_eq!(resolver.calls().len(), 1, "the resolver is called once, even across the stale retry");
         assert_eq!(fills(&harness), vec![CANARY]);
+    }
+
+    // -- TOTP (vault_totp) ------------------------------------------------------
+
+    #[test]
+    fn totp_code_matches_the_rfc_vectors_at_the_default_parameters() {
+        // RFC 6238 SHA-1 vectors at 8 digits, truncated to the 6-digit default: T=59 -> 94287082 -> 287082
+        // (RFC 4226 counter 1) and T=1111111109 -> 07081804 -> 081804.
+        assert_eq!(totp_code_value(RFC_SEED, 59).unwrap().expose(), "287082");
+        assert_eq!(totp_code_value(RFC_SEED, 1111111109).unwrap().expose(), "081804");
+        // The 30 s window: the same step gives the same code, the next step a different one.
+        assert_eq!(totp_code_value(RFC_SEED, 60).unwrap().expose(), totp_code_value(RFC_SEED, 89).unwrap().expose());
+        assert_ne!(totp_code_value(RFC_SEED, 59).unwrap().expose(), totp_code_value(RFC_SEED, 90).unwrap().expose());
+    }
+
+    #[test]
+    fn totp_code_refuses_unusable_seeds_generically() {
+        // Empty, too short for RFC 4226, not base32, lowercase and bad padding: one generic refusal, no seed.
+        for seed in ["", "MY", "not base32!", "gezdgnbvgy3tqojqgezdgnbvgy3tqojq", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ===="] {
+            let error = totp_code_value(seed, 59).unwrap_err();
+            let text = format!("{error:#}");
+            assert!(text.contains("not a usable TOTP seed"), "{seed:?}: {text}");
+            if !seed.is_empty() {
+                assert!(!text.contains(seed), "{seed:?} leaked into its error: {text}");
+            }
+            assert!(!text.contains("287082"), "{seed:?}: a code leaked into the error: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn vault_totp_fills_the_code_and_registers_it_not_the_seed() {
+        let resolver = FakeResolver::value(RFC_SEED, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver.clone()), "text", "ok", false, None, false);
+        let output = vault_totp_at(harness.ctx.clone(), json!({ "tab": 1, "secret_ref": REF, "selector": "#otp" }), 59).await.unwrap();
+        assert!(!output.is_error, "{}", output_text(&output));
+        let text = output_text(&output);
+        assert!(text.contains(REF), "{text}");
+        assert!(text.contains("[hidden: 6 characters]"), "{text}");
+        assert!(!text.contains(RFC_SEED), "the seed reached tool output: {text}");
+        assert!(!text.contains("287082"), "the code reached tool output: {text}");
+        assert_eq!(resolver.calls(), vec!["team/app/password"]);
+        assert_eq!(fills(&harness), vec!["287082"], "the field receives the code, not the seed");
+        let registry = tab_registry(&harness.ctx, 1).await.unwrap();
+        assert_eq!(registry.values(), vec!["287082".to_string()], "the code is registered for scrubbing, never the seed");
+        assert_eq!(scrub_text(&harness.ctx, 1, "otp 287082").await, "otp [redacted]");
+    }
+
+    #[tokio::test]
+    async fn vault_totp_with_the_system_clock_fills_one_six_digit_code() {
+        let resolver = FakeResolver::value(RFC_SEED, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver), "text", "ok", false, None, false);
+        let output = call_rowse_tool(&harness, "vault_totp", json!({ "tab": 1, "secret_ref": REF, "selector": "#otp" })).await;
+        assert!(!output.is_error, "{}", output_text(&output));
+        assert!(output_text(&output).contains("[hidden: 6 characters]"), "{}", output_text(&output));
+        let filled = fills(&harness);
+        assert_eq!(filled.len(), 1);
+        assert_eq!(filled[0].len(), 6);
+        assert!(filled[0].chars().all(|ch| ch.is_ascii_digit()), "{filled:?}");
+        assert_eq!(tab_registry(&harness.ctx, 1).await.unwrap().values(), filled);
+        assert!(!output_text(&output).contains(&filled[0]), "the code reached tool output");
+    }
+
+    #[tokio::test]
+    async fn vault_totp_refuses_an_unusable_seed_without_filling_or_leaking_it() {
+        let seed = "not-base32!";
+        let resolver = FakeResolver::value(seed, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver), "text", "ok", false, None, false);
+        let output = call_rowse_tool(&harness, "vault_totp", json!({ "tab": 1, "secret_ref": REF, "selector": "#otp" })).await;
+        assert!(output.is_error, "{}", output_text(&output));
+        let text = output_text(&output);
+        assert!(text.contains("not a usable TOTP seed"), "{text}");
+        assert!(!text.contains(seed), "{text}");
+        assert!(fills(&harness).is_empty(), "an unusable seed fills nothing");
+        assert!(tab_registry(&harness.ctx, 1).await.unwrap().is_empty(), "nothing is registered for a code that was never made");
+    }
+
+    #[tokio::test]
+    async fn fill_secret_still_fills_the_resolved_value_raw() {
+        // The shared fill helper with Transform::Raw: a base32-looking secret is filled as is, never as a code.
+        let resolver = FakeResolver::value(RFC_SEED, &["https://app.example"]);
+        let harness = setup("https://app.example/", None, &["https://app.example"], Some(resolver), "password", "ok", false, None, false);
+        let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
+        assert!(!output.is_error, "{}", output_text(&output));
+        assert!(output_text(&output).contains("[hidden: 32 characters]"), "{}", output_text(&output));
+        assert_eq!(fills(&harness), vec![RFC_SEED]);
     }
 
     // -- refusals before any fill ----------------------------------------------

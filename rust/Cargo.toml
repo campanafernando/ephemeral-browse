@@ -22,6 +22,7 @@ browse-relay = { path = "crates/browse-relay" }
 browse-page = { path = "crates/browse-page" }
 browse-capture = { path = "crates/browse-capture" }
 browse-script = { path = "crates/browse-script" }
+rowser-vault = { path = "crates/rowser-vault" }
 
 [profile.release]
 opt-level = "z"
