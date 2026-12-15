@@ -553,6 +553,16 @@ impl TabPolicy for RelayTabPolicy {
         }
         Ok(())
     }
+
+    /// A human lease on this tab pauses the agent: writes and raw protocol commands (AX/snapshot
+    /// reads included, since raw CDP is a write primitive) are refused until it is released. The
+    /// human's own stream input goes through the ungated raw driver, never this policy.
+    fn check_paused(&self, action: &str) -> Result<(), String> {
+        match crate::human_control::agent_pause_refusal(&self.relay, action, self.tab) {
+            Some(message) => Err(message),
+            None => Ok(()),
+        }
+    }
 }
 
 /// The relay as `browse_core::Browser`, handed to every tool.
@@ -694,13 +704,18 @@ impl Browser for RelayBrowser {
 
     /// The lease check for a tool call made inside `execute`: the same refusal a dispatched call gets (the
     /// session claim of the running call, no explicit owner), so an inner call cannot reach a tab leased by
-    /// another session. The outer `execute` check only covers the tab named on `execute` itself.
+    /// another session. The outer `execute` check only covers the tab named on `execute` itself. The human
+    /// pause gate is the dispatch gate's twin here: page tools inside a script are refused on a paused tab
+    /// exactly as the same call would be at dispatch (the allowlisted bookkeeping tools stay usable).
     async fn check_lease(&self, tool: &str, tab: TabId) -> anyhow::Result<()> {
         let session = crate::serve::SESSION.try_with(|session| session.clone()).unwrap_or_default();
-        match crate::tools::lease_call_refusal(&self.0, tool, tab, &session, None) {
-            Some(message) => anyhow::bail!(message),
-            None => Ok(()),
+        if let Some(message) = crate::tools::lease_call_refusal(&self.0, tool, tab, &session, None) {
+            anyhow::bail!(message);
         }
+        if let Some(message) = crate::human_control::agent_pause_refusal(&self.0, tool, tab) {
+            anyhow::bail!(message);
+        }
+        Ok(())
     }
 
     async fn check_input(&self, tab: TabId, action: &str) -> Result<(), String> {

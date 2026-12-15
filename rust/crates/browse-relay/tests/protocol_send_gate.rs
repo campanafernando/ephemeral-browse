@@ -158,11 +158,27 @@ async fn protocol_send_gate_refuses_the_paused_raptor_only_and_releases() -> any
     let sibling = call_json(&relay, "eval", json!({ "tab": tab_b, "world": "main", "expression": "2 + 2" })).await?;
     ensure!(sibling == 4, "{sibling}");
 
+    // The browse-core seam: the relay's guarded driver (RelayTabPolicy) refuses raw CDP on the
+    // paused tab too, not only the dispatch above.
+    let guarded = handle.browser().tab_driver(tab_a).await?;
+    let guarded_canary = "document.body.dataset.guardedRan = 'yes'; 'ran'";
+    let refused = guarded.protocol_send("Runtime.evaluate", json!({ "expression": guarded_canary, "returnByValue": true })).await;
+    ensure!(
+        matches!(&refused, Err(browse_core::DriverError::Refused(reason)) if reason.contains("paused_for_human")),
+        "guarded raw CDP is refused paused_for_human during the lease: {refused:?}"
+    );
+
     // Release: A answers again, and the refused canary never ran in the meantime.
     let released = call_json(&relay, "human_control", json!({ "action": "release", "challenge_id": challenge })).await?;
     ensure!(released["agent_paused"] == false, "{released}");
     let untouched: Value = call_json(&relay, "eval", json!({ "tab": tab_a, "world": "main", "expression": "document.body.dataset.gateRan ?? null" })).await?;
     ensure!(untouched == Value::Null, "the refused expression reached Chrome: {untouched}");
+    // Same for the guarded raw path: after release it delegates to the real driver again.
+    let raw_allowed = guarded.protocol_send("Runtime.evaluate", json!({ "expression": guarded_canary, "returnByValue": true })).await?;
+    ensure!(raw_allowed["result"]["value"] == "ran", "{raw_allowed}");
+    let guarded_ran: Value =
+        call_json(&relay, "eval", json!({ "tab": tab_a, "world": "main", "expression": "document.body.dataset.guardedRan ?? null" })).await?;
+    ensure!(guarded_ran == "yes", "after release the guarded raw path runs: {guarded_ran}");
     let _ax = call_json(&relay, "ax_snapshot", json!({ "tab": tab_a, "mode": "ax" })).await?;
     let ran = call_json(&relay, "eval", json!({ "tab": tab_a, "world": "main", "expression": canary })).await?;
     ensure!(ran == CANARY, "after release the agent runs again: {ran}");
