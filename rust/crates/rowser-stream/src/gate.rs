@@ -34,9 +34,9 @@ impl GatedTab {
     }
 }
 
-// The trait surface is large; delegate reads verbatim and gate the writes, mirroring
-// `browse_core::GuardedTabDriver` (raw `protocol_send` stays with the trusted agent plane,
-// exactly as the relay's guard delegates it).
+// The trait surface is large; delegate reads verbatim and gate the writes. Raw `protocol_send`
+// is gated too: a raw CDP command is a write primitive (Runtime.evaluate, Page.navigate, input
+// domains), so during a human lease the agent never reaches the browser through this driver.
 #[async_trait]
 impl TabDriver for GatedTab {
     fn events(&self) -> broadcast::Receiver<PageEvent> {
@@ -89,6 +89,7 @@ impl TabDriver for GatedTab {
         self.inner.disarm_file_chooser_interception(arm).await
     }
     async fn protocol_send(&self, method: &str, params: Value) -> DriverResult<Value> {
+        self.check()?;
         self.inner.protocol_send(method, params).await
     }
 
