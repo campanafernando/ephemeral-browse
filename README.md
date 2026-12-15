@@ -25,6 +25,11 @@ Slate · `#94A3B8` Structural Neutral. Material visual original em [`brand/`](br
 - **Segredos cegos**: `fill_secret` / `vault_fill` com ref `vault://browser/<mídia>/<campo>`,
   capability HMAC v1, bind `ref/origin/tab/fh`, replay cache, lease opt-in e guardas de egresso.
 - **HITL**: `handoff` (pausa por aba) + `hitl` (rect/crop/clique) + stream atual.
+  **HumanControl nativo** é protótipo P0/P1 na branch `rowser-stream` @ `03eec3a` (crate
+  `rowser-stream`): take over/release, input CDP completo, token single-use, crop e webhook;
+  a tool `human_control` existe no relay atrás da flag Rowser, sem deploy e sem mudar as
+  35 tools/protocolo v3 com a flag OFF — ver
+  [`docs/rowser/HUMAN-CONTROL.md`](docs/rowser/HUMAN-CONTROL.md).
 - **Isolamento de updates**: o updater **não** consulta o serviço upstream (`anoma.ly` /
   `@opencode/browse`) por padrão. Só há update se `OPENCODE_BROWSER_RELEASE_SERVICE` apontar para um
   serviço Rowser explícito.
@@ -36,13 +41,14 @@ nas 35 tools MCP com Labs off / 36 registradas):
 
 ```bash
 OPENCODE_BROWSER_ROWSER_TOOLS=1   # ou ROWSER_TOOLS=1
-rowser serve                      # relay com spawn_raptor, ax_snapshot, act, imprint, flare, vault_fill, vault_totp…
+rowser serve                      # relay com spawn_raptor, ax_snapshot, act, imprint, flare, human_control, vault_fill, vault_totp…
 ```
 
-Com a flag: 9 tools Rowser (8 do relay, incl. `act`, + `vault_totp` da página) →
-45 tools registradas / 44 com Labs off (derivado). `vault_totp` preenche um código TOTP
-RFC 6238 a partir de uma seed no cofre, com a mesma resolução cega do
-`fill_secret` (saída `[hidden: 6 characters]`).
+Com a flag: 10 tools Rowser (9 do relay, incl. `act` e `human_control`, + `vault_totp` da
+página) → 46 tools registradas / 45 com Labs off (derivado). `vault_totp` preenche um código
+TOTP RFC 6238 a partir de uma seed no cofre, com a mesma resolução cega do
+`fill_secret` (saída `[hidden: 6 characters]`). `human_control` faz takeover nativo de uma
+aba Raptor e devolve só metadata: o token vai out-of-band, nunca na saída do tool.
 
 Detalhes, contratos e limites honestos em
 [`docs/rowser/INTEGRATION.md`](docs/rowser/INTEGRATION.md).
@@ -105,7 +111,12 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
   como habilitar, contratos das 9 tools, arquitetura e pendências.
 - [`docs/rowser/CDP-LIMITS.md`](docs/rowser/CDP-LIMITS.md) — limites medidos do relay/extensão
   (`chrome.debugger`) e a decisão processo-por-Raptor (P1-11).
-- [`docs/rowser/ROADMAP.md`](docs/rowser/ROADMAP.md) — status real das fases 0–6 e próximos passos.
+- [`docs/rowser/ROADMAP.md`](docs/rowser/ROADMAP.md) — status real das fases 0–7 e próximos passos.
+- [`docs/rowser/HUMAN-CONTROL.md`](docs/rowser/HUMAN-CONTROL.md) — contrato de produto/UX do
+  controle humano nativo (take over/release, estados, token, input, segurança) e status P0/P1
+  do protótipo.
+- [`docs/rowser/STREAM-RESEARCH.md`](docs/rowser/STREAM-RESEARCH.md) — pesquisa de transporte
+  (MJPEG/WS × binário × WebRTC), medições locais, ADRs e plano de qualidade.
 - [`brand/BRAND.md`](brand/BRAND.md) — contexto visual original (assets preservados).
 - Pesquisa prévia e addenda do fork: [`docs/federation-v1.md`](docs/federation-v1.md),
   [`docs/federation-close.md`](docs/federation-close.md), [`NOTICE`](NOTICE).

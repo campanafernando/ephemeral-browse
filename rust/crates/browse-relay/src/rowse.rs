@@ -30,15 +30,15 @@ fn relay() -> anyhow::Result<Arc<Relay>> {
     RELAY.try_with(Arc::clone).map_err(|_| anyhow!("This tool runs only inside the browse relay"))
 }
 
-fn json_output(value: Value) -> ToolOutput {
+pub(crate) fn json_output(value: Value) -> ToolOutput {
     ToolOutput::text(value.to_string())
 }
 
-fn string(args: &Value, key: &str) -> Option<String> {
+pub(crate) fn string(args: &Value, key: &str) -> Option<String> {
     args.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
-fn object(properties: Value, required: &[&str]) -> Value {
+pub(crate) fn object(properties: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": properties, "required": required, "additionalProperties": false })
 }
 
@@ -52,7 +52,7 @@ fn bool_arg(args: &Value, key: &str, default: bool) -> anyhow::Result<bool> {
 
 /// Whole-number argument clamped into `min..=max`; a non-number is an error, never a secret-bearing echo beyond
 /// the value the caller sent.
-fn clamped_int(args: &Value, key: &str, default: i64, min: i64, max: i64) -> anyhow::Result<i64> {
+pub(crate) fn clamped_int(args: &Value, key: &str, default: i64, min: i64, max: i64) -> anyhow::Result<i64> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(default.clamp(min, max)),
         Some(value) => match value.as_i64() {
@@ -63,7 +63,7 @@ fn clamped_int(args: &Value, key: &str, default: i64, min: i64, max: i64) -> any
 }
 
 /// The chosen tab id a numeric-or-chosen `tab` argument stands for in this relay.
-fn resolve_tab_value(relay: &Relay, value: &Value) -> anyhow::Result<i64> {
+pub(crate) fn resolve_tab_value(relay: &Relay, value: &Value) -> anyhow::Result<i64> {
     match browse_core::tab_argument(value)? {
         browse_core::TabArg::Id(tab) => Ok(tab),
         browse_core::TabArg::Chosen(chosen) => relay.resolve_chosen_tab(&chosen),
@@ -308,7 +308,7 @@ async fn spawn_raptor_inner(
 }
 
 /// The Raptor entry (and its raw driver) owning `tab`, refusing extension/profile tabs.
-fn raptor_for_tab(relay: &Relay, tab: i64) -> anyhow::Result<(Arc<DriverEntry>, Arc<dyn TabDriver>)> {
+pub(crate) fn raptor_for_tab(relay: &Relay, tab: i64) -> anyhow::Result<(Arc<DriverEntry>, Arc<dyn TabDriver>)> {
     if !relay.is_direct_tab(tab) {
         bail!("tab {tab} is not a Rowser Raptor tab: imprint/raptor tools need a headless Raptor tab from spawn_raptor, not an extension or profile tab");
     }
@@ -3504,5 +3504,6 @@ pub fn rowse_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(ImprintCloneTool),
         Arc::new(RequestFlareTool),
         Arc::new(VaultFillTool),
+        crate::human_control::human_control_tool(),
     ]
 }

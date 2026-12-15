@@ -6,8 +6,9 @@
 > tools registradas ainda.
 >
 > **Exceção opt-in (integração):** com `OPENCODE_BROWSER_ROWSER_TOOLS=1` /
-> `ROWSER_TOOLS=1` no processo do relay, 9 tools Rowser entram na superfície
-> (8 do relay + `vault_totp` da página; ver §5 e [`INTEGRATION.md`](INTEGRATION.md)).
+> `ROWSER_TOOLS=1` no processo do relay, 10 tools Rowser entram na superfície
+> (9 do relay, incluindo `human_control`, + `vault_totp` da página; ver §5 e
+> [`INTEGRATION.md`](INTEGRATION.md)).
 > **Flag OFF (default): nada muda —
 > 35 tools MCP com Labs off / 36 registradas, como abaixo.**
 
@@ -107,9 +108,9 @@ migração de prompts/automações.
 [`INTEGRATION.md`](INTEGRATION.md).
 
 Com `OPENCODE_BROWSER_ROWSER_TOOLS=1` ou `ROWSER_TOOLS=1` truthy no processo
-que monta as tools, `browse_relay::tools()` anexa 8 tools às 6 do relay (14) e
-`browse::relay::local_tools()` anexa `vault_totp` da página: 9 tools Rowser
-(15 no subconjunto relay/página; total registrado 45; 44 com Labs off, derivado
+que monta as tools, `browse_relay::tools()` anexa 9 tools às 6 do relay (15) e
+`browse::relay::local_tools()` anexa `vault_totp` da página: 10 tools Rowser
+(16 no subconjunto relay/página; total registrado 46; 45 com Labs off, derivado
 de `local_tools()`/`surface.rs`). **Flag OFF
 (default): superfície intacta — 6 tools do relay, 35 MCP com Labs off / 36
 registradas.**
@@ -123,6 +124,7 @@ registradas.**
 | `imprint_save` | Snapshot cifrado (cookies + storage) em memória do processo | `plain`, `all` |
 | `imprint_clone` | Clona imprint em Raptors novos isolados | `plain`, `all` |
 | `request_flare` | Pausa humana por aba via `handoff` atual, outcome `resumed`/`timeout`/`cancelled` | `plain`, `all` |
+| `human_control` | Takeover nativo de uma aba Raptor (`rowser-stream`): lease pausado, WS loopback, metadata sem token (entrega out-of-band) | `plain`, `all` |
 | `vault_fill` | Alias que delega a `fill_secret` (mesmos args/saída) | `plain`, `all` |
 | `vault_totp` | Código TOTP RFC 6238 (6/30/SHA-1) de seed base32, com os mesmos args/guardas de `fill_secret`; saída `[hidden: 6 characters]` | `plain`, `all` |
 | `navigate` (existente) | Opera na aba Raptor retornada por `spawn_raptor` como nas demais abas | já existia |

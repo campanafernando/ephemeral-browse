@@ -16,6 +16,19 @@
 > `act` P3-07 (`0704832` + lease `48805e8`) e soak curto/failpoints P1-12 (`84c6133`). Fonte de
 > verdade dessa integração: [`INTEGRATION.md`](INTEGRATION.md). Relay vivo, `opencode.json`,
 > OpenBao e painel intocados.
+>
+> **Atualização HumanControl (2026-12-15):** o controle humano virou **ator nativo**
+> do motor, por decisão do operador (`ADDENDUM-browser-x-brand.md` §7.2). O protótipo
+> vive no crate `rust/crates/rowser-stream` na branch `rowser-stream` @ `03eec3a`
+> (`86833c0` P1 sobre o P0 `1abf27f`, base `c523906`): `HumanControl`/`SessionLease`,
+> `GatedTab`, WS v1, input CDP completo, token `rstr1`, E2E com 2 Raptors, pump de input
+> coalescido com **p95 assertado ≤250 ms** (medido 54–71 ms), graça de desconexão
+> (`human_disconnected`), arbitragem multi-operador (`busy`; resume substitui),
+> pixel-crop (`register_tab_cropped` + `captureScreenshot clip`), `WebhookNotifier` e
+> CLI/`contract_json`. **Sem deploy**; a tool `human_control` existe no relay atrás da flag
+> Rowser (`browse-relay/src/human_control.rs`) e o default OFF preserva 35 tools/protocolo v3.
+> Contrato de produto/UX em [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md), pesquisa/ADRs em
+> [`STREAM-RESEARCH.md`](STREAM-RESEARCH.md) e fase 7 em [`ROADMAP.md`](ROADMAP.md).
 
 ## 1. O que existe hoje (não inventar beyond código)
 
@@ -36,6 +49,7 @@ dirige navegadores:
 | `rowser-flare` | Lib: token HMAC single-use + ator de pausa por Raptor; token interno usado no `request_flare`, ator/transporte não wired. |
 | `rowser-raptor` | Lib (P1-06): ator por Raptor — estados, `mpsc` limitado + `oneshot`, token de cancelamento pai→filho próprio, sem `Mutex`, pause/resume e `Failed`→reposicao via `attach`. Executor injetável; adaptador de driver real é P1-07/P1-08. |
 | `rowser-pack` | Lib (P1-07/P1-13/P1-12): `PackLimits` + semáforos RAII, scheduler `JoinSet`, `Hunt` validate/barrier/`CollectAll`/`FailFast`/timeout/drain, telemetria metadata-only (só ids Swarm), failpoints/supervisor atrás da feature `fail`. Sem tool MCP própria (P1-09 pendente). |
+| `rowser-stream` | **Protótipo P0/P1**: `HumanControl`/`SessionLease` nativo, token `rstr1` single-use, WS binário JPEG com ack, input CDP completo, `GatedTab`, pixel-crop, `WebhookNotifier` e audit só de metadados. Branch `rowser-stream` @ `03eec3a`; tool `human_control` no relay atrás da flag Rowser. |
 | `browse` (pacote `rowser`) | Binário CLI/MCP `rowser` (alias `ephemeral-browse`), setup, update, `mcp serve`/`serve`. |
 
 Topologia atual:
@@ -93,6 +107,12 @@ agent (MCP stdio) ──► rowser mcp (stdio) ──HTTP──► rowser serve 
    fallback exe.dev US$ 35–75 ou Netcup ≈ US$ 38. Railway será abandonado; nada novo no Railway.
 6. Telegram sai de prioridade: `bot-gateway` congelado; não evoluir.
 7. Relay vivo (`/root/.local/bin/ephemeral-browse`, porta 19988) e extensão não são tocados na Fase 0.
+8. **Controle humano é ator nativo do motor** (decisão do operador, 2026-12-15, ADDENDUM §7.2):
+   `HumanControl`/`SessionLease` no Raptor, `take_over`/`release` na API/UX, mesmo pipeline de
+   render/viewport/input/Flank/BrowserContext/lease/pausa Flare; transporte (WS/WebRTC/pipe) é
+   detalhe interno e nunca "stream de vídeo" na superfície. `captcha-drag` do mirror-forwarder é
+   ponte temporária; `handoff` por aba é o fallback. **Flare Handoff/Human Relay é capacidade de
+   produto de primeira classe (§7.1), não paliativo de ops.** Não reabrir sem decisão do operador.
 
 ## 4. Fases com critérios de aceite
 
@@ -269,6 +289,75 @@ O gap **P0 do `execute` está fechado com qualificação** (P0-R3:
 `eval`/`page.evaluate`/`locator.evaluate`/`query`/`$$eval`/`evaluateAll` recusados
 em aba com segredo, antes do attach; ver [`SECURITY.md`](SECURITY.md)).
 
+### HumanControl nativo — protótipo P0/P1 (branch `rowser-stream` @ `03eec3a`)
+
+Implementa a decisão do operador (ADDENDUM §7.2): o controle humano é um ator
+da **mesma** sessão/Raptor, não um canal paralelo. Crate `rust/crates/rowser-stream`
+(≈5.1k linhas src+tests; P1 `86833c0` sobre o P0 `1abf27f`, base `c523906`) e a
+tool `human_control` no relay (`browse-relay/src/human_control.rs`), atrás da flag
+Rowser; com a flag OFF, 35 tools/protocolo v3 intactos. Contrato de produto:
+[`HUMAN-CONTROL.md`](HUMAN-CONTROL.md); pesquisa/ADRs:
+[`STREAM-RESEARCH.md`](STREAM-RESEARCH.md).
+
+```text
+Raptor (TabDriver, Flank, lease)
+  └─ HumanControl  (1 por sessão; lease por raptor/tab/origin/challenge)
+       ├─ HumanControl/state  → estados + StatusEvent(protocol:1) + AuditRecord
+       ├─ TokenService        → rstr1 single-use, TTL, scope, replay, rate-limit
+       ├─ StreamServer        → WS v1 loopback (auth/resume → frames + input)
+       │    ├─ FrameHub       → screencast CDP (20 fps q70) + latest-only + ack window 8
+       │    └─ TabInjector    → Input.dispatch* do MESMO driver (pointer/key/IME/touch/focus)
+       ├─ ViewMapping         → crop → CSS → device (DPR/zoom só metadata)
+       └─ GatedTab            → escrita do agente recusada durante o lease; leitura livre
+```
+
+| Módulo (`rust/crates/rowser-stream/src/`) | Papel |
+|---|---|
+| `state.rs` | `HumanControl`, `LeaseScope`/`LeaseView` (o `SessionLease` conceitual), `LeaseState`, `StatusEvent`, `AuditRecord`; broadcast de status; expiração por deadline |
+| `token.rs` | `rstr1.<payload>.<mac>` HMAC-SHA256 domain-separated; bind `(raptor,tab,origin,challenge,kind,exp,jti)`; TTL 1–300 s; replay/revogação/rate-limit |
+| `protocol.rs` | wire v1: `ClientMsg`, `FrameHeader`, framing `[u32 BE len][header][JPEG]` |
+| `server.rs` | `StreamServer` loopback, auth/resume, frame pump, ack/credit, input pump coalescido, drag interpolado, arbitragem `busy`/`substituted`, crop |
+| `coords.rs` | `Crop`/`ViewMapping`, `client_to_css`/`css_to_device`, interpolação, `step_point` e janela de ack |
+| `inject.rs` | `InputInjector`/`TabInjector`: pointer, teclado, texto, IME, touch/pinch, foco |
+| `gate.rs` | `GatedTab`: `Refused("paused_for_human")` nas escritas semânticas do `TabDriver` |
+| `notify.rs` | `HandoffEvent`/`HandoffNotifier` e `WebhookNotifier` (metadata, HMAC opcional) |
+| `bin/rowse-stream.rs` | CLI `rowse-stream`: `--version`, `protocol` (`contract_json`), `states`, `--help` |
+
+- **Estados:** `running → challenge_detected → handoff_requested → paused → human_active →
+  verifying → resumed | failed | expired`; eventos `{"protocol":1,"type":"status",…}` com
+  `challenge_id/raptor_id/tab_id/origin/state/at_unix/outcome?`; audit
+  `{at_unix,challenge_id,raptor_id,tab_id,origin,event,outcome}` (cap 10k, em memória).
+- **Credenciais:** token de takeover single-use + ticket de resume rotativo (só na resposta
+  `auth_ok`), revogação por challenge em release/revoke/expire/fail, rate-limit > 5 falhas/10 s;
+  cross-scope não gasta `jti`; servidor só autentica sessão registrada nele. No relay, o
+  `human_control` nunca devolve o token: entrega out-of-band (`take_pending_token` ou webhook de
+  metadata).
+- **Desconexão/multi-operador (P1):** queda do controlador abre graça de 5 s; resume dentro dela
+  continua `human_active`, sem resume → `failed/human_disconnected` + revogação + notifier. 2ª
+  `auth` com controlador ativo → `busy` sem gastar token; `resume` substitui o controlador e a
+  conexão antiga recebe `substituted`.
+- **Transporte:** WS loopback `127.0.0.1:0`; primeiro frame auth/resume (timeout 5 s); frames
+  binários com `seq`; `ack{seq}` com janela 8; fila 32 + `watch` latest-only → drop-not-block;
+  input nunca espera frame. Close codes 44xx e WebRTC são P1.
+- **Input/coords:** pointer down/move/up/cancel, wheel, teclado/texto, IME
+  (`Input.imeSetComposition`), touch/pinch (`Input.dispatchTouchEvent`), foco
+  (`Page.bringToFront`); drag interpola até 16 px/8 ms; cliente manda fração do crop (nunca DPR);
+  servidor resolve `crop.origin + ratio·crop.size` em CSS px; device só metadata.
+- **Crop:** `register_tab` serve o viewport cheio (screencast); `register_tab_cropped` usa
+  `Page.captureScreenshot{clip}` no servidor com o mapeamento do crop. O piso de ~46 ms por
+  captura **[E]** limita o crop a ~10–15 fps (poll): é best-effort, não vídeo contínuo.
+- **Pausa:** `GatedTab` cobre a superfície semântica `TabDriver` (navigate/reload/pointer/key/
+  insert_text/drag/emulate…) e é provado nos testes do crate; leituras passam. No relay, as tools
+  usam o driver cru/`GuardedTabDriver`, então `protocol_send` e tools de escrita **não** são
+  bloqueadas pelo lease nesta entrega (limite honesto). `rowser-flare` não é usada aqui (bind sem
+  `challenge_id`); unificar é P1.
+- **Evidência:** 18 unit + 8 `human_control` + 2 `e2e_slider` (Chrome headless real: slider com 2
+  Raptors e crop regional) + 1 CLI, clippy 0. Primeiro frame ≈44 ms; **p95 input→paint assertado
+  ≤250 ms**, medidos 54–71 ms em 3 rodadas (antes do pump: 337 ms).
+- **P1 restante:** WebRTC só com gatilho, gravação opt-in, B10 no stream, detecção Arkose,
+  OOPIF/captcha em iframe, durabilidade de token/lease/audit, a11y/UI mobile, IME real do SO e
+  touch em device real. Backlog em [`ROADMAP.md`](ROADMAP.md) §14.
+
 ## 6. Operação, repositórios e gates
 
 - **Repos:** `rowser` (engine/control plane/docs, público), `rowser-mcp` (fork renomeado),
@@ -286,9 +375,10 @@ em aba com segredo, antes do attach; ver [`SECURITY.md`](SECURITY.md)).
 
 ## 7. Decisão do operador (2026-12-15): HumanControl nativo e Human Relay
 
-> **Decisão registrada, não entrega.** Nada abaixo está implementado nesta branch
-> (`rowser-integration`); é direção de arquitetura para a frente de stream/HITL. Addendum de
-> origem: §7/§7.1/§7.2 do handoff `rowser-20261215` (`ADDENDUM-browser-x-brand.md`).
+> **Decisão registrada; parte já entregue no protótipo.** O `rowser-stream` + a tool
+> `human_control` (atrás da flag) implementam o núcleo do §7.2; o restante abaixo segue
+> direção de arquitetura para a frente de stream/HITL. Addendum de origem: §7/§7.1/§7.2 do
+> handoff `rowser-20261215` (`ADDENDUM-browser-x-brand.md`).
 
 ### 7.1 Ação humana é ator nativo do motor (§7.2 do addendum)
 
