@@ -505,18 +505,27 @@ fn ax_state(node: &Value) -> Vec<String> {
     state
 }
 
+/// Chrome sends AX node ids and `childIds` as strings; tests may use numbers. Parse either.
+fn ax_id(value: &Value) -> Option<i64> {
+    match value {
+        Value::Number(number) => number.as_i64(),
+        Value::String(text) => text.parse().ok(),
+        _ => None,
+    }
+}
+
 /// Depths of AX nodes by index: BFS from roots (nodes no other node lists as a child); faceless trees are 0.
 fn ax_depths(nodes: &[Value]) -> Vec<usize> {
     let index_of: HashMap<i64, usize> = nodes
         .iter()
         .enumerate()
-        .filter_map(|(index, node)| node.get("nodeId").and_then(Value::as_i64).map(|id| (id, index)).or_else(|| node.get("backendDOMNodeId").and_then(Value::as_i64).map(|id| (id, index))))
+        .filter_map(|(index, node)| node.get("nodeId").and_then(ax_id).map(|id| (id, index)).or_else(|| node.get("backendDOMNodeId").and_then(ax_id).map(|id| (id, index))))
         .collect();
     let children = |index: usize| -> Vec<usize> {
         nodes[index]
             .get("childIds")
             .and_then(Value::as_array)
-            .map(|ids| ids.iter().filter_map(|id| id.as_i64()).filter_map(|id| index_of.get(&id).copied()).collect())
+            .map(|ids| ids.iter().filter_map(ax_id).filter_map(|id| index_of.get(&id).copied()).collect())
             .unwrap_or_default()
     };
     let mut depths = vec![0usize; nodes.len()];
@@ -544,17 +553,14 @@ fn ax_depths(nodes: &[Value]) -> Vec<usize> {
 /// such descendants, so keeping them would leak field values through their names.
 fn ax_value_text_nodes(nodes: &[Value]) -> HashSet<usize> {
     const VALUE_ROLES: &[&str] = &["textbox", "searchbox", "combobox", "spinbutton", "slider"];
-    let index_of: HashMap<i64, usize> = nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(index, node)| node.get("nodeId").and_then(Value::as_i64).map(|id| (id, index)))
-        .collect();
+    let index_of: HashMap<i64, usize> =
+        nodes.iter().enumerate().filter_map(|(index, node)| node.get("nodeId").and_then(ax_id).map(|id| (id, index))).collect();
     let mut hidden = HashSet::new();
     let mut stack: Vec<(usize, bool)> = nodes
         .iter()
         .enumerate()
         .filter(|(_, node)| VALUE_ROLES.contains(&ax_text(node, "role").to_ascii_lowercase().as_str()))
-        .map(|(index, node)| (index, false))
+        .map(|(index, _)| (index, false))
         .collect();
     let mut seen = HashSet::new();
     while let Some((index, inside)) = stack.pop() {
@@ -567,7 +573,7 @@ fn ax_value_text_nodes(nodes: &[Value]) -> HashSet<usize> {
             continue;
         }
         if let Some(children) = nodes[index].get("childIds").and_then(Value::as_array) {
-            for child in children.iter().filter_map(Value::as_i64).filter_map(|id| index_of.get(&id).copied()) {
+            for child in children.iter().filter_map(ax_id).filter_map(|id| index_of.get(&id).copied()) {
                 stack.push((child, true));
             }
         }
