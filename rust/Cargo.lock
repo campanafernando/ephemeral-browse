@@ -142,6 +142,7 @@ dependencies = [
  "jpeg-encoder",
  "libc",
  "png",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
