@@ -369,7 +369,7 @@ tokio::task_local! {
 /// past this dispatch check, so leaving it ungated would bypass the gate entirely), plus `hitl`, whose
 /// agent-driven actions (start/click/…) interact with the page and are one-writer by design — every action
 /// is gated, whatever the tool's own per-tab session says.
-pub(crate) const LEASE_WRITE_TOOLS: &[&str] = &["fill", "fill_secret", "click", "type", "press", "select", "upload", "eval", "execute", "hitl"];
+pub(crate) const LEASE_WRITE_TOOLS: &[&str] = &["fill", "fill_secret", "click", "type", "press", "select", "upload", "eval", "execute", "hitl", "act", "vault_fill", "vault_totp"];
 
 /// The further tools only `all` mode gates.
 pub(crate) const LEASE_ALL_EXTRA_TOOLS: &[&str] = &["navigate", "hover", "drag", "scroll", "dialog", "emulate", "webmcp"];
