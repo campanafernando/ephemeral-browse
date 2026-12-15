@@ -1,0 +1,18 @@
+# Copyright 2026 Rowser contributors. Minimal scaffold (P6-04).
+# Lives at //rowser/core when engine/ is overlaid as src/rowser/.
+# No Chromium //content dependency yet: ContentEngine wiring is p6-05b.
+
+source_set("core") {
+  sources = [
+    "include/rowser/core/hello.h",
+    "src/hello.cc",
+  ]
+  include_dirs = [ "include" ]
+}
+
+test("hello_unittests") {
+  sources = [ "tests/hello_unittest.cc" ]
+  deps = [ ":core" ]
+  # In a Chromium tree this target resolves via //testing/gtest:gtest
+  # (provided by the host build, not vendored here).
+}
