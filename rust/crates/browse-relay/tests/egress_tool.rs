@@ -1082,3 +1082,247 @@ async fn spawn_raptor_with_proxy_ref_answers_http_407_and_refuses_bad_refs_befor
         Err(_) => panic!("the proxyRef scenario didn't finish within {} s", SCENARIO_LIMIT.as_secs()),
     }
 }
+
+// ---------------------------------------------------------------------------
+// Trusted-cert fixture: a real HTTPS page through the authenticated CONNECT
+// ---------------------------------------------------------------------------
+//
+// The CONNECT scenarios above prove the tunnel but not the page: the stub origin has no trusted
+// certificate and the Raptor launch never carries `--ignore-certificate-errors`. This fixture
+// generates its own certificate in the test scratch dir (`openssl`), pins exactly that
+// certificate's SPKI (SHA-256) through a wrapper executable named by `OPENCODE_BROWSER_CHROME`,
+// and proves the HTTPS page really loads (`cert-ok`) through the 407-authenticated CONNECT.
+//
+// Honest scope: the pin is a narrow, test-only trust override for one leaf key, not a publicly
+// trusted certificate, and not the broad `--ignore-certificate-errors`. The wrapper exists only
+// in the scratch dir of this test; production launches are untouched. The scenario runs in a
+// child process of this same test binary because edition 2024 only lets a process set
+// `OPENCODE_BROWSER_CHROME` for the child it spawns.
+#[cfg(unix)]
+mod tls_pin {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Child, Command, Stdio};
+
+    use sha2::{Digest, Sha256};
+
+    /// Set in the child process: the scratch dir with `cert.pem`, `key.pem` and `cert-ok.html`.
+    const TLS_PROBE_ENV: &str = "BROWSE_EGRESS_TLS_PROBE";
+    /// The full test path, for the child re-run (`--exact` needs the module-qualified name).
+    const TEST_NAME: &str = "tls_pin::spawn_raptor_https_page_loads_through_the_authenticated_connect_with_a_pinned_cert";
+
+    struct KillChild(Child);
+
+    impl Drop for KillChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    fn openssl(args: &[&str]) -> Vec<u8> {
+        let output = Command::new("openssl").args(args).output().unwrap_or_else(|error| panic!("openssl {args:?} runs: {error}"));
+        assert!(output.status.success(), "openssl {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+        output.stdout
+    }
+
+    /// `openssl` with `input` on stdin (the PEM public key comes from `openssl x509 -pubkey`).
+    fn openssl_stdin(args: &[&str], input: &[u8]) -> Vec<u8> {
+        let mut child = Command::new("openssl")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap_or_else(|error| panic!("openssl {args:?} spawns: {error}"));
+        child.stdin.take().expect("openssl stdin").write_all(input).expect("the PEM key is written");
+        let output = child.wait_with_output().expect("openssl finishes");
+        assert!(output.status.success(), "openssl {args:?} failed: {}", String::from_utf8_lossy(&output.stderr));
+        output.stdout
+    }
+
+    fn path_str(path: &Path) -> &str {
+        path.to_str().expect("the scratch path is UTF-8")
+    }
+
+    /// The real Chromium/Chrome executable (never the pinning wrapper).
+    fn chrome_binary() -> Option<PathBuf> {
+        if let Some(path) = std::env::var_os("OPENCODE_BROWSER_CHROME") {
+            let path = PathBuf::from(path);
+            // In the parent process this is the real browser; the child only runs the scenario.
+            if path.is_file() && std::env::var_os(TLS_PROBE_ENV).is_none() {
+                return Some(path);
+            }
+        }
+        if Path::new(CONTAINER_CHROME).is_file() {
+            return Some(PathBuf::from(CONTAINER_CHROME));
+        }
+        let path = std::env::var_os("PATH").unwrap_or_default();
+        std::env::split_paths(&path)
+            .find_map(|dir| ["google-chrome", "chromium", "chromium-browser", "chrome"].iter().map(|name| dir.join(name)).find(|candidate| candidate.is_file()))
+    }
+
+    /// Base64 SHA-256 of the certificate's SubjectPublicKeyInfo, the value
+    /// `--ignore-certificate-errors-spki-list` pins.
+    fn spki_pin(cert: &Path) -> String {
+        let public_pem = openssl(&["x509", "-in", path_str(cert), "-pubkey", "-noout"]);
+        let spki = openssl_stdin(&["pkey", "-pubin", "-outform", "der"], &public_pem);
+        base64::engine::general_purpose::STANDARD.encode(Sha256::digest(&spki))
+    }
+
+    fn free_port() -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.2:0").expect("a free port on 127.0.0.2");
+        listener.local_addr().expect("the bound address").port()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn spawn_raptor_https_page_loads_through_the_authenticated_connect_with_a_pinned_cert() {
+        // Child role: the pinning wrapper is `OPENCODE_BROWSER_CHROME`; run the real scenario.
+        if let Some(root) = std::env::var_os(TLS_PROBE_ENV) {
+            run_pinned_https_scenario(PathBuf::from(root)).await;
+            return;
+        }
+        if !chrome_available() {
+            eprintln!("skipping: no Chromium/Chrome found (set OPENCODE_BROWSER_CHROME)");
+            return;
+        }
+        // `openssl req -addext` (the SAN) needs OpenSSL >= 1.1.1; LibreSSL and friends print a
+        // different version banner and would fail the fixture generation.
+        let Ok(openssl_version) = Command::new("openssl").arg("version").output() else {
+            eprintln!("skipping: no openssl CLI for the certificate fixture");
+            return;
+        };
+        if !String::from_utf8_lossy(&openssl_version.stdout).starts_with("OpenSSL") {
+            eprintln!("skipping: the openssl CLI is not OpenSSL, so `req -addext` may be unsupported");
+            return;
+        }
+        let Some(chrome) = chrome_binary() else {
+            eprintln!("skipping: no real Chromium/Chrome executable for the wrapper");
+            return;
+        };
+        let root = scratch_dir();
+        std::fs::create_dir_all(&root).expect("the scratch directory is created");
+        let _scratch = Scratch(root.clone());
+        let cert = root.join("cert.pem");
+        let key = root.join("key.pem");
+        openssl(&[
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-keyout",
+            path_str(&key),
+            "-out",
+            path_str(&cert),
+            "-days",
+            "1",
+            "-nodes",
+            "-subj",
+            "/CN=127.0.0.2",
+            "-addext",
+            "subjectAltName=IP:127.0.0.2",
+        ]);
+        std::fs::write(root.join("cert-ok.html"), "<!doctype html><html><head><title>tls-fixture</title></head><body>cert-ok</body></html>")
+            .expect("the TLS page fixture is written");
+        let spki = spki_pin(&cert);
+        let wrapper = root.join("chrome-spki-pin");
+        std::fs::write(&wrapper, format!("#!/bin/sh\nexec '{}' --ignore-certificate-errors-spki-list={spki} \"$@\"\n", chrome.display()))
+            .expect("the pinning wrapper is written");
+        std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).expect("the wrapper is executable");
+
+        let output = Command::new(std::env::current_exe().expect("the test binary path"))
+            .arg("--exact")
+            .arg(TEST_NAME)
+            .arg("--nocapture")
+            .arg("--test-threads=1")
+            .env(TLS_PROBE_ENV, &root)
+            .env("OPENCODE_BROWSER_CHROME", &wrapper)
+            .output()
+            .expect("re-running this test binary");
+        let combined = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(output.status.success(), "the pinned-cert probe failed:\n{combined}");
+        assert!(combined.contains("1 passed"), "the pinned-cert probe ran:\n{combined}");
+    }
+
+    async fn run_pinned_https_scenario(root: PathBuf) {
+        let cert = root.join("cert.pem");
+        let key = root.join("key.pem");
+        let port = free_port();
+        let server = Command::new("openssl")
+            .args(["s_server", "-accept", &format!("127.0.0.2:{port}"), "-cert", path_str(&cert), "-key", path_str(&key), "-WWW", "-quiet"])
+            .current_dir(&root)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("the TLS origin starts");
+        let _server = KillChild(server);
+        // The origin binds asynchronously: wait until it accepts connections before the Raptor does.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            match std::net::TcpStream::connect(("127.0.0.2", port)) {
+                Ok(_) => break,
+                Err(error) => {
+                    assert!(Instant::now() < deadline, "the TLS origin never accepted on 127.0.0.2:{port}: {error}");
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+        }
+
+        let relay_root = scratch_dir();
+        std::fs::create_dir_all(&relay_root).expect("the relay scratch directory is created");
+        let _scratch = Scratch(relay_root.clone());
+        let (proxy_port, proxy) = start_http_proxy(ProxyOptions { credentials: Some((PROXY_USER, PROXY_PASS)), ..ProxyOptions::default() }).await;
+        let handle = start_relay(&relay_root).await;
+        let relay = handle.relay.clone();
+        let _resolver = ResolverGuard::install();
+        let spawned = Mutex::new(Vec::new());
+        let origin = format!("https://127.0.0.2:{port}");
+
+        let outcome: Result<anyhow::Result<()>, _> = tokio::time::timeout(SCENARIO_LIMIT, async {
+            let spawned_value = call_json(
+                &relay,
+                "spawn_raptor",
+                json!({
+                    "url": format!("{origin}/cert-ok.html"),
+                    "id": "r-tls-pin",
+                    "allowedOrigins": [origin],
+                    // `<-loopback>` subtracts Chrome's implicit loopback bypass so the CONNECT really
+                    // reaches the authenticated proxy.
+                    "flank": {
+                        "proxy": format!("http://127.0.0.1:{proxy_port}"),
+                        "proxyBypassList": "<-loopback>",
+                        "proxyRef": "vault://test/proxy",
+                    },
+                }),
+            )
+            .await
+            .context("spawn_raptor behind the authenticated CONNECT")?;
+            record_spawn(&spawned, &spawned_value);
+            let tab = spawned_value["tab"].as_i64().context("the pinned-cert spawn returns a tab")?;
+            ensure!(!spawned_value.to_string().contains(PROXY_PASS), "the credential leaked into the output: {spawned_value}");
+            let body = poll_body_contains(&relay, tab, "cert-ok", Duration::from_secs(30)).await?;
+            ensure!(body.contains("cert-ok"), "the HTTPS page must load over the authenticated CONNECT: {body:?}");
+            let entries = proxy.entries();
+            let connects: Vec<&ProxyEntry> = entries.iter().filter(|entry| entry.method == "CONNECT" && entry.host == "127.0.0.2").collect();
+            ensure!(!connects.is_empty(), "the HTTPS origin never reached the proxy as CONNECT: {entries:?}");
+            ensure!(connects.iter().any(|entry| !entry.auth_ok), "CONNECT was never challenged with 407: {connects:?}");
+            ensure!(connects.iter().any(|entry| entry.auth_ok), "CONNECT was never retried authenticated: {connects:?}");
+            call_json(&relay, "destroy_raptor", json!({ "tab": tab })).await?;
+            Ok(())
+        })
+        .await;
+
+        let recorded: Vec<i64> = spawned.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        for tab in recorded {
+            let _ = call_tool(&relay, ToolCallRequest { name: "destroy_raptor".into(), arguments: json!({ "tab": tab }) }, None).await;
+        }
+        handle.stop();
+        handle.wait().await;
+        match outcome {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => panic!("{error:#}"),
+            Err(_) => panic!("the pinned-cert scenario didn't finish within {} s", SCENARIO_LIMIT.as_secs()),
+        }
+    }
+}

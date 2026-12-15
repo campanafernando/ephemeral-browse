@@ -113,6 +113,31 @@ aceite do operador das evidências locais (e egress público/STUN público/DNS i
 ainda não medidos) ou medição externa futura autorizada. Egress/bypass/WebRTC já têm medição
 suficiente para aceite.
 
+## 4.1 Aceite formal / ressalvas (2026-12-15)
+
+Lane `p1-caveats` @ `b7080cd`, worktree `/tmp/opencode/p1-caveats`; medições locais (loopback,
+Chrome headless próprio, sem rede pública, sem relay vivo `:19988`). Marcação como em §1.
+Nenhum código de produção foi alterado.
+
+| Item | Estado medido | Decisão |
+|---|---|---|
+| Página HTTPS pelo CONNECT autenticado | **[E] carrega agora**, com pin estreito: cert gerado na lane (`openssl req -x509`, SAN `IP:127.0.0.2`) + wrapper executável em `OPENCODE_BROWSER_CHROME` que só acrescenta `--ignore-certificate-errors-spki-list=<sha256 do SPKI>`; proxy Basic 407 + `flank.proxyRef`; corpo `cert-ok` lido da página via `eval` (`egress_tool.rs`, módulo `tls_pin`, `#[cfg(unix)]`). Honesto: **não** é certificado publicamente confiável; é pin de teste para uma folha, **não** o flag amplo `--ignore-certificate-errors`; wrapper só existe no scratch do teste, produção intacta | Aceito como evidência de fixture [P]: túnel **e página** provados; produção segue sem flag insegura |
+| DNS leak formal | **[P] limitação:** provar ausência de consulta DNS local exigiria mudar `/etc/resolv.conf`, iptables ou netns do host/container — proibido nesta lane. Evidência atual **[E]**: `origin.test` não resolve localmente e carrega pelo proxy, e o log do proxy vê o **hostname** (DNS resolvido no proxy) | Aceite do operador sobre a evidência local, ou medição externa autorizada futura |
+| Egress público / STUN público | **[P] não medido** (sem rede pública autorizada). Evidência **[E]** é local: binds 127.0.0.1/127.0.0.2 no proxy e STUN em loopback | Aceite do operador; não bloqueia §12 (critério pede egress distinto medido, feito localmente) |
+| capability-mint no `proxyRef` | **[P] contrato mantido: falha fechado.** `proxyRef` resolve por `resolve_in_context(ref, Some("https://proxy.invalid"))`; não há tab/field honesto para mintar. Teste novo `egress_caveats.rs`: resolver com capability-mint sem contexto (o real `HttpSecretResolver`) e resolver canário que recusa → erro genérico, **zero driver/tab**, nenhum request ao resolver/mint, canário/capability ausentes do erro. O `vault://` ref aparece no erro porque o relay o cita por design (localizador, não segredo) | Aceito: fail-closed é o contrato deste caminho; abrir lane de resolver real/bind só com decisão do operador |
+| 100 browser-contexts vs processo-por-Raptor | **[P] aceito como atendimento §12 Fase 1, com processo-por-Raptor mantido:** o medido (`browser_context_lifecycle`, `ace2d10`, 100 create/dispose 512 ms, baselines flat) é browser-level **dentro** do Raptor ≠ pool; relay/extensão segue sem `createBrowserContext` ([`CDP-LIMITS.md`](CDP-LIMITS.md)), e o isolamento do produto é processo Chromium por Raptor | Aceito; sem exigir pool |
+| SOCKS5 / Digest / NTLM auth | **[P] ressalva aceita:** §12 pede 407 autenticado em HTTP e HTTPS `CONNECT`; Basic está medido ([E], §2). SOCKS5/Digest/NTLM não são requeridos pelo critério e **não medidos** | Aceito como fora do critério; medir só se o operador pedir |
+
+Comandos desta lane (mesmo ambiente de §5; `egress_caveats` não usa Chrome):
+
+| Comando | Resultado |
+|---|---|
+| `cargo test -p browse-relay --test egress_tool --locked -- --test-threads=1` | **5 passed**, 0 failed (4 anteriores + `tls_pin::spawn_raptor_https_page_loads_through_the_authenticated_connect_with_a_pinned_cert`) |
+| `cargo test -p browse-relay --test egress_caveats --locked -- --test-threads=1` | **1 passed**, 0 failed |
+| `cargo test -p browse-cdp --test flank_hardening --locked -- --test-threads=1` | **5 passed**, 0 failed (regressão) |
+| `cargo clippy -p browse-relay -p browse-cdp --all-targets --locked -- -D warnings` | exit 0 |
+| `cargo fmt --all -- --check` | exit 0 |
+
 ## 5. Comandos e resultados
 
 Ambiente: `PATH=/root/.cargo/bin:$PATH CARGO_TARGET_DIR=/tmp/opencode/target-p1-egress
