@@ -494,7 +494,9 @@ quando `rowser-vault` chegar (fase 5).
   mesmo com retry; origem do frame ∈ origens do ref e allowlist da aba; texto só em `type` de
   campo aceito; registry de segredo por aba ativa guardas anti-egresso; nada de reveal/log/snapshot;
   segredo zeroizado no core (fase 5 reforça com `rowser-vault`).
-- Segredos de proxy/OTP seguem a mesma ref; TOTP/OTP resolvidos antes do Flare (fase 5).
+- Segredos de proxy/OTP seguem a mesma ref; TOTP é resolvido na tool `vault_totp` e o OTP tem
+  `resolve_before_flare` crate-level (P5-07, [`OTP.md`](OTP.md)) — o wiring no `request_flare`
+  ainda não foi feito; mailbox real = `handoff`.
 
 **Exemplo**
 ```text
