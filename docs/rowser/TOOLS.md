@@ -41,16 +41,16 @@ Convenções gerais:
 
 | Tool alvo | Status real | Diferença-chave vs contrato original |
 |---|---|---|
-| `spawn_raptor` | Implementado atrás de flag | Um **processo Chromium por Raptor** (não contexto no processo do perfil); retorna `raptor_id` + `tab`; erro tipado `isolated_context_not_available` sem fallback p/ perfil do usuário; Flank com `geolocation`; sem `proxyRef` do vault |
+| `spawn_raptor` | Implementado atrás de flag | Um **processo Chromium por Raptor** (não contexto no perfil; 100 browser-contexts browser-level dentro do processo provados em `browser_context_lifecycle`/`send_browser_command`, `ace2d10` — interno, não é tool); retorna `raptor_id` + `tab`; erro tipado `isolated_context_not_available` sem fallback p/ perfil do usuário; Flank com `geolocation`; sem `proxyRef` do vault; egress/bypass/WebRTC via tool medidos ([`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md)), **407 autenticado via tool não suportado** (só CDP-level `Fetch`) |
 | `destroy_raptor` | Novo, implementado atrás de flag | Não estava nas 9; encerra abas + processo por `raptor_id` ou `tab` |
-| `hunt` | Implementado atrás de flag (P1-09, `26b1b09`) | V1 mínimo **sem `steps`/`eval`/JS**: valida antes de spawnar; task só spawna Raptor isolado, abre `url`, reporta url/title e destrói o Raptor; `collectAll`/`failFast`/`barrier`/timeout com cleanup (ver §2, “Implementação atual”) |
+| `hunt` | Implementado atrás de flag (P1-09, `26b1b09`; `supervise` `dd41727`) | V1 mínimo **sem `steps`/`eval`/JS**: valida antes de spawnar; task só spawna Raptor isolado, abre `url`, reporta url/title e destrói o Raptor; `collectAll`/`failFast`/`barrier`/timeout com cleanup; arg opcional `supervise` (default `true`, só `CollectAll`, repõe ≤1× `driver_lost` com deadline restante — `hunt_kill_supervisor`) (ver §2, “Implementação atual”) |
 | `navigate` | Existente, sem mudança | Opera na aba Raptor como tool de página comum |
 | `ax_snapshot` | Implementado atrás de flag | Modos `compact`/`aria`/`ax`; **sem `value`** (nunca emitido, nem descendentes textuais de valor); `within`/`diff` não implementados |
 | `act` | Implementado atrás de flag (P3-07) | Por `ref` AX/`backendNodeId` (sem CSS de nome/id, sem JS, sem `secret_ref`); recheck `DOM.describeNode` anti-TOCTOU; texto nunca ecoado; lease gate inclui `act` |
 | `vault_fill` | Implementado atrás de flag, parcial | **Alias que delega a `fill_secret`** (valor cru; TOTP não passa por ele) |
 | `vault_totp` | Implementado atrás de flag (tool adicional) | Mesmos args/guardas de `fill_secret`; preenche código TOTP RFC 6238 (6/30/SHA-1) de seed base32; saída `[hidden: 6 characters]`; seed/código nunca no output |
 | `request_flare` | Implementado atrás de flag, parcial | Via `handoff` atual + token interno `rowser-flare` (nunca exposto); retorno só `{outcome}`, sem `resolvedAt` |
-| `human_control` | Novo, implementado atrás de flag | Takeover nativo (`rowser-stream`) em aba Raptor: lease pausado, WS loopback, metadata/audit; token só out-of-band, nunca no output |
+| `human_control` | Novo, implementado atrás de flag | Takeover nativo (`rowser-stream`) em aba Raptor: lease pausado, WS loopback, metadata/audit; token só out-of-band, nunca no output; `StreamMetrics` (RA-STREAM-07) expõe drop/coalesce counters no status JSON aditivo |
 | `imprint_save` | Implementado atrás de flag, parcial | ChaCha20-Poly1305 (não age); store **em memória**, sem disco; **sem IndexedDB** |
 | `imprint_clone` | Implementado atrás de flag, parcial | Cookies antes de navegar + storage após load; verificação best-effort |
 
@@ -134,6 +134,9 @@ sem auth 407/PAC no driver; `executable` do Flank não é exposto pela tool
 viewport/`geolocation` aplicados na sessão do Raptor e provados em Chrome real
 (`raptor_flank`, `spawn_raptor`, `rowse_e2e`); `Browser.grantPermissions` de
 geolocation é browser-level **dentro do processo dedicado** do Raptor.
+Egresso/bypass/WebRTC pelo caminho da tool medidos em
+[`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md) (`4287ddc`); **407 autenticado
+via tool não suportado** (só CDP-level `Fetch` em `flank_hardening`).
 
 ---
 
@@ -208,6 +211,12 @@ durationMs}`; parciais voltam `ok:false` por task (`collectAll`); `failFast` can
 irmãos sem spawnar mais; timeout global cancela e drena — cleanup destrói os Raptors da
 chamada em erro/falha. O `tab` de cada resultado já não existe ao voltar. Scheduler/barreira
 da crate seguem validados com fakes nos testes da crate (p95 barrier 8 ~0,9–1,2 ms, fake).
+**Supervisor (`dd41727`):** arg opcional `supervise` (default `true`, efetivo só em
+`collectAll`; `failFast` nunca repõe) — task `Failed` com `driver_lost` (probe de
+liveness: entry conectada + tab + `frames()` bounded) é reposta ≤1× com o deadline
+restante e novo `raptor_id` (`replaced:true`, `previous_error:"driver_lost"`);
+URL recusada não retenta. Provado em teste único com Chrome real morto mid-Hunt
+(`hunt_kill_supervisor`); irmã segue, cleanup 0 processos/perfis.
 
 ---
 

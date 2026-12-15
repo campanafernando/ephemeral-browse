@@ -18,15 +18,23 @@
 > `cargo test -p <crate> --locked -- --test-threads=1` (Chrome real quando o aceite
 > exigir, via env do harness existente) · sem segredo/PII no diff.
 
-> **Status aplicado medido @ `3cc43c1` (2026-12-15):**
+> **Status aplicado medido @ `4269f50` (2026-12-15; supersede o retrato @ `3cc43c1` abaixo):**
 > - **RA-STREAM-01/02/03/04/06 aplicados** em `f4312f1` (merge `6ffbb2e`): writer WS CDP
 >   bounded (fila 64, timeout tipado), `max_message_size` 128 MiB (era 512 MiB),
 >   screencast latest-only (fila bounded 2, ack em task única), base64 >128 KiB em
 >   `spawn_blocking`, broadcast 512/256 com `Lagged` contado, `StreamStats`.
->   **Limites:** o soak RSS 2 min sem consumidor (aceite de RA-STREAM-02) **não foi feito**;
->   RA-STREAM-05 segue **pendente** (`network`/`console` ainda `unbounded_channel` — conferido
->   no código); RA-STREAM-07 (drop silencioso no `rowser-stream`) **não verificado/não aplicado**
->   — conferido: `server.rs` descarta falha de `try_send` de frame sem contador.
+>   **Limite:** o soak RSS 2 min sem consumidor (aceite de RA-STREAM-02) **não foi reexecutado**
+>   nesta lane (o soak de 300 s do P1-12 é harness do pack, não este aceite).
+> - **RA-STREAM-05 PARCIAL** em `1f7f178` (merge `d591169`): `browse-cdp` network bounded
+>   512 + reserva terminal 64, console bounded 256 + reserva 1, drop counters
+>   (`network_dropped`/`network_terminal_dropped`/`console_dropped`) em `StreamStats`;
+>   `browse-bidi/src/capture.rs` ainda `unbounded_channel` de produção — fora do escopo da lane.
+> - **RA-STREAM-07 APLICADO** em `1f7f178`: `StreamMetrics`
+>   (`frames_sent`/`dropped_frames`/`coalesced_frames`/`status_dropped`) agregado no
+>   `StreamServer`, status JSON aditivo com os contadores e ack documentado (ADR-12:
+>   auditoria/latência + janela soft de 8, não crédito de flow-control). Drop nunca silencioso.
+> - **Soak:** 300 s medido no P1-12 (39.538 hunts/316.304 tasks, RSS slope 0,63 kB/s flat
+>   fds/threads, 0 zumbis/permits); soak 1 h `SOAK_FULL=1` manual **não rodado**.
 > - **RA-STYLE (P0-R4 core) aplicado** em `8d88f86` (merge `0e3ce14`): edition 2024,
 >   toolchain/rustfmt, lints core. **Pendentes** RA-STYLE-01..08: MSRV/`rust-version`,
 >   `pedantic`, `missing_docs`, `unreachable_pub`, `allow_attributes`, `#[non_exhaustive]`,
@@ -44,14 +52,14 @@
 | RA-STREAM-02 | Screencast latest-only + ack sem spawn por frame | `browse-cdp/src/screencast.rs` (@ ~23,41); consumidor em `browse-cdp`/`rowse-stream` (branch separada) | frames bounded ou `watch` latest-only; zero `tokio::spawn` por frame; reader CDP nunca bloqueado por consumidor parado | 2 min de animação sem consumidor: RSS flat (±5%), `dropped>0` observável, ack continua sem task explosão | M | perda de frame em consumidor lento é aceitável por desenho — registrar política | P0 | F1/F4 |
 | RA-STREAM-03 | Base64/JPEG screencast+HITL em `spawn_blocking` | `browse-cdp/src/screencast.rs` decode @ ~93; `browse-page/src/hitl.rs` encode @ ~363 | CPU de frame > ~64 KiB fora da worker Tokio; caminho pequeno pode ficar inline com justificativa no código | p95 de comando CDP sem regressão vs baseline da lane; bench `base64_decode` antes/depois registrado | S | overhead de handoff em frame pequeno — threshold documentado | P0 | F1/F4 |
 | RA-STREAM-04 | Reduzir `broadcast` e `max_message_size`; contar `Lagged` | `browse-cdp/src/browser.rs:345,352,737`; `lib.rs:665` (`broadcast(2048)`) | capacidades novas justificadas por cálculo de pior caso por tipo de evento no PR; `Lagged` contado/logado, nunca ignorado em silêncio | cálculo anexado (bytes/evento × capacidade × subscribers); teste com subscriber lento e evento grande: memória teto respeitado | M | reduzir demais derruba evento legítimo — separar controle × frame/volume (§3.4 de RUST-STYLE-STREAMING) | P0 | F1 |
-| RA-STREAM-05 | Auditar unbounded restantes | `browse-cdp/src/network.rs:462`, `console.rs:76`; `browse-script/src/host.rs:115`; `browse-relay/src/handshake.rs:340`, `link.rs:434`; `browse-bidi/src/transport.rs`, `capture.rs` (só se produção) | cada canal de produção: bound+política OU razão anti-deadlock documentada com cap de bytes/logs (caso QuickJS host) | grep final sem `unbounded_channel` de produção injustificado; teste: página ruidosa/consumidor lento sem crescimento | M | cap no host QuickJS pode deadlockar thread JS — cap é de conteúdo, reply síncrona preservada | P0 | F1/F3/F5 |
+| RA-STREAM-05 | Auditar unbounded restantes (**PARCIAL @ `1f7f178`: `browse-cdp` network/console bounded; `browse-bidi/src/capture.rs` ainda unbounded, fora do escopo**) | `browse-cdp/src/network.rs:462`, `console.rs:76`; `browse-script/src/host.rs:115`; `browse-relay/src/handshake.rs:340`, `link.rs:434`; `browse-bidi/src/transport.rs`, `capture.rs` (só se produção) | cada canal de produção: bound+política OU razão anti-deadlock documentada com cap de bytes/logs (caso QuickJS host) | grep final sem `unbounded_channel` de produção injustificado; teste: página ruidosa/consumidor lento sem crescimento | M | cap no host QuickJS pode deadlockar thread JS — cap é de conteúdo, reply síncrona preservada | P0 | F1/F3/F5 |
 | RA-STREAM-06 | Caps + métricas de canal | constantes de canal em `browse-cdp`, `browse-relay`, `rowse-stream` (quando mergear) | toda constante de capacidade com comentário de justificativa + `dropped`/`Lagged`/`coalesced` expostos em status/log metadata-only | teste de backpressure do stream: cliente que não acka ⇒ `dropped>0`, input nunca bloqueado por frame (critério já desenhado em stream-research §6) | S | métrica com texto de página/segredo — só contadores e ids | P0 | F1/F4 |
-| RA-STREAM-07 | Drop silencioso no stream (**pendente — conferido não aplicado @ `3cc43c1`**) | `rowser-stream/src/server.rs` (`try_send` de frame), `protocol.rs` `encode_frame` | `dropped` contado no evento de status; semântica do ack documentada (auditoria × crédito, ADR-12) | unit/integração no crate `rowser-stream`; teste existente de backpressure verde | S | crate já mergeada; drop silencioso segue sem contador no código atual — tratar como pendência aberta, não como feito | P0 | F4 |
+| RA-STREAM-07 | Drop silencioso no stream (**APLICADO @ `1f7f178`**) | `rowser-stream/src/server.rs` (`StreamMetrics`: `frames_sent`/`dropped_frames`/`coalesced_frames`/`status_dropped`), `protocol.rs` `contract_json` | `dropped` contado no evento de status (campos aditivos); semântica do ack documentada (auditoria × crédito, ADR-12) | unit (`enqueue_frame_counts_sent_and_dropped`, `status_text_carries_frame_counters`) + integração `stream_drop_metrics` (3 runs verdes) | S | feito; janela ack 8 < fila 32 separa `coalesced_frames` de `dropped_frames` por desenho | P0 | F4 |
 
 Dependência (fora deste backlog, lane própria): merge/integração do `rowser-stream`
 ao relay/MCP atrás de flag — **feita** @ `659309c`/`3cc43c1`. RA-STREAM-06 aterrissou no
-caminho CDP (`f4312f1`); RA-STREAM-07 **não** aterrissou no crate mergeado (drop de frame
-sem contador) e segue pendente.
+caminho CDP (`f4312f1`); RA-STREAM-07 **aplicado** no crate (`1f7f178`, `StreamMetrics`);
+RA-STREAM-05 **parcial** (`browse-cdp` bounded; `browse-bidi/src/capture.rs` unbounded segue fora).
 
 ## 2. P0 — style/lint/MSRV (P0-R4 core já feito)
 

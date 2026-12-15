@@ -14,6 +14,12 @@
 > backpressure RA-STREAM (`f4312f1`, merge `6ffbb2e`), baseline P6-01 (`e87932d`,
 > merge `4026300`) e o merge do `rowser-stream` (P0 `1abf27f` + evolução P1 `86833c0`)
 > com a tool `human_control` do relay (`659309c`, merge final `3cc43c1`).
+> **Gap-wave @ `4269f50`:** 100 browser-contexts browser-level no Raptor
+> (`ace2d10`/`ed61bfb`, `RaptorDriver::send_browser_command` + `browser_context_lifecycle`),
+> kill+supervisor em teste único (`dd41727`/`43f62ba`, arg `supervise` do `hunt`),
+> RA-STREAM-05 parcial + RA-STREAM-07 aplicado (`1f7f178`/`d591169`, `StreamMetrics`) e
+> egresso via tool medido ([`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md), `4287ddc`/`4269f50`;
+> 407 autenticado via tool **não suportado**).
 > **Flag default OFF: a superfície padrão não muda.** Relay vivo,
 > `opencode.json`, OpenBao e painel não foram tocados por esta integração. E2E real
 > executado: ver §7.
@@ -67,7 +73,7 @@ do `rowser-stream` @ `3cc43c1`);
 | `request_flare` | `tab!`, `message?`, `timeoutSeconds?` (1..3600, default 600) | `{outcome}` — ver §5 | `tab` ausente; timeout fora da faixa; aba inutilizável |
 | `vault_fill` | mesmos args de `fill_secret` (`tab!`, `secret_ref?`/`ref?`, `target_ref?`/`selector?`, `force?`, `timeout?`) | **idêntico** ao da `fill_secret` delegada | `fill_secret` não registrada no relay; erros herdados de `fill_secret` |
 | `vault_totp` | mesmos args de `fill_secret` | `{ref, target, filled:"[hidden: 6 characters]"}` | seed não-base32/vazia/&lt;128 bits (erro genérico, nada preenchido); `tab`/alvo ausente; erros herdados de `fill_secret` |
-| `hunt` | `tasks!` (1..8; cada uma só `id?`/`url?`/`flank?`), `concurrency?` (1..8, default 1), `mode?` (`collectAll` default \| `failFast`), `timeoutSeconds?` (1..3600, default 120), `barrier?` (default `true`; exige `concurrency >= tasks`), `flank?` global | `{hunt_id, status, mode, concurrency, barrier, results:[{id, raptor_id, tab?, ok, outcome, error, url?, title?, flank?, durationMs}], durationMs}` — parciais com `ok:false` são dado, não erro da tool | campo/`eval`/`script`/`steps`/`expression` ou URL `javascript:`/`data:`/com credencial/`vault://` (recusado na validação, antes de spawnar); id em uso; timeout/fail-fast cancelam e destroem os Raptors da chamada |
+| `hunt` | `tasks!` (1..8; cada uma só `id?`/`url?`/`flank?`), `concurrency?` (1..8, default 1), `mode?` (`collectAll` default \| `failFast`), `timeoutSeconds?` (1..3600, default 120), `barrier?` (default `true`; exige `concurrency >= tasks`), `flank?` global, `supervise?` (bool, default `true`; só `CollectAll`) | `{hunt_id, status, mode, concurrency, barrier, supervise, replacements, replacementAttempts, results:[{id, raptor_id, tab?, ok, outcome, error, url?, title?, flank?, replaced?, previous_raptor_id?, previous_error?, durationMs}], durationMs}` — parciais com `ok:false` são dado, não erro da tool; reposição só de `Failed/driver_lost` ≤1× com deadline restante | campo/`eval`/`script`/`steps`/`expression` ou URL `javascript:`/`data:`/com credencial/`vault://` (recusado na validação, antes de spawnar); id em uso; timeout/fail-fast cancelam e destroem os Raptors da chamada; `FailFast` nunca repõe, URL recusada não retenta |
 | `human_control` | `action!` (`request\|take_over\|release\|status`), `tab?`, `challenge_id?`, `raptor_id?`/`origin?` (só conferência), `challenge_kind?`, `timeoutSeconds?` (1..300), `region?` | metadata do lease `{challenge_id, state, raptor_id, tab_id, origin, expires_unix, ws_url, view, crop?, agent_paused, token_delivery:"out_of_band"}`; `status` inclui audit | aba não-Raptor/extensão/perfil; `raptor_id`/`origin` divergentes da aba; sem aba Raptor navegada; lease já ativo (`busy`); challenge inexistente/terminal |
 
 `flank` (compartilhado por `spawn_raptor`/`imprint_clone`): `{proxy?, proxyBypassList?,
@@ -180,13 +186,24 @@ o `spawn_raptor` isolado continua usando `launch_raptor` direto.
   livre, logo valor de página/segredo não tem como vazar por construção. 15 unit + 12
   integração; p95 medido de barrier de 8 (fake, sem Chrome): ~0,9–1,2 ms ≪ 50 ms.
 - P1-12 (`84c6133`, atrás da feature `fail`, zero dep nova): soak curto default 3 s
-  (`SOAK_FULL=1` = 1 h **manual, não rodado**) — RSS 5520→5544 kB, fds 10→10, threads
-  6→6, zumbis 0, permits 0 ao fim; supervisor `driver_lost`→`Failed`→Raptor novo em
+  + **300 s medido** (`SOAK_SECONDS=300`: 39.538 hunts/316.304 tasks, RSS 5544→5732 kB
+  +188 kB slope 0,63 kB/s, fds 10→10, threads 6→6, zumbis 0, permits 0; baseline 30 s);
+  `SOAK_FULL=1` = 1 h **manual, não rodado**; supervisor `driver_lost`→`Failed`→Raptor novo em
   `CollectAll` (`FailFast` nunca repõe); 100 targets create/dispose com `getTargets`
-  3→3 e fds 13→13 (`browse-cdp/tests/context_lifecycle.rs`); kill de Chrome real →
-  driver falha sem zumbi/perfil e relaunch substituto funciona. Honestidade: o soak de
-  1 h não foi rodado, kill+supervisor foram provados em metades separadas (pack não
-  depende de browse-cdp) e 100 targets ≠ `createBrowserContext` (processo-por-Raptor).
+  3→3 e fds 13→13 (`browse-cdp/tests/context_lifecycle.rs`, segue válido); kill de Chrome real →
+  driver falha sem zumbi/perfil e relaunch substituto funciona.
+- Gap-wave P1-12 (`dd41727`): `hunt_kill_supervisor` mata o PID Chrome mid-Hunt num
+  hunt real → probe `driver_lost` (frames bounded/closed) → `Failed/driver_lost` →
+  supervisor do `HuntTool` em `CollectAll` repõe ≤1× com deadline restante e novo
+  `raptor_id`; irmã segue; cleanup 0 processos/perfis. Limites: irmã sequencial
+  (`concurrency:1`, PID inequívoco em `/proc`), reposição pós-drain, kill no launch
+  classifica `failed` sem retry.
+- Gap-wave P1-02 (`ace2d10`): `RaptorDriver::send_browser_command` (CDP browser-level
+  cru na conexão do próprio Raptor; interno de driver/teste, **não** é tool MCP) +
+  `browse-cdp/tests/browser_context_lifecycle.rs`: 100 browser-context create/dispose
+  512 ms, `getBrowserContexts` 0→0, `getTargets` 3→3, fds 13→13, `disposeOnDetach`
+  ciclo 0; 2 contexts isolam cookies/localStorage. Relay/extensão segue sem
+  `createBrowserContext` ([`CDP-LIMITS.md`](CDP-LIMITS.md)); processo-por-Raptor permanece.
 
 ### `hunt` (P1-09, `26b1b09`; merge `606c540`)
 
@@ -316,7 +333,9 @@ o `spawn_raptor` isolado continua usando `launch_raptor` direto.
   interno de painel/teste, uso único) ou `WebhookNotifier` quando
   `OPENCODE_BROWSER_HUMAN_CONTROL_WEBHOOK` está configurado (o webhook manda só metadata; ver
   [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md)).
-- `status` devolve estado/lease/audit (metadados), `release` revoga credenciais, desregistra o
+- `status` devolve estado/lease/audit (metadados) e, via `StreamMetrics` do `rowser-stream`
+  (RA-STREAM-07, `1f7f178`), contadores agregados de frames (`frames_sent`/`dropped_frames`/
+  `coalesced_frames`/`status_dropped`) no status JSON aditivo — drop nunca silencioso. `release` revoga credenciais, desregistra o
   stream, para o servidor quando não há sessão e retoma o agente. `request_flare`/`handoff`
   continuam intactos como fallback.
 - Pausa do agente: `GatedTab` cobre a superfície semântica do `TabDriver` e é provado nos testes
@@ -370,7 +389,11 @@ Rodar de `rust/` (variáveis de ambiente de build conforme cada relatório):
 | `cargo test -p browse-script --test execute_secret_guard --locked -- --test-threads=1` | 1 passed — P0-R3: `page.evaluate`/`locator.evaluate`/`$$eval` recusados em aba com segredo (fake harness, sem Chrome) |
 | `cargo test -p rowser-raptor --locked -- --test-threads=1` | 5 unit + 16 integração (ator, cancelamento pai→filho, pausa, Failed→reposicao) |
 | `cargo test -p rowser-pack --locked -- --test-threads=1` | 15 unit + 12 integração — Hunt validate/barrier/CollectAll/FailFast/timeout/drain, telemetria metadata-only; p95 barrier 8 ~0,9–1,2 ms |
-| `cargo test -p rowser-pack --features fail --test soak --locked -- --test-threads=1` | 7 passed — soak curto (3 s) flat + failpoints/supervisor (P1-12); soak de 1 h **não** rodado |
+| `cargo test -p rowser-pack --features fail --test soak --locked -- --test-threads=1` | 7 passed — soak curto (3 s) flat + failpoints/supervisor (P1-12); soak 300 s medido (39.538 hunts/316.304 tasks, RSS slope 0,63 kB/s); soak de 1 h **não** rodado |
+| `cargo test -p browse-cdp --test browser_context_lifecycle --locked -- --test-threads=1` | 2 passed — 100 browser-context create/dispose 512 ms (getBrowserContexts/getTargets/fds no baseline); 2 contexts isolam cookies/localStorage (`ace2d10`) |
+| `cargo test -p browse-relay --test hunt_kill_supervisor --locked -- --test-threads=1` | 1 passed — kill PID Chrome mid-Hunt → `Failed/driver_lost` → reposição ≤1× em `CollectAll`, irmã segue, cleanup 0 (`dd41727`) |
+| `cargo test -p browse-relay --test egress_tool --locked -- --test-threads=1` | 3 passed — egress A/B distintos, bypass, DNS no proxy, 407 via tool falha, WebRTC srflx local fora do proxy ([`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md), `4287ddc`) |
+| `cargo test -p rowser-stream --test stream_drop_metrics --locked -- --test-threads=1` | 1 passed (×3) — `StreamMetrics` coalesced/dropped contados sob flood, input segue (`1f7f178`, RA-STREAM-07) |
 | `cargo test -p browse-cdp --test context_lifecycle --locked -- --test-threads=1` | 2 passed — 100 create/dispose volta ao baseline; kill de Chrome real → driver falha sem zumbi, relaunch ok |
 | `cargo test -p browse-cdp --test raptor_flank --locked -- --test-threads=1` | 4 passed — TZ/locale/UA/viewport/geo por Raptor (Chrome real) |
 | `cargo test -p browse-relay --test spawn_raptor --locked -- --test-threads=1` | 4 passed — OFF 6 / ON 16 relay (+`vault_totp` página), erro `isolated_context_not_available`, 2 Raptors reais |
@@ -428,9 +451,14 @@ pressão de memória.
   do vault. O hardening (`browse-cdp/tests/flank_hardening.rs`) prova o
   comportamento do **Chrome** por `BrowserContext` (HTTP 407, HTTPS
   `CONNECT`+407 com túnel TLS, SOCKS5, bypass, egress IP distinto e auth sem
-  mistura entre contextos); **não** prova a tool `spawn_raptor`, que só
-  repassa a string do proxy. Chrome descartável do teste, certificado
-  self-signed e loopback ≠ internet real (limites no relatório da lane).
+  mistura entre contextos). Medido **via tool** em [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md)
+  (`egress_tool` 3 testes): egress A/B 127.0.0.1/127.0.0.2 distintos, bypass IPv4
+  real honrado, DNS resolvido no proxy, WebRTC host mDNS + srflx STUN local
+  127.0.0.1 com egress 127.0.0.2 (não segue proxy HTTP); HTTP 407 desafia mas spawn
+  falha `ERR_INVALID_AUTH_CREDENTIALS` — **407 autenticado via tool NÃO suportado**
+  (só CDP-level `Fetch`); userinfo → `ERR_NO_SUPPORTED_PROXIES`, output
+  `configured` sem segredo; HTTPS CONNECT via tool chega ao proxy, TLS self-signed
+  não carrega; egress público/DNS intercept não medidos.
 - **Flare:** WebRTC/QUIC/stream deferidos; token interno é best-effort por
   chamada (cunhado e verificado na mesma chamada, nunca sai do processo — o
   replay cache do wiring atual não é compartilhado entre chamadas/processos);
