@@ -19,11 +19,12 @@ use anyhow::{Context, anyhow, bail};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
-use browse_core::{KeyEvent, Modifiers, MouseButton, PointerEvent, TabDriver, TabOptions, Tool, ToolContext, ToolOutput, ToolSpec};
+use browse_core::{DriverError, KeyEvent, Modifiers, MouseButton, PointerEvent, TabDriver, TabOptions, Tool, ToolContext, ToolOutput, ToolSpec};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use rowser_pack::{
-    BarrierExecutor, FactoryError, Hunt, HuntMode, HuntTask, LimitedExecutor, PackLimiters, PackLimits, PackScheduler, RaptorFactory, RaptorSpec, Telemetry,
+    BarrierExecutor, FactoryError, Hunt, HuntMode, HuntStatus, HuntTask, LimitedExecutor, PackLimiters, PackLimits, PackScheduler, RaptorFactory, RaptorSpec,
+    TaskOutcome, Telemetry,
 };
 use rowser_raptor::{CancellationToken, RaptorConfig, RaptorHandle, Task, TaskError, TaskExecutor, TaskOutput};
 use serde::{Deserialize, Serialize};
@@ -3115,6 +3116,16 @@ impl Tool for VaultFillTool {
 //   `mode:"failFast"` cancels siblings cooperatively and spawns nothing more.
 //   `timeoutSeconds` (default 120, 1..=3600) is the global hunt deadline; when it fires
 //   the hunt token is cancelled and in-flight tasks drain (Raptors destroyed, no orphans).
+// - Supervisor (`supervise`, default true, effective only in `collectAll`): a task whose
+//   Raptor driver was lost mid-task (`driver_lost`: Chrome killed/disconnected while the
+//   task ran) is retried ONCE on a fresh Raptor under a replacement hunt id, within the
+//   remaining global deadline. Only `driver_lost` retries — a refused/unreachable URL
+//   (`navigate_failed`) or any other task failure stands as-is, and `failFast` never
+//   replaces. A replaced result keeps `previous_raptor_id`/`previous_error` alongside the
+//   new `raptor_id`. This is the relay-layer equivalent of `rowser-pack`'s
+//   `run_supervised` (behind its test-only `fail` feature, and retrying every `Failed`
+//   task under the scheduler root token): classification and the caller parent token both
+//   live here, so the supervisor runs here instead of shipping the failpoint feature.
 // - `barrier:true` synchronizes all tasks before their executors spawn their Raptors; it
 //   requires `concurrency >= tasks.len()` (validated, so it cannot deadlock on the bound).
 // - Results are metadata only: hunt/task/raptor ids, tab, outcome, url/title when read,
@@ -3133,6 +3144,10 @@ pub const MAX_HUNT_CONCURRENCY: usize = 8;
 pub const DEFAULT_HUNT_TIMEOUT_SECONDS: u64 = 120;
 /// Maximum global hunt timeout, in seconds.
 pub const MAX_HUNT_TIMEOUT_SECONDS: u64 = 3600;
+/// Supervisor replacements attempted per `driver_lost` task in `collectAll` (see the
+/// hunt contract above). Bounded at 1: a second fresh Chrome for the same task after a
+/// kill is a caller decision (re-run the hunt), not an automatic loop.
+pub const MAX_HUNT_REPLACEMENTS_PER_TASK: usize = 1;
 
 /// The Pack limits a hunt runs under: one Raptor process and one context per task slot,
 /// and one in-flight CDP slot per concurrent task (the executor holds it from barrier
@@ -3169,6 +3184,9 @@ pub struct HuntRequest {
     pub mode: HuntMode,
     pub timeout: Duration,
     pub barrier: bool,
+    /// Supervisor on/off as requested (`supervise` argument). Effective only in
+    /// `collectAll`; `failFast` never replaces regardless of this flag.
+    pub supervise: bool,
 }
 
 impl std::fmt::Debug for HuntRequest {
@@ -3181,6 +3199,7 @@ impl std::fmt::Debug for HuntRequest {
             .field("mode", &hunt_mode_api_name(self.mode))
             .field("timeout_seconds", &self.timeout.as_secs())
             .field("barrier", &self.barrier)
+            .field("supervise", &self.supervise)
             .finish()
     }
 }
@@ -3295,8 +3314,8 @@ fn hunt_flank_object(value: Option<&Value>, where_label: &str) -> anyhow::Result
 pub fn parse_hunt_args(args: &Value) -> anyhow::Result<HuntRequest> {
     let object = args.as_object().ok_or_else(|| anyhow!("hunt arguments must be an object with a tasks array"))?;
     for key in object.keys() {
-        if !matches!(key.as_str(), "tasks" | "concurrency" | "mode" | "timeoutSeconds" | "barrier" | "flank") {
-            bail!("hunt does not accept field `{key}` (allowed: tasks, concurrency, mode, timeoutSeconds, barrier, flank)");
+        if !matches!(key.as_str(), "tasks" | "concurrency" | "mode" | "timeoutSeconds" | "barrier" | "flank" | "supervise") {
+            bail!("hunt does not accept field `{key}` (allowed: tasks, concurrency, mode, timeoutSeconds, barrier, flank, supervise)");
         }
     }
     let global_flank = hunt_flank_object(object.get("flank"), "hunt")?;
@@ -3344,6 +3363,13 @@ pub fn parse_hunt_args(args: &Value) -> anyhow::Result<HuntRequest> {
         None | Some(Value::Null) => false,
         Some(Value::Bool(flag)) => *flag,
         Some(_) => bail!("barrier must be true or false"),
+    };
+    // Supervisor default on: it only ever retries `driver_lost` in collectAll (see the
+    // hunt contract), so enabling it by default cannot turn a refused URL into a retry.
+    let supervise = match object.get("supervise") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(flag)) => *flag,
+        Some(_) => bail!("supervise must be true or false"),
     };
     if barrier && concurrency < task_values.len() {
         bail!(
@@ -3393,21 +3419,37 @@ pub fn parse_hunt_args(args: &Value) -> anyhow::Result<HuntRequest> {
         let flank_public = flank_public(&flank);
         tasks.push(HuntTaskSpec { id, url, flank, flank_public });
     }
-    Ok(HuntRequest { hunt_id, tasks, concurrency, mode, timeout, barrier })
+    Ok(HuntRequest { hunt_id, tasks, concurrency, mode, timeout, barrier, supervise })
 }
 
-/// Maps a spawn failure to a generic per-task code: never the underlying error text,
+/// Maps a spawn failure to a generic per-task error: never the underlying error text,
 /// which can carry a URL or navigation detail, and never a proxy value.
-fn hunt_spawn_error(error: &anyhow::Error) -> String {
-    let text = format!("{error:#}");
+///
+/// A dead Chrome (killed/disconnected mid-spawn or mid-navigation) surfaces through the
+/// driver's typed disconnect texts ("the browser disconnected", "its tab went away",
+/// "Target closed", the relay's own "Browser '...' disconnected.", or the 30 s
+/// navigation-start timeout in `create_tab_direct`): those classify as
+/// [`TaskError::driver_lost`] with the stable message `driver_lost`, which is the only
+/// failure the supervisor retries. A refused/unreachable URL fails navigation with its
+/// `net::ERR_*` detail and no disconnect text, so it stays `navigate_failed` and is
+/// never retried.
+fn hunt_task_error(error: &anyhow::Error) -> TaskError {
+    let text = format!("{error:#}").to_ascii_lowercase();
     if text.contains("isolated_context_not_available") {
-        "isolated_context_not_available".into()
+        TaskError::failed("isolated_context_not_available")
     } else if text.contains("already in use") {
-        "raptor_id_in_use".into()
+        TaskError::failed("raptor_id_in_use")
+    } else if text.contains("disconnected")
+        || text.contains("tab went away")
+        || text.contains("target closed")
+        || text.contains("detached while handling")
+        || text.contains("didn't start loading within 30 s")
+    {
+        TaskError::driver_lost("driver_lost")
     } else if text.contains("navigating it failed") {
-        "navigate_failed".into()
+        TaskError::failed("navigate_failed")
     } else {
-        "raptor_start_failed".into()
+        TaskError::failed("raptor_start_failed")
     }
 }
 
@@ -3452,6 +3494,32 @@ impl Drop for HuntCleanupGuard {
     }
 }
 
+/// Whether this spawned Raptor's driver is gone (Chrome killed/disconnected).
+///
+/// A Chrome killed mid-load can still let `spawn_raptor_inner` return `Ok`: navigation
+/// was already initiated, and `create_tab_direct`'s load wait ends on the tab-closed
+/// event while its frame/title refreshes are best-effort. So a successful spawn is not
+/// proof of life. This bounded probe is: the entry must still be connected, the tab
+/// must still be registered, and a `frames()` round-trip must still answer (a dead
+/// socket fails it typed `Closed`/`Stale`, never a hang past the 5 s bound).
+async fn hunt_driver_gone(relay: &Relay, entry: &DriverEntry, tab: i64) -> bool {
+    if !entry.connected() {
+        return true;
+    }
+    let raw = {
+        let st = relay.st();
+        st.tabs.get(&tab).and_then(|tab| tab.direct()).map(|direct| direct.raw_driver.clone())
+    };
+    let Some(raw) = raw else {
+        return true;
+    };
+    match tokio::time::timeout(Duration::from_secs(5), raw.frames()).await {
+        Ok(Ok(_)) => !entry.connected(),
+        Ok(Err(error)) => matches!(error, DriverError::Closed(_) | DriverError::Stale) || !entry.connected(),
+        Err(_) => !entry.connected(),
+    }
+}
+
 /// One real hunt task: spawn its isolated Raptor (at `url` when given), read the
 /// committed url/title, then ALWAYS destroy the Raptor before returning — including
 /// on cancellation, where the spawn/join races the task token and the destroy runs
@@ -3478,9 +3546,18 @@ async fn hunt_chrome_task(
         };
         let (entry, tab) = match spawned {
             Ok(pair) => pair,
-            Err(error) => return Err(TaskError::failed(hunt_spawn_error(&error))),
+            Err(error) => return Err(hunt_task_error(&error)),
         };
-        known_entry = Some(entry);
+        known_entry = Some(entry.clone());
+        if cancel.is_cancelled() {
+            return Err(TaskError::cancelled("hunt task cancelled"));
+        }
+        // A Chrome killed while its page was still loading can reach here as a
+        // "successful" spawn (see hunt_driver_gone): report the lost driver instead
+        // of a hollow Ok, so the supervisor can replace this Raptor.
+        if hunt_driver_gone(&relay, &entry, tab).await {
+            return Err(TaskError::driver_lost("driver_lost"));
+        }
         if cancel.is_cancelled() {
             return Err(TaskError::cancelled("hunt task cancelled"));
         }
@@ -3564,11 +3641,36 @@ impl RaptorFactory for HuntChromeFactory {
     }
 }
 
+/// Marks a replacement task's detail as recovered by the supervisor: JSON details keep
+/// their shape and gain `replaced`/`previous_raptor_id`/`previous_error`; plain-text
+/// details (fake executors) get the pack's `replaced raptor after failure` prefix.
+fn hunt_replaced_detail(detail: Option<String>, previous_raptor_id: &str) -> Option<String> {
+    match detail {
+        Some(text) => {
+            if let Ok(Value::Object(mut object)) = serde_json::from_str::<Value>(&text) {
+                object.insert("replaced".into(), json!(true));
+                object.insert("previous_raptor_id".into(), json!(previous_raptor_id));
+                object.insert("previous_error".into(), json!("driver_lost"));
+                Some(Value::Object(object).to_string())
+            } else {
+                Some(format!("replaced raptor after failure: {text}"))
+            }
+        }
+        None => Some("replaced raptor after failure".to_string()),
+    }
+}
+
 /// Runs a validated hunt through the pack scheduler and maps the report to the tool's
 /// JSON result: `{hunt_id, status, mode, concurrency, barrier, results, durationMs}` with
 /// one metadata-only result per task in submission order. Per-task failures (including
 /// partial failure, fail-fast cancellation and timeout) are data in `results`, never a
 /// tool error; only scheduling/validation refusals (which happen before any spawn) error.
+///
+/// Supervisor (see the hunt contract): after a `collectAll` partial-failure report, each
+/// `driver_lost` task is retried on a fresh Raptor (new replacement hunt id, caller
+/// parent token, remaining global deadline) up to [`MAX_HUNT_REPLACEMENTS_PER_TASK`]
+/// times; a recovered result is patched in place with the new `raptor_id` and the
+/// `previous_raptor_id`/`previous_error` kept in the result. Nothing else retries.
 pub async fn run_hunt_with_factory(
     request: HuntRequest,
     factory: Arc<dyn RaptorFactory>,
@@ -3580,9 +3682,61 @@ pub async fn run_hunt_with_factory(
     let barrier = request.barrier;
     let meta: HashMap<String, HuntTaskSpec> = request.tasks.iter().map(|task| (task.id.clone(), task.clone())).collect();
     let hunt = request.to_hunt();
+    let pack_tasks = hunt.tasks().to_vec();
     let (telemetry, _sink) = Telemetry::in_memory();
     let scheduler = PackScheduler::with_limiters(factory, limiters).with_telemetry(telemetry);
-    let report = scheduler.run_hunt_with_token(hunt, parent).await.map_err(|error| anyhow!("hunt was refused before any Raptor started: {error}"))?;
+    let started = tokio::time::Instant::now();
+    let mut report =
+        scheduler.run_hunt_with_token(hunt, parent.clone()).await.map_err(|error| anyhow!("hunt was refused before any Raptor started: {error}"))?;
+    // Supervisor: only `driver_lost` in collectAll retries (see the hunt contract), once
+    // per affected task, on a fresh Raptor under a replacement hunt id so the new
+    // `raptor_id` always differs from the dead one. The replacement runs under the same
+    // caller parent token and only within the hunt's remaining global deadline; a
+    // replacement that also fails keeps the original failure report untouched.
+    let supervise = request.supervise && request.mode == HuntMode::CollectAll;
+    let mut replacements = 0usize;
+    let mut replacement_attempts = 0usize;
+    let mut replaced_previous: HashMap<String, String> = HashMap::new();
+    if supervise && report.status == HuntStatus::PartialFailure {
+        for (index, pack_task) in pack_tasks.iter().enumerate() {
+            let original = report.results[index].clone();
+            if original.outcome != TaskOutcome::Failed || !original.error.as_deref().is_some_and(|error| error.contains("driver_lost")) {
+                continue;
+            }
+            for attempt in 1..=MAX_HUNT_REPLACEMENTS_PER_TASK {
+                if parent.is_cancelled() {
+                    break;
+                }
+                let Some(remaining) = request.timeout.checked_sub(started.elapsed()) else { break };
+                if remaining.is_zero() {
+                    break;
+                }
+                replacement_attempts += 1;
+                let single = Hunt::new(format!("{}-replace-{attempt}", report.hunt_id), vec![pack_task.clone()])
+                    .with_concurrency(1)
+                    .with_mode(HuntMode::CollectAll)
+                    .with_timeout(remaining);
+                let Ok(outcome) = scheduler.run_hunt_with_token(single, parent.clone()).await else { break };
+                let Some(replacement) = outcome.results.into_iter().next() else { break };
+                if replacement.ok {
+                    let mut patched = replacement.clone();
+                    patched.task_id = original.task_id.clone();
+                    patched.browser_context_id = original.browser_context_id.clone();
+                    patched.target_id = original.target_id.clone();
+                    patched.detail = hunt_replaced_detail(replacement.detail.clone(), &original.raptor_id);
+                    patched.duration_ms = original.duration_ms + replacement.duration_ms;
+                    report.results[index] = patched;
+                    replaced_previous.insert(original.task_id.clone(), original.raptor_id.clone());
+                    replacements += 1;
+                    break;
+                }
+            }
+        }
+        if report.all_ok() {
+            report.status = HuntStatus::Completed;
+        }
+        report.duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+    }
     let mut results: Vec<Value> = Vec::with_capacity(report.results.len());
     for result in &report.results {
         let detail = result.detail.as_deref().and_then(|detail| serde_json::from_str::<Value>(detail).ok());
@@ -3614,6 +3768,11 @@ pub async fn run_hunt_with_factory(
         if let Some(flank) = task_spec.and_then(|spec| spec.flank_public.clone()) {
             item["flank"] = flank;
         }
+        if let Some(previous_raptor_id) = replaced_previous.get(&result.task_id) {
+            item["replaced"] = json!(true);
+            item["previous_raptor_id"] = json!(previous_raptor_id);
+            item["previous_error"] = json!("driver_lost");
+        }
         results.push(item);
     }
     Ok(json!({
@@ -3622,6 +3781,9 @@ pub async fn run_hunt_with_factory(
         "mode": mode_label,
         "concurrency": concurrency,
         "barrier": barrier,
+        "supervise": supervise,
+        "replacements": replacements,
+        "replacementAttempts": replacement_attempts,
         "results": results,
         "durationMs": report.duration_ms,
     }))
@@ -3647,7 +3809,7 @@ impl Tool for HuntTool {
         ToolSpec {
             name: "hunt".into(),
             description: format!(
-                "Run a validated batch of parallel hunt tasks, each on its own freshly spawned isolated Rowser Raptor (its own headless Chromium process and profile), then destroy every Raptor when its task ends. Tasks (1 to {MAX_HUNT_TASKS}) take only `id` (optional unique slug, generated when omitted), `url` (optional http/https or about:blank; javascript:, data:, credential-bearing and vault:// URLs are refused before anything spawns) and `flank` (optional per-Raptor isolation, merged over a hunt-level `flank`; a proxy is only ever reported as \"configured\"). There is no eval/script/steps and no secret field in a hunt task: each task only spawns its Raptor, opens `url` and reports the committed url/title. `concurrency` (default 1, max {MAX_HUNT_CONCURRENCY}) bounds tasks in flight; `mode` is \"collectAll\" (default; partial failures come back per task with ok:false) or \"failFast\" (first failure cancels siblings and spawns nothing more); `timeoutSeconds` (default {DEFAULT_HUNT_TIMEOUT_SECONDS}, 1..={MAX_HUNT_TIMEOUT_SECONDS}) is the global deadline that cancels and drains the hunt; `barrier: true` starts all tasks together (needs concurrency >= tasks). Everything is validated before any Raptor spawns. Returns {{hunt_id, status, mode, concurrency, barrier, results: [{{id, raptor_id, tab?, ok, outcome, error, url?, title?, flank?, durationMs}}], durationMs}}; the tab/raptor no longer exists once its task has ended."
+                "Run a validated batch of parallel hunt tasks, each on its own freshly spawned isolated Rowser Raptor (its own headless Chromium process and profile), then destroy every Raptor when its task ends. Tasks (1 to {MAX_HUNT_TASKS}) take only `id` (optional unique slug, generated when omitted), `url` (optional http/https or about:blank; javascript:, data:, credential-bearing and vault:// URLs are refused before anything spawns) and `flank` (optional per-Raptor isolation, merged over a hunt-level `flank`; a proxy is only ever reported as \"configured\"). There is no eval/script/steps and no secret field in a hunt task: each task only spawns its Raptor, opens `url` and reports the committed url/title. `concurrency` (default 1, max {MAX_HUNT_CONCURRENCY}) bounds tasks in flight; `mode` is \"collectAll\" (default; partial failures come back per task with ok:false) or \"failFast\" (first failure cancels siblings and spawns nothing more); `timeoutSeconds` (default {DEFAULT_HUNT_TIMEOUT_SECONDS}, 1..={MAX_HUNT_TIMEOUT_SECONDS}) is the global deadline that cancels and drains the hunt; `barrier: true` starts all tasks together (needs concurrency >= tasks). `supervise` (default true, collectAll only) replaces a task whose Raptor driver was lost mid-task (Chrome killed/disconnected): it retries once on a fresh Raptor (new raptor_id) within the remaining deadline and marks the result `replaced` with `previous_raptor_id`/`previous_error: \"driver_lost\"`. Navigation failures (e.g. a refused URL) and failFast hunts are never retried. Everything is validated before any Raptor spawns. Returns {{hunt_id, status, mode, concurrency, barrier, supervise, replacements, replacementAttempts, results: [{{id, raptor_id, tab?, ok, outcome, error, url?, title?, flank?, replaced?, previous_raptor_id?, previous_error?, durationMs}}], durationMs}}; the tab/raptor no longer exists once its task has ended."
             ),
             input_schema: object(
                 json!({
@@ -3667,6 +3829,7 @@ impl Tool for HuntTool {
                     "mode": { "type": "string", "enum": ["collectAll", "failFast"], "description": "collectAll (default): every task runs, failures are per-task ok:false. failFast: the first failure cancels siblings and spawns nothing more." },
                     "timeoutSeconds": { "type": "integer", "minimum": 1, "maximum": MAX_HUNT_TIMEOUT_SECONDS, "description": format!("Global hunt deadline in seconds; on expiry in-flight tasks are cancelled and drained. Defaults to {DEFAULT_HUNT_TIMEOUT_SECONDS}.") },
                     "barrier": { "type": "boolean", "description": "Start all tasks together at a barrier before any Raptor spawns. Requires concurrency >= number of tasks." },
+                    "supervise": { "type": "boolean", "description": "In collectAll, retry a driver_lost task (Chrome killed/disconnected mid-task) once on a fresh Raptor with a new raptor_id. Defaults to true. Never retries navigation failures; failFast never replaces." },
                     "flank": flank_schema(),
                 }),
                 &["tasks"],
@@ -3678,6 +3841,9 @@ impl Tool for HuntTool {
                     "mode": { "type": "string" },
                     "concurrency": { "type": "integer" },
                     "barrier": { "type": "boolean" },
+                    "supervise": { "type": "boolean" },
+                    "replacements": { "type": "integer" },
+                    "replacementAttempts": { "type": "integer" },
                     "results": { "type": "array", "items": { "type": "object" } },
                     "durationMs": { "type": "integer" },
                 }),
