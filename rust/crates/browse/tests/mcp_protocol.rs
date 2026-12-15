@@ -64,7 +64,13 @@ impl Mcp {
     }
 
     fn start_with(home: &Path, port: u16, stderr: Stdio) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_rowser"))
+        Self::start_options(home, port, stderr, None, &[])
+    }
+
+    /// [start] with a surface argument (`--tools`) and extra environment for the child.
+    fn start_options(home: &Path, port: u16, stderr: Stdio, tools: Option<&str>, envs: &[(&str, &str)]) -> Self {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_rowser"));
+        command
             .arg("mcp")
             .env("OPENCODE_BROWSER_HOME", home)
             .env("OPENCODE_BROWSER_PORT", port.to_string())
@@ -72,9 +78,14 @@ impl Mcp {
             .env("OPENCODE_BROWSER_UPDATE_CHECK", "0")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(stderr)
-            .spawn()
-            .expect("browse mcp starts");
+            .stderr(stderr);
+        if let Some(tools) = tools {
+            command.arg("--tools").arg(tools);
+        }
+        for (key, value) in envs {
+            command.env(key, value);
+        }
+        let mut child = command.spawn().expect("browse mcp starts");
         let stdin = child.stdin.take().unwrap();
         let stdout = BufReader::new(child.stdout.take().unwrap());
         Self { child, stdin, stdout, next_id: 1 }
@@ -85,20 +96,36 @@ impl Mcp {
         self.stdin.flush().unwrap();
     }
 
+    fn send_raw(&mut self, line: &str) {
+        writeln!(self.stdin, "{line}").unwrap();
+        self.stdin.flush().unwrap();
+    }
+
+    /// The next message the server wrote.
+    fn next_message(&mut self) -> Value {
+        let mut line = String::new();
+        self.stdout.read_line(&mut line).unwrap();
+        serde_json::from_str(line.trim()).unwrap_or_else(|_| panic!("not JSON: {line:?}"))
+    }
+
     /// One request; answers for other ids (a notification, an earlier call) are skipped.
     fn request(&mut self, method: &str, params: Value) -> Value {
+        let message = self.request_raw(method, params);
+        assert!(message.get("error").is_none(), "{method} failed: {message}");
+        message["result"].clone()
+    }
+
+    /// One request, returning the whole JSON-RPC message (result or error), for protocol-error checks.
+    fn request_raw(&mut self, method: &str, params: Value) -> Value {
         let id = self.next_id;
         self.next_id += 1;
         self.send(json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             assert!(Instant::now() < deadline, "no answer to {method}");
-            let mut line = String::new();
-            self.stdout.read_line(&mut line).unwrap();
-            let message: Value = serde_json::from_str(line.trim()).unwrap_or_else(|_| panic!("not JSON: {line:?}"));
+            let message = self.next_message();
             if message.get("id").and_then(Value::as_u64) == Some(id) {
-                assert!(message.get("error").is_none(), "{method} failed: {message}");
-                return message["result"].clone();
+                return message;
             }
         }
     }
@@ -129,8 +156,9 @@ fn session_meta(session: &str) -> Value {
 }
 
 /// Answers the relay's extension commands like the browser extension does, so tabs can be opened and used. `lends`
-/// names tabs the user lends with the toolbar button; every command the relay sends is kept in `seen`.
-async fn fake_extension(port: u16, paths: Paths, profile: &str, seen: Arc<Mutex<Vec<Value>>>, mut lends: mpsc::UnboundedReceiver<i64>) {
+/// names tabs the user lends with the toolbar button; every command the relay sends is kept in `seen`. `labs`, when
+/// given, is sent as the extension's settings right after it connects (e.g. `{"pdf":"on"}`).
+async fn fake_extension(port: u16, paths: Paths, profile: &str, seen: Arc<Mutex<Vec<Value>>>, mut lends: mpsc::UnboundedReceiver<i64>, labs: Option<Value>) {
     let token = browse_relay::pairing::issue_browser_token(&paths, profile, None, None).unwrap();
     let mut request = format!("ws://127.0.0.1:{port}/extension").into_client_request().unwrap();
     request.headers_mut().insert("Origin", stable_unpacked_origin().parse().unwrap());
@@ -166,6 +194,12 @@ async fn fake_extension(port: u16, paths: Paths, profile: &str, seen: Arc<Mutex<
                         .send(Message::Text(json!({ "method": "ready" }).to_string().into()))
                         .await
                         .unwrap();
+                    if let Some(labs) = labs.clone() {
+                        socket
+                            .send(Message::Text(json!({ "method": "settings", "params": { "labs": labs } }).to_string().into()))
+                            .await
+                            .unwrap();
+                    }
                     continue;
                 }
                 let Some(id) = command["id"].as_u64() else { continue };
@@ -180,6 +214,10 @@ async fn fake_extension(port: u16, paths: Paths, profile: &str, seen: Arc<Mutex<
                         let tab = params["tabId"].as_i64().unwrap();
                         json!({ "targetInfo": { "targetId": format!("T{tab}"), "type": "page", "url": "about:blank", "title": "", "attached": true } })
                     }
+                    "debugger.sendCommand" if params["method"] == "Accessibility.getFullAXTree" => json!({ "nodes": [
+                        { "nodeId": 1, "role": { "value": "button" }, "name": { "value": "Save" }, "backendDOMNodeId": 11 },
+                        { "nodeId": 2, "role": { "value": "textbox" }, "name": { "value": "Email" }, "backendDOMNodeId": 12 },
+                    ] }),
                     _ => json!({}),
                 };
                 let response = json!({ "id": id, "result": result });
@@ -221,7 +259,7 @@ fn mcp_speaks_both_eras_and_shares_tabs_across_connections() {
     let relay_token = format!("Bearer {}", std::fs::read_to_string(paths.relay_token()).unwrap().trim());
     let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
     let (lend, lends) = mpsc::unbounded_channel();
-    runtime.spawn(fake_extension(port, paths, "pool-test", seen.clone(), lends));
+    runtime.spawn(fake_extension(port, paths, "pool-test", seen.clone(), lends, None));
     let connected = || {
         let body = serde_json::to_vec(&json!({ "name": "status", "arguments": {} })).unwrap();
         runtime.block_on(async {
@@ -391,7 +429,7 @@ fn lease_tool_coordinates_one_writer_per_tab_across_mcp_clients() {
     let relay_token = format!("Bearer {}", std::fs::read_to_string(paths.relay_token()).unwrap().trim());
     let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
     let (_lend, lends) = mpsc::unbounded_channel();
-    runtime.spawn(fake_extension(port, paths, "lease-test", seen, lends));
+    runtime.spawn(fake_extension(port, paths, "lease-test", seen, lends, None));
     let connected = || {
         let body = serde_json::to_vec(&json!({ "name": "status", "arguments": {} })).unwrap();
         runtime.block_on(async {
@@ -503,7 +541,7 @@ fn lease_binds_to_the_mcp_session_id_per_request() {
     let relay_token = format!("Bearer {}", std::fs::read_to_string(paths.relay_token()).unwrap().trim());
     let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
     let (_lend, lends) = mpsc::unbounded_channel();
-    runtime.spawn(fake_extension(port, paths, "session-test", seen, lends));
+    runtime.spawn(fake_extension(port, paths, "session-test", seen, lends, None));
     let connected = || {
         let body = serde_json::to_vec(&json!({ "name": "status", "arguments": {} })).unwrap();
         runtime.block_on(async {
@@ -790,7 +828,7 @@ fn lease_enforcement_gates_write_tools_over_mcp() {
     let relay_token = format!("Bearer {}", std::fs::read_to_string(paths.relay_token()).unwrap().trim());
     let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
     let (_lend, lends) = mpsc::unbounded_channel();
-    runtime.spawn(fake_extension(port, paths, "lease-enforce-test", seen.clone(), lends));
+    runtime.spawn(fake_extension(port, paths, "lease-enforce-test", seen.clone(), lends, None));
     let connected = || {
         let body = serde_json::to_vec(&json!({ "name": "status", "arguments": {} })).unwrap();
         runtime.block_on(async {
@@ -1073,7 +1111,7 @@ fn debug_stderr_and_relay_log_carry_no_session_canaries() {
     let relay_token = format!("Bearer {}", std::fs::read_to_string(paths.relay_token()).unwrap().trim());
     let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
     let (_lend, lends) = mpsc::unbounded_channel();
-    runtime.spawn(fake_extension(port, paths.clone(), "debug-sweep-test", seen, lends));
+    runtime.spawn(fake_extension(port, paths.clone(), "debug-sweep-test", seen, lends, None));
     let connected = || {
         let body = serde_json::to_vec(&json!({ "name": "status", "arguments": {} })).unwrap();
         runtime.block_on(async {
@@ -1172,6 +1210,202 @@ fn debug_stderr_and_relay_log_carry_no_session_canaries() {
         assert_eq!(std::fs::metadata(&relay_log).unwrap().permissions().mode() & 0o777, 0o600, "relay.log must be mode 600");
     }
 
+    drop(relay);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+// ---------------------------------------------------------------------------
+// Measured tools/list conformance, tool vs protocol errors, and ax_snapshot output schemas
+
+fn scratch_home(name: &str) -> PathBuf {
+    let home = std::env::temp_dir().join(format!("browse-mcp-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    std::fs::create_dir_all(&home).unwrap();
+    home
+}
+
+fn start_relay(runtime: &tokio::runtime::Runtime, home: &Path, port: u16, envs: &[(&str, &str)]) -> Guard {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rowser"));
+    command
+        .arg("serve")
+        .env("OPENCODE_BROWSER_HOME", home)
+        .env("OPENCODE_BROWSER_PORT", port.to_string())
+        .env("OPENCODE_BROWSER_UPDATE_CHECK", "0")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    for (key, value) in envs {
+        command.env(key, value);
+    }
+    let relay = Guard(command.spawn().expect("browse serve starts"));
+    let running = || runtime.block_on(async { browse_relay::client::request(port, "GET", "/version", &[], None, Duration::from_secs(1)).await.is_ok() });
+    wait_for("the relay", Duration::from_secs(15), running);
+    relay
+}
+
+fn initialize(mcp: &mut Mcp) {
+    mcp.request("initialize", json!({ "protocolVersion": "2025-11-25", "capabilities": {}, "clientInfo": { "name": "opencode", "version": "test" } }));
+    mcp.send(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }));
+}
+
+/// The real `tools/list` of one relay, on the `all` surface: 35/36 with the Rowser flag off (Labs off/on) and
+/// 46/47 with it on. Labs (`pdf`) turns on through the extension's settings event, so the count is measured,
+/// never derived from `local_tools()`.
+fn listed_tools(rowse: bool, pdf: bool) -> Vec<Value> {
+    let home = scratch_home(match (rowse, pdf) {
+        (false, false) => "off",
+        (false, true) => "off-pdf",
+        (true, false) => "on",
+        (true, true) => "on-pdf",
+    });
+    let port = free_port();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let relay = start_relay(&runtime, &home, port, &[("OPENCODE_BROWSER_ROWSER_TOOLS", if rowse { "1" } else { "0" })]);
+    let paths = Paths::rooted(home.clone());
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let (_lend, lends) = mpsc::unbounded_channel();
+    let labs = pdf.then(|| json!({ "pdf": "on" }));
+    runtime.spawn(fake_extension(port, paths, "conformance", seen, lends, labs));
+    let envs: Vec<(&str, &str)> = if rowse { vec![("OPENCODE_BROWSER_ROWSER_TOOLS", "1")] } else { Vec::new() };
+    let mut mcp = Mcp::start_options(&home, port, Stdio::inherit(), Some("all"), &envs);
+    initialize(&mut mcp);
+    let expected = match (rowse, pdf) {
+        (false, false) => 35,
+        (false, true) => 36,
+        (true, false) => 46,
+        (true, true) => 47,
+    };
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let tools = mcp.request("tools/list", json!({}))["tools"].as_array().cloned().unwrap_or_default();
+        if tools.len() == expected || Instant::now() >= deadline {
+            let names: Vec<&Value> = tools.iter().map(|tool| &tool["name"]).collect();
+            assert_eq!(tools.len(), expected, "tools/list measured {names:?}");
+            drop(mcp);
+            drop(relay);
+            let _ = std::fs::remove_dir_all(&home);
+            return tools;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn has(tools: &[Value], name: &str) -> bool {
+    tools.iter().any(|tool| tool["name"] == name)
+}
+
+fn tool_by_name(tools: &[Value], name: &str) -> Value {
+    tools.iter().find(|tool| tool["name"] == name).unwrap_or_else(|| panic!("{name} missing from tools/list")).clone()
+}
+
+#[test]
+fn mcp_tools_list_counts_are_measured_per_surface_and_labs() {
+    // Flag OFF: 35 MCP tools with Labs off, 36 registered with `pdf` on.
+    let off = listed_tools(false, false);
+    assert!(has(&off, "execute"), "the all surface lists execute");
+    assert!(!has(&off, "pdf"), "pdf is Labs and off by default");
+    for rowse in ["ax_snapshot", "act", "vault_fill", "hunt", "human_control", "spawn_raptor", "vault_totp"] {
+        assert!(!has(&off, rowse), "{rowse} must need the Rowser flag");
+    }
+    let off_pdf = listed_tools(false, true);
+    assert!(has(&off_pdf, "pdf"), "the extension's Labs setting lists pdf");
+
+    // Flag ON: 46 with Labs off, 47 with `pdf` on.
+    let on = listed_tools(true, false);
+    for rowse in [
+        "spawn_raptor",
+        "destroy_raptor",
+        "ax_snapshot",
+        "act",
+        "imprint_save",
+        "imprint_clone",
+        "request_flare",
+        "vault_fill",
+        "hunt",
+        "human_control",
+        "vault_totp",
+    ] {
+        assert!(has(&on, rowse), "{rowse} must be listed with the Rowser flag on");
+    }
+    assert!(!has(&on, "pdf"));
+    let on_pdf = listed_tools(true, true);
+    assert!(has(&on_pdf, "pdf"));
+
+    // The schemas an agent reads are really on the wire: the three completed output schemas and proxyRef.
+    for name in ["ax_snapshot", "vault_fill", "human_control"] {
+        assert!(tool_by_name(&on, name)["outputSchema"].is_object(), "{name} declares outputSchema");
+    }
+    let spawn = tool_by_name(&on, "spawn_raptor");
+    assert!(spawn["inputSchema"]["properties"]["flank"]["properties"]["proxyRef"].is_object(), "{spawn}");
+}
+
+#[test]
+fn mcp_reports_tool_errors_as_results_and_protocol_errors_as_jsonrpc() {
+    let home = scratch_home("errors");
+    let port = free_port();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let relay = start_relay(&runtime, &home, port, &[]);
+    let mut mcp = Mcp::start(&home, port);
+    initialize(&mut mcp);
+
+    // Protocol errors: unknown method and malformed JSON-RPC.
+    let unknown = mcp.request_raw("no/such/method", json!({}));
+    assert_eq!(unknown["error"]["code"], json!(-32601), "{unknown}");
+    assert!(unknown.get("result").is_none(), "{unknown}");
+    mcp.send_raw("{not json");
+    let malformed = mcp.next_message();
+    assert_eq!(malformed["id"], Value::Null, "{malformed}");
+    assert_eq!(malformed["error"]["code"], json!(-32700), "{malformed}");
+
+    // Tool errors stay results (isError:true) the agent can read: an unknown tool name and invalid arguments.
+    let missing = mcp.request("tools/call", json!({ "name": "no_such_tool", "arguments": {} }));
+    assert_eq!(missing["isError"], json!(true), "{missing}");
+    assert!(missing.get("error").is_none(), "not a protocol error: {missing}");
+    assert!(error_text(&missing).contains("Unknown tool"), "{}", error_text(&missing));
+    let invalid = mcp.request("tools/call", json!({ "name": "lease", "arguments": {} }));
+    assert_eq!(invalid["isError"], json!(true), "{invalid}");
+    assert!(error_text(&invalid).contains("action is required"), "{}", error_text(&invalid));
+
+    // The session keeps answering after both kinds of error.
+    let status = mcp.request("tools/call", json!({ "name": "status", "arguments": {} }));
+    assert_ne!(status["isError"], json!(true), "{status}");
+
+    drop(mcp);
+    drop(relay);
+    let _ = std::fs::remove_dir_all(&home);
+}
+
+#[test]
+fn mcp_ax_snapshot_is_text_for_compact_and_structured_for_ax() {
+    let home = scratch_home("ax");
+    let port = free_port();
+    let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+    let relay = start_relay(&runtime, &home, port, &[("OPENCODE_BROWSER_ROWSER_TOOLS", "1")]);
+    let paths = Paths::rooted(home.clone());
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let (_lend, lends) = mpsc::unbounded_channel();
+    runtime.spawn(fake_extension(port, paths, "ax", seen, lends, None));
+    let mut mcp = Mcp::start_options(&home, port, Stdio::inherit(), Some("all"), &[("OPENCODE_BROWSER_ROWSER_TOOLS", "1")]);
+    initialize(&mut mcp);
+    let listed = mcp.request("tools/list", json!({}));
+    let schema = tool_by_name(listed["tools"].as_array().unwrap(), "ax_snapshot")["outputSchema"].clone();
+    let opened = text(&mcp.request("tools/call", json!({ "name": "tabs", "arguments": { "action": "new", "group": "ax" } })));
+    let tab = opened["tab"].as_i64().expect("a tab id");
+
+    // Compact returns text: no structuredContent, and declaring an outputSchema must not make it an error.
+    let compact = mcp.request("tools/call", json!({ "name": "ax_snapshot", "arguments": { "tab": tab, "includeBounds": false } }));
+    assert_ne!(compact["isError"], json!(true), "{compact}");
+    assert!(compact.get("structuredContent").is_none(), "text output has no structured content: {compact}");
+    assert!(compact["content"][0]["text"].as_str().unwrap_or_default().contains("button \"Save\""), "{compact}");
+
+    // mode "ax" is a JSON object: it becomes structuredContent and conforms to the declared schema.
+    let ax = mcp.request("tools/call", json!({ "name": "ax_snapshot", "arguments": { "tab": tab, "mode": "ax", "includeBounds": false } }));
+    assert_ne!(ax["isError"], json!(true), "{ax}");
+    let structured = ax["structuredContent"].clone();
+    assert!(structured.is_object(), "{ax}");
+    assert_eq!(browse_core::schema_mismatch(&schema, &structured), None, "{structured}");
+    assert_eq!(structured["count"], json!(2), "{structured}");
+
+    drop(mcp);
     drop(relay);
     let _ = std::fs::remove_dir_all(&home);
 }

@@ -590,6 +590,7 @@ fn flag_defaults_off_and_explicit_tools_are_the_new_nine() {
 async fn ax_snapshot_compact_ax_filters_and_budgets() {
     let tools = browse_relay::rowse_tools();
     let ax = tool_named(&tools, "ax_snapshot").clone();
+    let schema = ax.spec().output_schema.expect("ax_snapshot declares its output schema");
     let driver = ax_driver();
     let browser = FakeBrowser::new(driver.clone(), "continued");
     let call = |args: Value| {
@@ -599,6 +600,7 @@ async fn ax_snapshot_compact_ax_filters_and_budgets() {
     };
 
     let output = call(json!({ "tab": 1 })).await.unwrap();
+    assert!(!output.is_error);
     let text = text_of(&output);
     assert!(text.contains("- e1 button \"Save\" [disabled] @10,20 100x30"), "{text}");
     assert!(text.contains("textbox \"Email\""), "{text}");
@@ -606,11 +608,15 @@ async fn ax_snapshot_compact_ax_filters_and_budgets() {
     assert!(!text.contains("Ignored"), "{text}");
     assert!(!text.contains("CANARY"), "field values must never appear: {text}");
     assert!(!text.contains("truncated"), "{text}");
+    // Compact returns text, never a JSON object: the MCP layer attaches structuredContent only for JSON
+    // objects, so declaring an outputSchema must not turn compact into a schema error.
+    assert!(serde_json::from_str::<Value>(&text).map(|value| !value.is_object()).unwrap_or(true), "compact output is text: {text}");
 
     let output = call(json!({ "tab": 1, "mode": "ax" })).await.unwrap();
     let text = text_of(&output);
     assert!(!text.contains("CANARY"), "{text}");
     let parsed: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(browse_core::schema_mismatch(&schema, &parsed), None, "{parsed}");
     assert_eq!(parsed["count"], 5);
     assert_eq!(parsed["truncated"], false);
     let button = &parsed["nodes"][0];
@@ -878,6 +884,21 @@ async fn vault_fill_delegates_args_and_returns_identical_output() {
     let vault = tool_named(&tools, "vault_fill").clone();
     let err = vault.call(ctx(browser), json!({ "tab": 1, "secret_ref": "vault://app/password", "selector": "#pw" })).await.unwrap_err().to_string();
     assert!(err.contains("fill_secret"), "{err}");
+}
+
+#[test]
+fn vault_fill_mirrors_fill_secrets_output_schema() {
+    let tools = browse_relay::rowse_tools();
+    let schema = tool_named(&tools, "vault_fill").spec().output_schema.expect("vault_fill declares its output schema");
+    let page = browse_page::tools();
+    let fill = page.iter().find(|tool| tool.spec().name == "fill_secret").expect("fill_secret is registered");
+    assert_eq!(Some(schema.clone()), fill.spec().output_schema, "vault_fill must mirror fill_secret's outputSchema");
+    // A representative fill_secret result (aftermath keys included) conforms.
+    let value = json!({
+        "ref": "vault://app/password", "target": "e5", "filled": "[hidden: 7 characters]",
+        "url": "https://app.example.com/login", "title": "Login", "navigated": false, "status": 200, "newTabs": [],
+    });
+    assert_eq!(browse_core::schema_mismatch(&schema, &value), None, "{value}");
 }
 
 #[test]

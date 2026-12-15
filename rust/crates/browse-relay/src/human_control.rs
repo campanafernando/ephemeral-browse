@@ -396,7 +396,32 @@ impl Tool for HumanControlTool {
                 }),
                 &["action"],
             ),
-            output_schema: None,
+            // One flexible object for every action: request/take_over/release return one lease (metadata only),
+            // status returns {sessions, ws_url, challenges:[lease + audit]}. The capability token is never here.
+            output_schema: Some(browse_core::output_schema(
+                json!({
+                    "challenge_id": { "type": "string" },
+                    "state": { "type": "string" },
+                    "raptor_id": { "type": "string" },
+                    "tab_id": { "type": "string" },
+                    "origin": { "type": "string" },
+                    "challenge_kind": { "type": "string" },
+                    "created_unix": { "type": "integer" },
+                    "expires_unix": { "type": "integer" },
+                    "outcome": { "type": ["string", "null"] },
+                    "agent_paused": { "type": "boolean" },
+                    "ws_url": { "type": "string" },
+                    "view": { "type": "string" },
+                    "token_delivery": { "type": "string", "description": "Always out_of_band: the capability is delivered outside the tool result" },
+                    "crop": { "type": "object" },
+                    "viewport": { "type": "object" },
+                    "device_pixel_ratio": { "type": "number" },
+                    "audit": { "type": "array" },
+                    "sessions": { "type": "integer" },
+                    "challenges": { "type": "array" },
+                }),
+                &[],
+            )),
         }
     }
 
