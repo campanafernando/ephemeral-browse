@@ -30,6 +30,14 @@
 > Contrato de produto/UX em [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md), pesquisa/ADRs em
 > [`STREAM-RESEARCH.md`](STREAM-RESEARCH.md) e fase 7 em [`ROADMAP.md`](ROADMAP.md).
 
+> **Reaproveitamento das pesquisas (2026-12-15, @ `f70491e`):**
+> [`RESEARCH-REUSE.md`](RESEARCH-REUSE.md) mapeia cada pesquisa (stream,
+> style, engines, style-streaming, perf, LLM/agents) para Fase 1 residual,
+> Fase 2 e Fase 3+/produto, com gatilhos e “não fazer” — sem decisão nova.
+> Handoff primário da próxima sessão:
+> `/var/tmp/fefo/ephemeral/rowser-20261215/PHASE-1-HANDOFF.md`
+> (Fase 0 gaps → foco Fase 1 → responsabilidade Fase 2).
+>
 > **Pesquisa consolidada (2026-12-15):** [`RUST-ENGINES.md`](RUST-ENGINES.md) ·
 > [`RUST-STYLE-STREAMING.md`](RUST-STYLE-STREAMING.md) ·
 > [`RUST-PERF-LOWLEVEL.md`](RUST-PERF-LOWLEVEL.md) (perf/low-level; backlog `PF-*`) ·

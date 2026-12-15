@@ -7,6 +7,8 @@
 > [`RUST-PERF-LOWLEVEL.md`](RUST-PERF-LOWLEVEL.md) / [`RUST-LLM-AGENTS.md`](RUST-LLM-AGENTS.md) /
 > [`RESEARCH-SYNTHESIS.md`](RESEARCH-SYNTHESIS.md) / [`RESEARCH-ACTIONS.md`](RESEARCH-ACTIONS.md)
 > (status aplicado medido) e baseline [`P6-01-HEADLESS-TELLS.md`](P6-01-HEADLESS-TELLS.md).
+> Adendo de reuso por fase: [`RESEARCH-REUSE.md`](RESEARCH-REUSE.md).
+> Próxima sessão (contrato): `/var/tmp/fefo/ephemeral/rowser-20261215/PHASE-1-HANDOFF.md`.
 > Nada aqui foi inventado: cada tarefa tem origem num doc ou numa evidência medida.
 > PT-BR; identificadores, paths e código em inglês. Sem segredo/PII. Sem commit.
 

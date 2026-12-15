@@ -138,6 +138,10 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
   1094/0/2), kill+supervisor em teste único (`hunt supervise`), RA-STREAM-05 parcial /
   RA-STREAM-07 aplicado (`StreamMetrics`); §12 Fase 1 atendido tecnicamente (ROADMAP).
 - [`docs/rowser/ROADMAP.md`](docs/rowser/ROADMAP.md) — status real das fases 0–7 e próximos passos.
+- [`docs/rowser/RESEARCH-REUSE.md`](docs/rowser/RESEARCH-REUSE.md) — adendo de
+  reaproveitamento das 6 pesquisas nas próximas fases (Fase 1 residual/Fase 2/3+,
+  gatilhos e “não fazer”); handoff primário da próxima sessão em
+  `/var/tmp/fefo/ephemeral/rowser-20261215/PHASE-1-HANDOFF.md`.
 - [`docs/rowser/HUMAN-CONTROL.md`](docs/rowser/HUMAN-CONTROL.md) — contrato de produto/UX do
   controle humano nativo (take over/release, estados, token, input, segurança) e status P0/P1
   do protótipo.
