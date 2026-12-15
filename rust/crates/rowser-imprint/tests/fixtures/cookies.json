@@ -1,0 +1,58 @@
+[
+  {
+    "name": "sid",
+    "value": "abc123",
+    "domain": ".example.com",
+    "path": "/",
+    "expires": 2000000000,
+    "httpOnly": true,
+    "secure": true,
+    "sameSite": "Lax"
+  },
+  {
+    "name": "chips_id",
+    "value": "xyz789",
+    "domain": "example.com",
+    "path": "/",
+    "expires": 2000000000,
+    "httpOnly": false,
+    "secure": true,
+    "sameSite": "None",
+    "partitionKey": {
+      "topLevelSite": "https://top.example.org",
+      "hasCrossSiteAncestor": true
+    },
+    "sameParty": true,
+    "sourceScheme": "Secure",
+    "sourcePort": 443,
+    "sourceType": "Storage",
+    "priority": "Medium"
+  },
+  {
+    "name": "old",
+    "value": "deadbeef",
+    "domain": "example.com",
+    "path": "/",
+    "expires": 1700000000
+  },
+  {
+    "name": "sess",
+    "value": "s1",
+    "domain": "example.com",
+    "path": "/"
+  },
+  {
+    "name": "other",
+    "value": "o9",
+    "domain": "other.org",
+    "path": "/",
+    "expires": 2000000000
+  },
+  {
+    "name": "legacy_neg",
+    "value": "n1",
+    "domain": "example.com",
+    "path": "/",
+    "expires": -1
+  }
+]
