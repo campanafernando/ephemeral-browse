@@ -14,10 +14,13 @@
 //! back from disk. Consumers can detect the contract via
 //! [`REGISTRY_DURABILITY`].
 //!
-//! Wiring note: the live relay path still scrubs through
-//! `browse_core::secrets::SecretRegistry` (plain `String`s in `TabState`);
-//! this crate-local registry is the zeroizing, Raptor-scoped replacement API
-//! for the next wave to wire in. Its `Debug`/errors never carry a value.
+//! Wiring note: the live path plugs this registry in through
+//! `browse_core::secrets::SecretRegistry`, which keeps one scoped registry per
+//! tab instance (its `(raptor_id, tab_id)` key component for the Raptor is the
+//! fixed `"tab"`, because neither `TabState` nor the `Browser` trait exposes a
+//! Raptor id) and applies `forms_of` (JSON/URL spellings) on top of
+//! [`ScopedSecretRegistry::values_text`]. Storage, quotas and zeroizing
+//! (`clear_*`/`Drop`) are this type's. Its `Debug`/errors never carry a value.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -149,6 +152,26 @@ impl ScopedSecretRegistry {
             }
         }
         Ok(output)
+    }
+
+    /// The UTF-8 values registered for exactly this scope, as owned text.
+    ///
+    /// This is the read-back the live `browse-core` adapter needs for its
+    /// preserved `values()` API and for deriving escaped spellings (JSON/URL)
+    /// that this crate's [`ScopedSecretRegistry::redact_text`] does not build.
+    /// Non-UTF-8 entries cannot appear in tool text and are skipped. The
+    /// returned copies are the caller's to zeroize: the scoped originals stay
+    /// zeroizing values that are wiped by `clear_*`/`Drop`.
+    pub fn values_text(&self, raptor_id: &str, tab_id: &str) -> Result<Vec<String>, RegistryError> {
+        validate_scope(raptor_id, "raptor_id")?;
+        validate_scope(tab_id, "tab_id")?;
+        let scopes = self.lock();
+        Ok(scopes
+            .get(&(raptor_id.to_string(), tab_id.to_string()))
+            .map(|entries| {
+                entries.iter().filter_map(|value| std::str::from_utf8(value.expose_secret()).ok()).filter(|text| !text.is_empty()).map(str::to_string).collect()
+            })
+            .unwrap_or_default())
     }
 }
 
