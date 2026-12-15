@@ -399,3 +399,35 @@ integração do motor; nenhum item toca o relay vivo sem a flag e o gate.
    compatível.
 6. Zero token/texto/cookie/frame em log/audit/evento; B10 respeitado no stream/gravação.
 7. E2E real com operador (captcha/2FA) e auditoria só de metadados.
+
+## 15. Produto — conceito visual e intenção de produto (2026-12-15)
+
+> **Norte de UX, não fase nova nem gate.** Contrato: [`PRODUCT-VISUAL.md`](PRODUCT-VISUAL.md);
+> wireframe: [`assets/product-visual-wireframe.svg`](assets/product-visual-wireframe.svg).
+
+Conceito visual fornecido pelo operador (3 telas mobile, 2026-12-15) adotado para a superfície
+humana do Rowser:
+
+1. **Intent Launch** — a pessoa declara o resultado em linguagem natural (`→ Hunt`), com sugestões
+   (chips) e Hunts recentes; topo `● Pack ready · N slots`. Intenção: time-to-intent mínimo; nada
+   de browser/aba/CDP/JS na superfície humana.
+2. **Parallel Swarm** — `HUNT #… · ACTIVE`, N Raptors, objetivo + progresso, cartões por Raptor
+   com papel/etapa, status/fase, `Flank: <região>` e ref lógica `vault://…`; rodapé
+   "N instances running in parallel". Intenção: transparência do swarm; handoff Flare no cartão do
+   Raptor (pausa só aquele, irmãos seguem); B10 em qualquer frame/thumbnail.
+3. **Automated Packs** — *Automations* com busca, filtros `All/Scheduled/Completed`, cartões de Pack
+   (cadência/trigger, nº Raptors, `vault://ref`, toggle On/Off, `Run`/`View`) e FAB `+`. Intenção:
+   reuso operacional (o que funcionou vira Pack agendado/por gatilho); superfície de custo/limites.
+
+Navegação inferior fixa: **Hunt · Packs · Vault · Metrics**. Paleta oficial em [`BRAND.md`](BRAND.md)
+(`#0F172A`, `#D9531E`, `#475569`, `#94A3B8`) sobre canvas claro `#F5F6F8`/cartões brancos; flat,
+sem gradientes/mascotes extras; wordmark `rowser` minúsculo + `ephemeral.co`.
+
+**Estado honesto:** a UI mobile/web/console **não existe** ainda; o conceito mapeia para
+primitivas reais existentes/parciais (Hunt/Pack/Raptor/Flank/percepção AX/Imprint/Vault/Flare/audit
+metadata-only — tabela em `PRODUCT-VISUAL.md` §4) e para lacunas explícitas (planner de intenção→
+Hunt, agregação de progresso, Packs agendados/trigger, UI de Vault/Metrics, auth/tenancy em
+`cloud.ephemeral.co`). Construção futura deve respeitar: intenção nunca vira JS/CSS arbitrário;
+segredo só como `vault://` (nunca na tela); B10; Flare token out-of-band; audit/Metrics metadata-only;
+a11y; 35 tools default/flag OFF e P6-03 intactos. Decisões de plataforma/auth/i18n/planos ficam
+com o operador.

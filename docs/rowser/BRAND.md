@@ -45,6 +45,16 @@ Flat, sem gradientes decorativos, sem mascotes extras. Fundo claro = versão pri
 | **Imprint** | Snapshot cifrado copy-on-write de estado autenticado, clonado entre Raptors. |
 | **Flare** | Túnel HITL efêmero; pausa só o Raptor bloqueado e destrói a sessão ao resolver. |
 
+## Conceito visual de produto (UI) — 2026-12-15
+
+O operador forneceu um conceito visual de 3 telas mobile (**Intent Launch**, **Parallel Swarm**,
+**Automated Packs**) adotado como norte de UX/intenção de produto: console de operações de swarm
+(intenção → Hunt → Packs), superfície clara com a paleta oficial e accent `#D9531E` só em
+ação/progresso/aba ativa. Contrato estruturado, tokens, wireframe e mapa honesto para as primitivas
+reais: [`PRODUCT-VISUAL.md`](PRODUCT-VISUAL.md) e
+[`assets/product-visual-wireframe.svg`](assets/product-visual-wireframe.svg). Não altera os assets
+originais em `brand/` nem redesenha o símbolo; UI mobile/console ainda não implementada.
+
 ## Domínios e repositórios
 
 - `ephemeral.co` — org, docs index, brand.
