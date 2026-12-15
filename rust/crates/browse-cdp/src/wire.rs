@@ -77,6 +77,15 @@ pub struct StreamStats {
     pub decode_blocking: AtomicU64,
     /// Base64 payloads that failed to decode.
     pub decode_failed: AtomicU64,
+    /// Normal network events (Request/Response) dropped because the bounded network queue was full (RA-STREAM-05:
+    /// drop-not-block; the consumer correlates by request id and ignores orphans).
+    pub network_dropped: AtomicU64,
+    /// Terminal network events (Finished/Failed/Closed/Lagged) dropped because the queue — terminal reserve
+    /// included — was still full. Rare by construction (see the reserve in `network.rs`); counted, never silent.
+    pub network_terminal_dropped: AtomicU64,
+    /// Console entries dropped because the bounded console queue was full (RA-STREAM-05: diagnostic stream,
+    /// drop-not-block so a noisy page cannot grow memory behind a slow capture consumer).
+    pub console_dropped: AtomicU64,
 }
 
 impl StreamStats {
@@ -103,6 +112,9 @@ impl StreamStats {
             decode_inline: get(&self.decode_inline),
             decode_blocking: get(&self.decode_blocking),
             decode_failed: get(&self.decode_failed),
+            network_dropped: get(&self.network_dropped),
+            network_terminal_dropped: get(&self.network_terminal_dropped),
+            console_dropped: get(&self.console_dropped),
         }
     }
 
@@ -133,6 +145,9 @@ pub struct StreamStatsSnapshot {
     pub decode_inline: u64,
     pub decode_blocking: u64,
     pub decode_failed: u64,
+    pub network_dropped: u64,
+    pub network_terminal_dropped: u64,
+    pub console_dropped: u64,
 }
 
 /// One tab's raw Chrome DevTools Protocol pipe.

@@ -206,16 +206,105 @@ enum OutMsg {
     Binary(Vec<u8>),
 }
 
+/// Metadata-only frame-path counters for one [`StreamServer`] (RA-STREAM-07, across all its connections):
+/// a dropped frame must be observable, never silent. No payload, token or text ever reaches a counter.
+///
+/// Semantics: `frames_sent` counts frames accepted into the bounded outbound queue. `dropped_frames` counts frames
+/// the queue refused (`try_send` on a full queue or a closed writer): drop-not-block, so the frame hub and the
+/// input path never wait on a slow socket. The common slow-client path is instead `coalesced_frames` — frames
+/// superseded in the latest-only hub before this connection forwarded them, plus frames dropped by the ack window
+/// (more than [`ACK_WINDOW`] sequences past the last ack). The ack is audit/latency plus that soft window, not
+/// flow-control credit (ADR-12): with a slow socket but acks running ahead, queue-full drops are the backpressure
+/// signal; with a client that stops acking, coalescing is. `status_dropped` counts status texts the full queue
+/// refused. The same three frame counters ride each forwarded status event (`dropped_frames`, `frames_sent`,
+/// `coalesced_frames` fields) — see `protocol::contract_json`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct StreamMetrics {
+    /// Frames accepted into the bounded WS outbound queue.
+    pub frames_sent: u64,
+    /// Frames dropped because the outbound queue was full (or its writer was gone): drop-not-block, counted.
+    pub dropped_frames: u64,
+    /// Frames coalesced away on this server: superseded latest-only in the hub, or beyond the ack window.
+    pub coalesced_frames: u64,
+    /// Status text messages dropped because the outbound queue was full.
+    pub status_dropped: u64,
+}
+
+#[derive(Default)]
+struct MetricsInner {
+    frames_sent: AtomicU64,
+    dropped_frames: AtomicU64,
+    coalesced_frames: AtomicU64,
+    status_dropped: AtomicU64,
+}
+
+impl MetricsInner {
+    fn snapshot(&self) -> StreamMetrics {
+        let get = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+        StreamMetrics {
+            frames_sent: get(&self.frames_sent),
+            dropped_frames: get(&self.dropped_frames),
+            coalesced_frames: get(&self.coalesced_frames),
+            status_dropped: get(&self.status_dropped),
+        }
+    }
+
+    fn note_coalesced(&self, count: u64) {
+        if count > 0 {
+            self.coalesced_frames.fetch_add(count, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Offers one binary frame to the bounded outbound queue without blocking the hub/forwarder. Returns `false` when
+/// the frame was dropped (queue full or writer gone) — and counts it either way: sent or dropped, never silent.
+fn enqueue_frame(frame_tx: &mpsc::Sender<OutMsg>, metrics: &MetricsInner, bytes: Vec<u8>) -> bool {
+    match frame_tx.try_send(OutMsg::Binary(bytes)) {
+        Ok(()) => {
+            metrics.frames_sent.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+        Err(_) => {
+            metrics.dropped_frames.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+    }
+}
+
+/// The status text forwarded to a client, with this server's frame counters added as metadata fields. The lease
+/// status payload itself is unchanged (ids/state/timestamps only); a non-object payload passes through untouched.
+fn status_text_with_metrics(text: &str, metrics: &MetricsInner) -> String {
+    let mut value: serde_json::Value = match serde_json::from_str(text) {
+        Ok(value) => value,
+        Err(_) => return text.to_string(),
+    };
+    if let Some(object) = value.as_object_mut() {
+        let snapshot = metrics.snapshot();
+        object.insert("frames_sent".into(), json!(snapshot.frames_sent));
+        object.insert("dropped_frames".into(), json!(snapshot.dropped_frames));
+        object.insert("coalesced_frames".into(), json!(snapshot.coalesced_frames));
+    }
+    value.to_string()
+}
+
 /// Loopback WS server hosting any number of human sessions, keyed by challenge id.
 pub struct StreamServer {
     control: Arc<HumanControl>,
     sessions: Arc<Mutex<HashMap<String, Arc<RegisteredSession>>>>,
     accept_task: Mutex<Option<tokio::task::AbortHandle>>,
+    metrics: Arc<MetricsInner>,
 }
 
 impl StreamServer {
     pub fn new(control: Arc<HumanControl>) -> Self {
-        Self { control, sessions: Arc::new(Mutex::new(HashMap::new())), accept_task: Mutex::new(None) }
+        Self { control, sessions: Arc::new(Mutex::new(HashMap::new())), accept_task: Mutex::new(None), metrics: Arc::new(MetricsInner::default()) }
+    }
+
+    /// A point-in-time copy of this server's frame-path counters (see [`StreamMetrics`]): cheap enough for
+    /// status/telemetry polling, free of any payload. Aggregate across connections; survives reconnects.
+    #[must_use]
+    pub fn metrics(&self) -> StreamMetrics {
+        self.metrics.snapshot()
     }
 
     pub fn register(&self, challenge_id: &str, session: RegisteredSession) {
@@ -261,7 +350,7 @@ impl StreamServer {
     }
 
     pub fn serve_on(&self, listener: TcpListener) {
-        let server = ServerHandle { control: self.control.clone(), sessions: self.sessions.clone() };
+        let server = ServerHandle { control: self.control.clone(), sessions: self.sessions.clone(), metrics: self.metrics.clone() };
         let task = tokio::spawn(async move {
             loop {
                 let Ok((stream, _peer)) = listener.accept().await else {
@@ -292,6 +381,8 @@ struct ServerHandle {
     control: Arc<HumanControl>,
     // Shared with StreamServer (same Mutex map under Arc via clone of the Arc<Mutex<..>>? see below).
     sessions: Arc<Mutex<HashMap<String, Arc<RegisteredSession>>>>,
+    // Shared with StreamServer: per-server frame counters (see `StreamServer::metrics`).
+    metrics: Arc<MetricsInner>,
 }
 
 fn now_ms() -> u64 {
@@ -502,8 +593,10 @@ impl ServerHandle {
             let frame_tx = out_tx.clone();
             let ack = ack_window.clone();
             let mapping = session.mapping;
+            let metrics = self.metrics.clone();
             forwards.push(
                 tokio::spawn(async move {
+                    let mut last_seen = 0u64;
                     loop {
                         if frames_rx.changed().await.is_err() {
                             break;
@@ -511,8 +604,17 @@ impl ServerHandle {
                         let Some(frame) = frames_rx.borrow().clone() else {
                             continue;
                         };
+                        // Frames between the last one this connection saw and this one were superseded in the
+                        // latest-only hub before forwarding: coalesced, counted (the hub never blocks on us).
+                        if frame.seq > last_seen + 1 {
+                            metrics.note_coalesced(frame.seq - last_seen - 1);
+                        }
+                        last_seen = frame.seq;
                         if !ack.lock().unwrap().should_forward(frame.seq) {
-                            continue; // drop-not-block: the hub already holds only the latest
+                            // Ack window (8 past the last ack): drop-not-block, counted as coalesced. The ack is
+                            // audit/latency plus this soft window, not flow-control credit (ADR-12).
+                            metrics.note_coalesced(1);
+                            continue;
                         }
                         let header = FrameHeader {
                             protocol: PROTOCOL_VERSION,
@@ -528,10 +630,8 @@ impl ServerHandle {
                             fallback: frame.fallback,
                         };
                         let bytes = encode_frame(&header, &frame.jpeg);
-                        if frame_tx.try_send(OutMsg::Binary(bytes)).is_err() {
-                            // Slow consumer: drop this frame rather than block the hub.
-                            continue;
-                        }
+                        // Slow consumer: enqueue_frame drops (and counts) rather than blocking the hub.
+                        let _ = enqueue_frame(&frame_tx, &metrics, bytes);
                     }
                 })
                 .abort_handle(),
@@ -541,13 +641,16 @@ impl ServerHandle {
             let mut events = self.control.subscribe();
             let status_tx = out_tx.clone();
             let wanted = challenge_id.clone();
+            let metrics = self.metrics.clone();
             forwards.push(
                 tokio::spawn(async move {
                     loop {
                         match events.recv().await {
                             Ok(event) if event.challenge_id == wanted => {
                                 let text = serde_json::to_string(&event).unwrap_or_default();
+                                let text = status_text_with_metrics(&text, &metrics);
                                 if status_tx.try_send(OutMsg::Text(text)).is_err() {
+                                    metrics.status_dropped.fetch_add(1, Ordering::Relaxed);
                                     continue;
                                 }
                             }
@@ -802,4 +905,47 @@ fn pointer_button(msg: &ClientMsg) -> MouseButton {
         return button;
     }
     button_from_bit(msg.buttons.unwrap_or(1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// RA-STREAM-07: a frame the full outbound queue refuses is dropped-not-blocked and counted — never silent —
+    /// and accepted frames count as sent. The counters are metadata only.
+    #[test]
+    fn enqueue_frame_counts_sent_and_dropped() {
+        let metrics = MetricsInner::default();
+        let (tx, mut rx) = mpsc::channel::<OutMsg>(2);
+        assert!(enqueue_frame(&tx, &metrics, vec![1]));
+        assert!(enqueue_frame(&tx, &metrics, vec![2]));
+        assert!(!enqueue_frame(&tx, &metrics, vec![3]), "a full queue drops the frame");
+        assert!(!enqueue_frame(&tx, &metrics, vec![4]), "still full, still counted");
+        assert_eq!(metrics.snapshot(), StreamMetrics { frames_sent: 2, dropped_frames: 2, coalesced_frames: 0, status_dropped: 0 });
+        // A slot freed by the consumer lets the next frame in again.
+        assert!(matches!(rx.try_recv(), Ok(OutMsg::Binary(bytes)) if bytes == [1]));
+        assert!(enqueue_frame(&tx, &metrics, vec![5]));
+        assert_eq!(metrics.snapshot().frames_sent, 3);
+        // A closed writer counts as dropped (the frame is lost either way), never a panic.
+        drop(rx);
+        assert!(!enqueue_frame(&tx, &metrics, vec![6]));
+        assert_eq!(metrics.snapshot().dropped_frames, 3);
+    }
+
+    /// RA-STREAM-07: forwarded status events carry the frame counters as metadata, without touching the lease
+    /// payload; a non-JSON payload passes through untouched.
+    #[test]
+    fn status_text_carries_frame_counters() {
+        let metrics = MetricsInner::default();
+        metrics.frames_sent.fetch_add(7, Ordering::Relaxed);
+        metrics.dropped_frames.fetch_add(3, Ordering::Relaxed);
+        metrics.note_coalesced(5);
+        let text = status_text_with_metrics(r#"{"protocol":1,"type":"status","state":"human_active"}"#, &metrics);
+        let value: serde_json::Value = serde_json::from_str(&text).expect("still JSON");
+        assert_eq!(value["state"], "human_active");
+        assert_eq!(value["frames_sent"], 7);
+        assert_eq!(value["dropped_frames"], 3);
+        assert_eq!(value["coalesced_frames"], 5);
+        assert_eq!(status_text_with_metrics("not json", &metrics), "not json");
+    }
 }

@@ -8,6 +8,7 @@
 //! - Per-request CDP session lookup for `getRequestPostData` and `getResponseBody`
 
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,7 +17,57 @@ use browse_core::{BodyKind, CloseReason, DriverResult, FrameId, NetworkEvent, Ne
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, watch};
 
-use crate::wire::{Cdp, CdpEvent, map_cdp_error};
+use crate::wire::{Cdp, CdpEvent, StreamStats, map_cdp_error};
+
+/// Events the bounded network queue holds for a slow consumer (RA-STREAM-05), at parity with
+/// [`crate::PAGE_EVENT_CAPACITY`]: a page burst is absorbed, but a consumer that stops reading cannot grow memory
+/// without bound. The policy is drop-not-block with counters (`network_dropped` /
+/// `network_terminal_dropped` in [`StreamStats`]), because blocking here would stall the CDP reader pump that
+/// every other domain shares.
+pub(crate) const NETWORK_QUEUE_CAPACITY: usize = 512;
+/// Queue slots normal events (Request/Response) may not use. Terminal events (Finished/Failed/Closed/Lagged) may,
+/// so a finishing hop still enqueues — synchronously, in the same FIFO behind the requests it belongs to — from
+/// `flush_finishing` (including `Subscription::flush`, whose caller drains synchronously right after it returns)
+/// even when the normal backlog is full. Correlation survives a drop either way: a dropped Request leaves an orphan
+/// terminal event the capture consumer ignores by id, while a delivered Request whose terminal event was dropped
+/// is finalized by the consumer at stop; both losses are counted here, never silent. The reserve is a soft bound:
+/// concurrent producers (reader pump, grace timers, flush) may overshoot it by a few slots under a race.
+const NETWORK_TERMINAL_RESERVE: usize = 64;
+
+/// The bounded queue's sending end: `try_send` only, with the terminal reserve and drop counters applied in one
+/// place so every producer path (reader pump, extra-info grace timers, `Subscription::flush`) shares the policy.
+#[derive(Clone)]
+struct Sink {
+    tx: mpsc::Sender<NetworkEvent>,
+    stats: Arc<StreamStats>,
+}
+
+impl Sink {
+    fn new(tx: mpsc::Sender<NetworkEvent>, stats: Arc<StreamStats>) -> Self {
+        Self { tx, stats }
+    }
+
+    /// Offers one event without blocking. `false` means the event was dropped (counted) or the consumer is gone.
+    fn send(&self, event: NetworkEvent) -> bool {
+        let terminal = matches!(event, NetworkEvent::Finished { .. } | NetworkEvent::Failed { .. } | NetworkEvent::Closed(_) | NetworkEvent::Lagged(_));
+        if !terminal && self.tx.capacity() <= NETWORK_TERMINAL_RESERVE {
+            self.stats.network_dropped.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        match self.tx.try_send(event) {
+            Ok(()) => true,
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                if terminal {
+                    self.stats.network_terminal_dropped.fetch_add(1, Ordering::Relaxed);
+                } else {
+                    self.stats.network_dropped.fetch_add(1, Ordering::Relaxed);
+                }
+                false
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => false,
+        }
+    }
+}
 
 const CHILD_DOCUMENT_GRACE: Duration = Duration::from_millis(1_000);
 const MAX_EXTRA_CACHE: usize = 4_000;
@@ -450,6 +501,7 @@ pub(crate) async fn start(
     domain: Arc<Mutex<NetworkDomain>>,
     bodies: Arc<Mutex<NetworkBodyMap>>,
     _opts: NetworkOptions,
+    stats: Arc<StreamStats>,
 ) -> DriverResult<Subscription<NetworkEvent>> {
     let mut events = cdp.events();
     cdp.send("Network.enable", enable_params(), None).await.map_err(map_cdp_error)?;
@@ -459,13 +511,14 @@ pub(crate) async fn start(
         guard.enabled_sessions.clear();
     }
 
-    let (tx, rx) = mpsc::unbounded_channel::<NetworkEvent>();
+    let (tx, rx) = mpsc::channel::<NetworkEvent>(NETWORK_QUEUE_CAPACITY);
+    let sink = Sink::new(tx, stats);
     let state = Arc::new(Mutex::new(State::default()));
     let task_cdp = cdp.clone();
     let task_domain = domain.clone();
     let task_state = state.clone();
     let task_bodies = bodies.clone();
-    let task_tx = tx.clone();
+    let task_tx = sink.clone();
 
     let task = tokio::spawn(async move {
         let reason = loop {
@@ -523,15 +576,15 @@ pub(crate) async fn start(
     });
 
     let flush_state = state.clone();
-    let flush_tx = tx.clone();
+    let flush_sink = sink.clone();
     let flush = move || {
         let mut st = flush_state.lock().unwrap();
         let parked: Vec<String> = st.finishing.keys().cloned().collect();
         for event_id in parked {
-            flush_finishing(&mut st, &flush_tx, &event_id, true);
+            flush_finishing(&mut st, &flush_sink, &event_id, true);
         }
     };
-    Ok(Subscription::new(rx, Some(task.abort_handle()), Some(cleanup)).with_flush(flush))
+    Ok(Subscription::bounded(rx, Some(task.abort_handle()), Some(cleanup)).with_flush(flush))
 }
 
 pub(crate) async fn fetch_body(cdp: &dyn Cdp, bodies: &Mutex<NetworkBodyMap>, request_id: &RequestId, kind: BodyKind) -> DriverResult<Option<Vec<u8>>> {
@@ -597,13 +650,13 @@ fn failure_extra_expected(pending: &Pending, params: &Value) -> bool {
     )
 }
 
-fn schedule_extra_grace(state: &Arc<Mutex<State>>, tx: &mpsc::UnboundedSender<NetworkEvent>, event_id: &str) {
+fn schedule_extra_grace(state: &Arc<Mutex<State>>, sink: &Sink, event_id: &str) {
     let state = state.clone();
-    let tx = tx.clone();
+    let sink = sink.clone();
     let event_id = event_id.to_string();
     tokio::spawn(async move {
         tokio::time::sleep(EXTRA_INFO_GRACE).await;
-        flush_finishing(&mut state.lock().unwrap(), &tx, &event_id, true);
+        flush_finishing(&mut state.lock().unwrap(), &sink, &event_id, true);
     });
 }
 
@@ -612,7 +665,7 @@ fn handle_event(
     domain: &Arc<Mutex<NetworkDomain>>,
     state: &Arc<Mutex<State>>,
     bodies: &Arc<Mutex<NetworkBodyMap>>,
-    tx: &mpsc::UnboundedSender<NetworkEvent>,
+    sink: &Sink,
     event: CdpEvent,
 ) {
     let params = &event.params;
@@ -657,7 +710,7 @@ fn handle_event(
                 st.set_hop_expectations(&previous.cdp_request_id, previous.hop, redirect_has_extra);
                 let head = response_head(redirect);
                 let previous_id = previous.event_id.clone();
-                let _ = tx.send(NetworkEvent::Response {
+                let _ = sink.send(NetworkEvent::Response {
                     id: RequestId::from(previous_id.clone()),
                     head,
                     // The redirect response is complete once the next hop starts; a stop before its trailing finish
@@ -674,16 +727,16 @@ fn handle_event(
                     },
                 );
                 if redirect_has_extra {
-                    if !flush_finishing(&mut st, tx, &previous_id, false) {
-                        schedule_extra_grace(state, tx, &previous_id);
+                    if !flush_finishing(&mut st, sink, &previous_id, false) {
+                        schedule_extra_grace(state, sink, &previous_id);
                     }
                 } else {
-                    flush_finishing(&mut st, tx, &previous_id, true);
+                    flush_finishing(&mut st, sink, &previous_id, true);
                 }
                 redirect_of = Some(previous.url);
             }
             drop(st);
-            let _ = tx.send(NetworkEvent::Request(NetworkRequest {
+            let _ = sink.send(NetworkEvent::Request(NetworkRequest {
                 id: RequestId::from(event_id),
                 redirect_of,
                 frame: frame_id.map(FrameId::from),
@@ -701,7 +754,7 @@ fn handle_event(
                 st.request_extra.clear();
             }
             if let Some(event_id) = st.set_request_extra(&request_id, headers_from(params.get("headers"))) {
-                flush_finishing(&mut st, tx, &event_id, false);
+                flush_finishing(&mut st, sink, &event_id, false);
             }
         }
         "Network.responseReceivedExtraInfo" => {
@@ -711,7 +764,7 @@ fn handle_event(
             }
             let extra = ExtraResponse { headers: headers_from(params.get("headers")), status: params.get("statusCode").and_then(Value::as_i64) };
             if let Some(event_id) = st.set_response_extra(&request_id, extra) {
-                flush_finishing(&mut st, tx, &event_id, false);
+                flush_finishing(&mut st, sink, &event_id, false);
             }
         }
         "Network.requestServedFromCache" => {
@@ -745,7 +798,7 @@ fn handle_event(
                 bodies.lock().unwrap().record_body_session(&event_id, event.session_id.clone());
                 let committed = resource_type == "Document" && frame_id.as_ref().is_some_and(|f| st.children.contains_key(f));
                 drop(st);
-                let _ = tx.send(NetworkEvent::Response { id: RequestId::from(event_id), head, committed });
+                let _ = sink.send(NetworkEvent::Response { id: RequestId::from(event_id), head, committed });
             }
         }
         "Network.dataReceived" => {
@@ -771,11 +824,11 @@ fn handle_event(
                     },
                 );
                 if pending.has_extra_info {
-                    if !flush_finishing(&mut st, tx, &event_id, false) {
-                        schedule_extra_grace(state, tx, &event_id);
+                    if !flush_finishing(&mut st, sink, &event_id, false) {
+                        schedule_extra_grace(state, sink, &event_id);
                     }
                 } else {
-                    flush_finishing(&mut st, tx, &event_id, true);
+                    flush_finishing(&mut st, sink, &event_id, true);
                 }
             }
         }
@@ -797,11 +850,11 @@ fn handle_event(
                     },
                 );
                 if wants_extra {
-                    if !flush_finishing(&mut st, tx, &event_id, false) {
-                        schedule_extra_grace(state, tx, &event_id);
+                    if !flush_finishing(&mut st, sink, &event_id, false) {
+                        schedule_extra_grace(state, sink, &event_id);
                     }
                 } else {
-                    flush_finishing(&mut st, tx, &event_id, true);
+                    flush_finishing(&mut st, sink, &event_id, true);
                 }
             }
         }
@@ -832,13 +885,13 @@ fn handle_event(
                     }
                     drop(st);
                     for ev in committed_events {
-                        let _ = tx.send(ev);
+                        let _ = sink.send(ev);
                     }
                 }
                 let cdp = cdp.clone();
                 let domain = domain.clone();
                 let state = state.clone();
-                let tx = tx.clone();
+                let sink = sink.clone();
                 tokio::spawn(async move {
                     let _ = cdp.send("Network.enable", enable_params(), Some(&session)).await;
                     {
@@ -850,7 +903,7 @@ fn handle_event(
                     }
                     tokio::time::sleep(CHILD_DOCUMENT_GRACE).await;
                     if let Some(target_id) = target {
-                        complete_child_documents(&state, &tx, &target_id);
+                        complete_child_documents(&state, &sink, &target_id);
                     }
                 });
             }
@@ -866,7 +919,7 @@ fn handle_event(
 }
 
 /// Reports a parked hop once its expected extra info is in (or, with `anyway`, with what there is).
-fn flush_finishing(st: &mut State, tx: &mpsc::UnboundedSender<NetworkEvent>, event_id: &str, anyway: bool) -> bool {
+fn flush_finishing(st: &mut State, sink: &Sink, event_id: &str, anyway: bool) -> bool {
     let Some(finishing) = st.finishing.get(event_id) else { return false };
     let complete =
         (!finishing.expects_request || st.request_extra.contains_key(event_id)) && (!finishing.expects_response || st.response_extra.contains_key(event_id));
@@ -879,18 +932,18 @@ fn flush_finishing(st: &mut State, tx: &mpsc::UnboundedSender<NetworkEvent>, eve
     match finishing.outcome {
         FinishingOutcome::Finished { body_size } => {
             let response_headers = st.response_extra.remove(event_id).map(|e| e.headers).filter(|h| !h.is_empty());
-            let _ = tx.send(NetworkEvent::Finished { id: RequestId::from(event_id.to_string()), body_size, request_headers, response_headers });
+            let _ = sink.send(NetworkEvent::Finished { id: RequestId::from(event_id.to_string()), body_size, request_headers, response_headers });
         }
         FinishingOutcome::Failed { error } => {
             st.response_extra.remove(event_id);
-            let _ = tx.send(NetworkEvent::Failed { id: RequestId::from(event_id.to_string()), error, request_headers });
+            let _ = sink.send(NetworkEvent::Failed { id: RequestId::from(event_id.to_string()), error, request_headers });
         }
     }
     st.finish_chain(&cdp_request_id);
     true
 }
 
-fn complete_child_documents(state: &Arc<Mutex<State>>, tx: &mpsc::UnboundedSender<NetworkEvent>, target_id: &str) {
+fn complete_child_documents(state: &Arc<Mutex<State>>, sink: &Sink, target_id: &str) {
     let mut events_to_send = Vec::new();
     {
         let mut st = state.lock().unwrap();
@@ -914,7 +967,7 @@ fn complete_child_documents(state: &Arc<Mutex<State>>, tx: &mpsc::UnboundedSende
         }
     }
     for ev in events_to_send {
-        let _ = tx.send(ev);
+        let _ = sink.send(ev);
     }
 }
 
@@ -943,7 +996,7 @@ mod tests {
         Arc::new(Silent)
     }
 
-    async fn endings(rx: &mut mpsc::UnboundedReceiver<NetworkEvent>, count: usize) -> Vec<NetworkEvent> {
+    async fn endings(rx: &mut mpsc::Receiver<NetworkEvent>, count: usize) -> Vec<NetworkEvent> {
         let mut events = Vec::new();
         let mut seen = 0;
         while seen < count {
@@ -986,8 +1039,9 @@ mod tests {
         let domain = Arc::new(Mutex::new(NetworkDomain::default()));
         let state = Arc::new(Mutex::new(State::default()));
         let bodies = Arc::new(Mutex::new(NetworkBodyMap::default()));
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
+        let (tx, mut rx) = mpsc::channel(NETWORK_QUEUE_CAPACITY);
+        let sink = Sink::new(tx, Arc::new(StreamStats::default()));
+        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &sink, e);
         send(event(
             "Network.requestWillBeSent",
             json!({ "requestId": "1", "type": "Fetch", "request": { "url": "http://a/x", "method": "GET", "headers": {} } }),
@@ -1016,8 +1070,9 @@ mod tests {
         let domain = Arc::new(Mutex::new(NetworkDomain::default()));
         let state = Arc::new(Mutex::new(State::default()));
         let bodies = Arc::new(Mutex::new(NetworkBodyMap::default()));
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
+        let (tx, mut rx) = mpsc::channel(NETWORK_QUEUE_CAPACITY);
+        let sink = Sink::new(tx, Arc::new(StreamStats::default()));
+        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &sink, e);
 
         send(event(
             "Network.requestWillBeSent",
@@ -1081,8 +1136,9 @@ mod tests {
         let domain = Arc::new(Mutex::new(NetworkDomain::default()));
         let state = Arc::new(Mutex::new(State::default()));
         let bodies = Arc::new(Mutex::new(NetworkBodyMap::default()));
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
+        let (tx, mut rx) = mpsc::channel(NETWORK_QUEUE_CAPACITY);
+        let sink = Sink::new(tx, Arc::new(StreamStats::default()));
+        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &sink, e);
 
         send(event(
             "Network.requestWillBeSent",
@@ -1114,8 +1170,9 @@ mod tests {
         let domain = Arc::new(Mutex::new(NetworkDomain::default()));
         let state = Arc::new(Mutex::new(State::default()));
         let bodies = Arc::new(Mutex::new(NetworkBodyMap::default()));
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
+        let (tx, mut rx) = mpsc::channel(NETWORK_QUEUE_CAPACITY);
+        let sink = Sink::new(tx, Arc::new(StreamStats::default()));
+        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &sink, e);
 
         send(event(
             "Network.requestWillBeSent",
@@ -1208,8 +1265,9 @@ mod tests {
         let domain = Arc::new(Mutex::new(NetworkDomain::default()));
         let state = Arc::new(Mutex::new(State::default()));
         let bodies = Arc::new(Mutex::new(NetworkBodyMap::default()));
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
+        let (tx, mut rx) = mpsc::channel(NETWORK_QUEUE_CAPACITY);
+        let sink = Sink::new(tx, Arc::new(StreamStats::default()));
+        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &sink, e);
 
         send(event(
             "Network.requestWillBeSent",
@@ -1268,8 +1326,9 @@ mod tests {
         let domain = Arc::new(Mutex::new(NetworkDomain::default()));
         let state = Arc::new(Mutex::new(State::default()));
         let bodies = Arc::new(Mutex::new(NetworkBodyMap::default()));
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
+        let (tx, mut rx) = mpsc::channel(NETWORK_QUEUE_CAPACITY);
+        let sink = Sink::new(tx, Arc::new(StreamStats::default()));
+        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &sink, e);
 
         send(event("Network.requestWillBeSentExtraInfo", json!({ "requestId": "1", "headers": { "Cookie": "sid=1" } })));
         send(event(
@@ -1302,8 +1361,9 @@ mod tests {
         let domain = Arc::new(Mutex::new(NetworkDomain::default()));
         let state = Arc::new(Mutex::new(State::default()));
         let bodies = Arc::new(Mutex::new(NetworkBodyMap::default()));
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
+        let (tx, mut rx) = mpsc::channel(NETWORK_QUEUE_CAPACITY);
+        let sink = Sink::new(tx, Arc::new(StreamStats::default()));
+        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &sink, e);
 
         send(event(
             "Network.requestWillBeSent",
@@ -1341,8 +1401,9 @@ mod tests {
         let domain = Arc::new(Mutex::new(NetworkDomain::default()));
         let state = Arc::new(Mutex::new(State::default()));
         let bodies = Arc::new(Mutex::new(NetworkBodyMap::default()));
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
+        let (tx, mut rx) = mpsc::channel(NETWORK_QUEUE_CAPACITY);
+        let sink = Sink::new(tx, Arc::new(StreamStats::default()));
+        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &sink, e);
 
         send(event(
             "Network.requestWillBeSent",
@@ -1411,8 +1472,9 @@ mod tests {
         let domain = Arc::new(Mutex::new(NetworkDomain::default()));
         let state = Arc::new(Mutex::new(State::default()));
         let bodies = Arc::new(Mutex::new(NetworkBodyMap::default()));
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
+        let (tx, mut rx) = mpsc::channel(NETWORK_QUEUE_CAPACITY);
+        let sink = Sink::new(tx, Arc::new(StreamStats::default()));
+        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &sink, e);
 
         send(event(
             "Network.requestWillBeSent",
@@ -1463,8 +1525,9 @@ mod tests {
         let domain = Arc::new(Mutex::new(NetworkDomain::default()));
         let state = Arc::new(Mutex::new(State::default()));
         let bodies = Arc::new(Mutex::new(NetworkBodyMap::default()));
-        let (tx, mut rx) = mpsc::unbounded_channel();
-        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &tx, e);
+        let (tx, mut rx) = mpsc::channel(NETWORK_QUEUE_CAPACITY);
+        let sink = Sink::new(tx, Arc::new(StreamStats::default()));
+        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &sink, e);
 
         send(event(
             "Network.responseReceivedExtraInfo",
@@ -1492,6 +1555,128 @@ mod tests {
         let events = endings(&mut rx, 1).await;
         let (_, response_headers) = finished(&events, "R").expect("the finished request");
         assert_eq!(sorted(response_headers), Some(vec![("X-Extra".to_string(), "kept".to_string())]));
+    }
+
+    /// RA-STREAM-05: a consumer that never reads must not grow the queue past its bound. Normal events drop
+    /// (counted) instead of blocking the CDP pump, terminal events still enqueue into the reserve — in FIFO order
+    /// behind the request they close — and events published after the drain flow again.
+    #[tokio::test]
+    async fn slow_consumer_drops_normal_events_but_terminal_events_still_flush() {
+        assert_eq!(NETWORK_QUEUE_CAPACITY, 512);
+        let cdp = silent_cdp();
+        let domain = Arc::new(Mutex::new(NetworkDomain::default()));
+        let state = Arc::new(Mutex::new(State::default()));
+        let bodies = Arc::new(Mutex::new(NetworkBodyMap::default()));
+        let stats = Arc::new(StreamStats::default());
+        let (tx, mut rx) = mpsc::channel(NETWORK_QUEUE_CAPACITY);
+        let sink = Sink::new(tx, stats.clone());
+        let send = |e: CdpEvent| handle_event(&cdp, &domain, &state, &bodies, &sink, e);
+        for i in 0..600 {
+            send(event(
+                "Network.requestWillBeSent",
+                json!({ "requestId": format!("flood-{i}"), "type": "Fetch", "request": { "url": format!("http://a/{i}"), "method": "GET", "headers": {} } }),
+            ));
+        }
+        let snapshot = stats.snapshot();
+        assert!(snapshot.network_dropped > 0, "normal drops on a full queue are counted: {snapshot:?}");
+        assert_eq!(snapshot.network_terminal_dropped, 0, "nothing terminal was offered yet: {snapshot:?}");
+        // The first request was accepted; its Finished must still enqueue behind the backlog (the reserve).
+        send(event("Network.loadingFinished", json!({ "requestId": "flood-0" })));
+        let mut request_seen = false;
+        let mut finished_seen = false;
+        while !(request_seen && finished_seen) {
+            let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("events keep flowing").expect("channel stays open");
+            match &ev {
+                NetworkEvent::Request(req) if req.id.as_str() == "flood-0" => {
+                    assert!(!finished_seen, "the terminal event must stay behind its request");
+                    request_seen = true;
+                }
+                NetworkEvent::Finished { id, .. } if id.as_str() == "flood-0" => finished_seen = true,
+                _ => {}
+            }
+        }
+        assert!(request_seen && finished_seen, "correlation survives the bound: request then finished");
+        // After the drain, a fresh request completes normally.
+        send(event(
+            "Network.requestWillBeSent",
+            json!({ "requestId": "late-1", "type": "Fetch", "request": { "url": "http://a/late", "method": "GET", "headers": {} } }),
+        ));
+        send(event("Network.loadingFinished", json!({ "requestId": "late-1" })));
+        let mut late_finished = false;
+        while !late_finished {
+            let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await.expect("events keep flowing").expect("channel stays open");
+            if matches!(&ev, NetworkEvent::Finished { id, .. } if id.as_str() == "late-1") {
+                late_finished = true;
+            }
+        }
+        assert!(stats.snapshot().network_dropped > 0);
+    }
+
+    /// A CDP connection whose events the test drives through a broadcast sender (for `start`).
+    struct ChannelCdp {
+        events: broadcast::Sender<CdpEvent>,
+    }
+
+    #[async_trait::async_trait]
+    impl Cdp for ChannelCdp {
+        async fn send(&self, _: &str, _: Value, _: Option<&str>) -> Result<Value, crate::CdpError> {
+            Ok(json!({}))
+        }
+        fn events(&self) -> broadcast::Receiver<CdpEvent> {
+            self.events.subscribe()
+        }
+    }
+
+    /// RA-STREAM-05: `Subscription::flush` is synchronous — a hop parked for late extra info must be reported into
+    /// the bounded queue by the time `flush` returns, so a consumer draining right after it (browse-capture's stop
+    /// path) still sees it. The 250 ms extra-info grace timer must not be what delivers it here.
+    #[tokio::test]
+    async fn flush_reports_parked_finishing_events_over_the_bounded_channel() {
+        let events_tx = broadcast::channel(64).0;
+        let cdp: Arc<dyn Cdp> = Arc::new(ChannelCdp { events: events_tx.clone() });
+        let sender = events_tx;
+        let stats = Arc::new(StreamStats::default());
+        let mut sub = start(
+            cdp.clone(),
+            Arc::new(Mutex::new(NetworkDomain::default())),
+            Arc::new(Mutex::new(NetworkBodyMap::default())),
+            NetworkOptions::default(),
+            stats,
+        )
+        .await
+        .expect("network capture starts");
+        let _ = sender.send(event(
+            "Network.requestWillBeSent",
+            json!({ "requestId": "F1", "type": "Fetch", "request": { "url": "http://a/x", "method": "GET", "headers": {} } }),
+        ));
+        let _ =
+            sender.send(event("Network.responseReceived", json!({ "requestId": "F1", "hasExtraInfo": true, "response": { "status": 200, "headers": {} } })));
+        // Read until the Response proves the pump processed both events.
+        loop {
+            match tokio::time::timeout(Duration::from_secs(2), sub.recv()).await {
+                Ok(Some(NetworkEvent::Response { .. })) => break,
+                Ok(Some(_)) => continue,
+                other => panic!("the response never arrived: {other:?}"),
+            }
+        }
+        let _ = sender.send(event("Network.loadingFinished", json!({ "requestId": "F1" })));
+        // The hop now parks waiting for extra info that will not come. Flush must report it synchronously:
+        // right after `flush` returns (well inside the grace window), the Finished event is already queued.
+        let mut finished = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        while !finished {
+            sub.flush();
+            while let Some(ev) = sub.try_recv() {
+                if matches!(&ev, NetworkEvent::Finished { id, .. } if id.as_str() == "F1") {
+                    finished = true;
+                }
+            }
+            if !finished {
+                assert!(tokio::time::Instant::now() < deadline, "flush never reported the parked hop");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+        sub.stop().await;
     }
 
     #[test]
