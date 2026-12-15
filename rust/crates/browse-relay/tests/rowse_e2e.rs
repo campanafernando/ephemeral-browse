@@ -198,6 +198,7 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
                 "timezone": "America/Sao_Paulo",
                 "locale": "pt-BR",
                 "viewport": { "width": 900, "height": 600 },
+                "geolocation": { "latitude": -23.55052, "longitude": -46.633308, "accuracy": 30 },
             },
         }),
     )
@@ -213,6 +214,10 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
         "the flank is reported without secrets: {spawn}"
     );
     ensure!(spawn["flank"]["viewport"]["width"] == 900 && spawn["flank"]["viewport"]["height"] == 600, "{spawn}");
+    ensure!(
+        spawn["flank"]["geolocation"]["latitude"] == -23.55052 && spawn["flank"]["geolocation"]["accuracy"] == 30.0,
+        "the flank geolocation is reported: {spawn}"
+    );
     let listed = call_json(relay, "tabs", json!({})).await?;
     let source = tab_entry(&listed, tab)?;
     ensure!(source["id"] == "r-e2e-1", "the Raptor replaces the tab's chosen id: {source}");
@@ -251,6 +256,22 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
     ensure!(flank["tz"] == "America/Sao_Paulo", "the Flank timezone applies: {flank}");
     ensure!(flank["lang"] == "pt-BR", "the Flank locale applies: {flank}");
     ensure!(flank["w"] == 900 && flank["h"] == 600, "the Flank viewport applies: {flank}");
+    let geo = call_json(
+        relay,
+        "eval",
+        json!({
+            "tab": tab,
+            "world": "main",
+            "expression": "new Promise((resolve) => navigator.geolocation.getCurrentPosition((position) => resolve({ latitude: position.coords.latitude, longitude: position.coords.longitude, accuracy: position.coords.accuracy }), (error) => resolve({ error: error.code, message: error.message }), { timeout: 15000, maximumAge: 0 }))",
+        }),
+    )
+    .await?;
+    ensure!(
+        geo.get("error").is_none()
+            && (geo["latitude"].as_f64().unwrap_or_default() + 23.55052).abs() < 1e-4
+            && (geo["longitude"].as_f64().unwrap_or_default() + 46.633308).abs() < 1e-4,
+        "the Flank geolocation applies: {geo}"
+    );
 
     // 5. ax_snapshot: compact lines with refs, roles, states and bounds; field values never leave the page.
     let compact = call_text(relay, "ax_snapshot", json!({ "tab": tab })).await?;
