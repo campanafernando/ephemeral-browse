@@ -92,3 +92,49 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
 | Screenshot/recording/HITL crops guardam só senha revelada, não campo `type=text` preenchido | pixels não são redigidos por design. |
 | `demonstrate` redige só `type=password` | usar só quando não há segredo em outros campos. |
 | Updater: sem `OPENCODE_BROWSER_RELEASE_SERVICE`, nenhuma rede/instalação (Fase 0) | implementado e testado. |
+| Imprints só em memória do processo + **sem IndexedDB** (chave process-local sem env) | integração atrás de flag; restart perde envelopes/chave — persistência é pendência (ver §7). |
+| Proxy do Flank sem auth 407/PAC/`proxyRef` no driver (só `--proxy-server`) | protótipo da fase 1 provou `Fetch`/407 em teste; driver integrado não implementa — hardening em lane separada. |
+| Fill TOTP não wired (crate + helper interno apenas) | `rowser-vault` integrada como lib; nenhum código TOTP sai das tools atuais. |
+| Flare: token interno best-effort por chamada; sem WebRTC/QUIC; ator da crate não wired | pausa visível é o `handoff` atual por aba (§7). |
+
+## 7. Tools Rowser opt-in (atrás de flag)
+
+Detalhes em [`INTEGRATION.md`](INTEGRATION.md). Nada aqui muda o default:
+sem `OPENCODE_BROWSER_ROWSER_TOOLS=1` / `ROWSER_TOOLS=1` nenhuma tool nova é
+registrada (6 tools do relay; 35 MCP com Labs off / 36 registradas).
+Registry anti-egresso (§2), capability (§1) e lease seguem **default off /
+como estavam** — as tools novas não ligam nada disso por conta própria.
+
+- **`ax_snapshot` nunca emite `value`:** o nó coletado carrega só
+  ref/backend_node_id/role/name (truncado a 100 chars)/state/bounds; valor de
+  campo (incl. senha) nem é lido para a saída. Os modos `compact`/`ax` leem a
+  árvore via `protocol_send`, não pela tool `snapshot` (só `mode:"aria"`
+  delega a ela). O scrub pós-chamada do relay (§2) continua valendo.
+- **`imprint_save`/`imprint_clone` cifrados:** ChaCha20-Poly1305, nonce
+  aleatório por save, AAD `{imprint_id}|{origin}|1`, `sha256` do ciphertext
+  verificado antes de decifrar (chave errada ou adulteração de
+  ciphertext/nonce/sha256/AAD falha fechado). Chave de 32 bytes via env
+  `OPENCODE_BROWSER_IMPRINT_KEY` ou process-local; envelope só em memória
+  (sem disco), plaintext zerado após cifrar/decifrar, retorno só com
+  contagens/hash. Captura exige aba direct Raptor — aba de extensão/perfil do
+  operador é recusada. **Limites:** restart perde envelopes (e a chave quando
+  process-local); **IndexedDB não capturado**.
+- **`vault_fill` delega `fill_secret`:** mesmos args/contexto/saída, mesma
+  resolução cega e guardas da tool registrada — não é um caminho novo de
+  segredo. `rowser-vault` (TOTP/`SecretValue`) entra como lib/helper interno;
+  **fill TOTP não está wired** e nenhum código TOTP sai destas tools.
+- **`request_flare`:** pausa visível é o `handoff` do relay por aba (irmãos
+  seguem). Um token single-use interno da `rowser-flare` é cunhado e verificado
+  na mesma chamada (chave process-local, bind raptor/tab/origin, TTL curto
+  clampado a 300 s) — **nunca retornado nem logado**, e é best-effort (falha de
+  mint não vaza nada nem derruba a chamada). Sem WebRTC/QUIC: transporte
+  deferido; ator de pausa da crate não wired.
+- **`spawn_raptor`/`destroy_raptor`:** processo Chromium headless próprio por
+  Raptor, DevTools em porta efêmera local (`--remote-debugging-port=0`, canal
+  WS local sem TLS), perfil temporário único. Falha de launch ou da primeira
+  aba mata o processo e remove o perfil; `destroy_raptor` encerra
+  abas/processo e remove o perfil. Proxy do Flank vai por `--proxy-server` e só
+  é reportado como `"configured"` (userinfo nunca ecoa).
+- **Continua aberto:** o gap **P0 do `execute`** (§2/§6) — nada da integração
+  Rowser o fecha; não tratar `execute` como superfície segura para segredo
+  preenchido na aba até fechar aquele item.
