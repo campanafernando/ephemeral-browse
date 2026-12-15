@@ -7,6 +7,14 @@
 > documentada. **A Fase 3 não é declarada fechada**: as medições valem para fixtures/loopback e
 > um corpus fixado; gaps em §5. PT-BR, ids EN, sem segredo/PII.
 >
+> **Gate final @ `803902f` (2026-12-15, target dir novo `/tmp/opencode/target-final3`):** F 0;
+> G1 clippy workspace `-D warnings` 0; G2 workspace `--test-threads=1` com Chrome pinado
+> **1218 passed / 0 failed / 2 ignored** (88 binários + 14 doc-tests; EXIT 0); `cargo doc
+> --workspace --no-deps --locked` 0 com 11 warnings pré-existentes; `cargo bench -p browse-relay
+> --bench ax --locked` p50 2,83 / p95 8,01 / p99 9,64 ms; `ax_e2e` O2 p95 **462 ms** (p50 381,
+> max 492; n=30) / run anterior 375 ms (debug 613 ms); scan segredo/PII do diff 0 hits reais;
+> relay vivo ped 558 intacto. Logs `/tmp/opencode/final-gate-p3/logs/`.
+>
 > Fontes detalhadas: [`PERCEPTION-TOKENS.md`](PERCEPTION-TOKENS.md) (corpus/tokenizer),
 > [`SOM.md`](SOM.md) (SoM), [`TOOLS.md`](TOOLS.md) §4–§5 (contrato das tools),
 > [`ROADMAP.md`](ROADMAP.md) §6/§12, [`RESEARCH-ACTIONS.md`](RESEARCH-ACTIONS.md) (LA-P0-03,
