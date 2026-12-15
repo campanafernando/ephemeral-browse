@@ -10,10 +10,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Result, anyhow, bail};
+use async_trait::async_trait;
 use browse_core::secrets::{
     CAPABILITY_ENV, PasswordTarget, ResolvedSecret, SecretRef, SecretRegistry, SecretResolveContext, SecretResolver, SecretValue, capability_flag_on, tab_registry,
 };
 use browse_core::{TabId, ToolContext, ToolOutput, sha256_hex};
+use rowser_vault::{
+    BlindFillTarget, CapabilityGate, FieldIdentity, FillError, FillOutcome, FillRequest, ResolvedFillSecret, SecretValue as VaultSecretValue,
+};
 use serde_json::{Value, json};
 
 use crate::actions;
@@ -399,6 +403,112 @@ fn scrub_error(registry: &SecretRegistry, error: anyhow::Error) -> anyhow::Error
         return error;
     }
     anyhow!(registry.redact_text(&format!("{error:#}")))
+}
+
+// ---------------------------------------------------------------------------
+// P5-05: blind fill through the rowser-vault engine.
+//
+// The adapter below is the browser half of `rowser_vault::blind_fill`: live
+// identity, one resolve, frame allowlist + TOCTOU re-check, registry, and an
+// isolated-world insert. It is deliberately NOT on the `fill_secret` path yet
+// (v1 behavior stays pinned byte-for-byte); the next capability flag flip calls
+// `blind_fill_in_raptor` from the fill path.
+
+/// Runs one blind fill for `spec`/`request`. Resolves once, re-checks the
+/// frame/generation before typing and returns only `[hidden: N characters]`.
+#[allow(dead_code, clippy::too_many_arguments)]
+pub(crate) async fn blind_fill_in_raptor(
+    c: &Ctx,
+    input: &mut Input<'_>,
+    spec: &Spec,
+    request: FillRequest<'_>,
+    gate: CapabilityGate<'_>,
+    timeout: Duration,
+    force: bool,
+    now_unix: u64,
+) -> Result<FillOutcome> {
+    let mut target = RaptorBlindFill { c, input, spec, timeout, force, last_element: None };
+    rowser_vault::blind_fill(&mut target, &request, gate, now_unix)
+        .await
+        .map_err(|error| anyhow!("the blind fill was refused: {error}"))
+}
+
+struct RaptorBlindFill<'c, 'i, 'p> {
+    c: &'c Ctx,
+    input: &'i mut Input<'p>,
+    spec: &'c Spec,
+    timeout: Duration,
+    force: bool,
+    /// The element re-checked immediately before the insert.
+    last_element: Option<Element>,
+}
+
+impl RaptorBlindFill<'_, '_, '_> {
+    async fn live_identity(&self) -> Result<FieldIdentity, FillError> {
+        let resolved = target::resolve(&self.c.page, &self.c.tab_state, self.spec, ResolveOptions { timeout: self.timeout, act: true })
+            .await
+            .map_err(|_| FillError::TargetUnavailable)?;
+        let (frame_url, generation) = frame_url_generation(&self.c.page, &resolved.element).map_err(|_| FillError::TargetUnavailable)?;
+        check_target(self.c, &frame_url, &[]).await.map_err(|_| FillError::TargetUnavailable)?;
+        let origin = origin_of(&frame_url).ok_or(FillError::TargetMismatch)?;
+        Ok(FieldIdentity { tab: self.c.page.tab().to_string(), frame: resolved.element.frame.clone(), generation, origin })
+    }
+}
+
+#[async_trait]
+impl BlindFillTarget for RaptorBlindFill<'_, '_, '_> {
+    async fn identity(&self) -> Result<FieldIdentity, FillError> {
+        self.live_identity().await
+    }
+
+    async fn resolve(&self, reference: &str, origin: &str) -> Result<ResolvedFillSecret, FillError> {
+        let resolver = self.c.ctx.browser.secret_resolver().ok_or(FillError::TargetUnavailable)?;
+        let reference = SecretRef::parse(reference).map_err(|_| FillError::InvalidRequest("secret_ref"))?;
+        let bound = self.timeout.min(RESOLVE_TIMEOUT);
+        let resolved = tokio::time::timeout(bound, resolver.resolve_in_context(&reference, Some(origin)))
+            .await
+            .map_err(|_| FillError::TargetUnavailable)?
+            .map_err(|_| FillError::TargetUnavailable)?;
+        ResolvedFillSecret::new(VaultSecretValue::from(resolved.value().expose()), resolved.origins().to_vec())
+    }
+
+    async fn recheck(&mut self, _expected: &FieldIdentity) -> Result<FieldIdentity, FillError> {
+        let resolved = target::resolve(&self.c.page, &self.c.tab_state, self.spec, ResolveOptions { timeout: self.timeout, act: true })
+            .await
+            .map_err(|_| FillError::TargetUnavailable)?;
+        let (frame_url, generation) = frame_url_generation(&self.c.page, &resolved.element).map_err(|_| FillError::TargetUnavailable)?;
+        check_target(self.c, &frame_url, &[]).await.map_err(|_| FillError::TargetUnavailable)?;
+        let deadline = Instant::now() + self.timeout;
+        actions::wait_editable(&self.c.page, &resolved, deadline, self.force).await.map_err(|_| FillError::TargetUnavailable)?;
+        let origin = origin_of(&frame_url).ok_or(FillError::TargetMismatch)?;
+        let identity = FieldIdentity { tab: self.c.page.tab().to_string(), frame: resolved.element.frame.clone(), generation, origin };
+        self.last_element = Some(resolved.element);
+        Ok(identity)
+    }
+
+    async fn register_for_scrub(&self, _tab: &str, value: &str) -> Result<(), FillError> {
+        let registry = tab_registry(&self.c.ctx, self.c.page.tab()).await.map_err(|_| FillError::RegistryUnavailable)?;
+        registry.register(value);
+        Ok(())
+    }
+
+    async fn insert_isolated(&mut self, _handle: &rowser_vault::FieldHandle, value: &str) -> Result<(), FillError> {
+        let element = self.last_element.take().ok_or(FillError::TargetUnavailable)?;
+        // Isolated world on purpose: the value never reaches the main world.
+        let state = self.c.page.call_element(&element, "fill", vec![v(value)], true).await.map_err(|_| FillError::FillRefused)?;
+        match state.as_str() {
+            Some("needsinput") => {
+                let focused = self.c.page.call_element(&element, "isFocused", vec![], false).await.map_err(|_| FillError::FillRefused)?;
+                if focused.as_bool() != Some(true) {
+                    return Err(FillError::FillRefused);
+                }
+                self.input.insert_text(value).await.map_err(|_| FillError::FillRefused)?;
+            }
+            Some("error:notconnected") => return Err(FillError::FillRefused),
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 /// Scrubs this tab's filled secrets from tool text (snapshot output). No registry yet, or none filled: unchanged.

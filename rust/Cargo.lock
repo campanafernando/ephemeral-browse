@@ -1352,10 +1352,17 @@ dependencies = [
 name = "rowser-vault"
 version = "0.4.0"
 dependencies = [
+ "async-trait",
+ "base64 0.22.1",
+ "getrandom 0.3.4",
  "hmac",
+ "serde",
+ "serde_json",
  "sha1",
  "sha2",
  "thiserror 2.0.21",
+ "tokio",
+ "ureq",
  "zeroize",
 ]
 
