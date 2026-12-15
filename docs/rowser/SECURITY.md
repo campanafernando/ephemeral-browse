@@ -25,6 +25,9 @@
   (`POST /v1/secrets/capability`, bearer interno). Erro é genérico (403 sem oráculo de valor).
 - Carriage de capability está **default off** em produção na Fase 0 (ver gaps); não mudar o relay
   vivo neste trabalho.
+- **`jti_hash` é o único derivado do `jti` que sai** (16 hex truncado, domínio separado) para
+  audit/`Debug`/linha `vault_audit`; o `jti` cru, a capability e o token nunca são logados
+  (p5-residual `eb72999`, [`VAULT-AUDIT.md`](VAULT-AUDIT.md) §3).
 
 ### Lease
 
@@ -52,6 +55,15 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
 | `execute` (QuickJS) | guarda `browse-script` recusa `eval`/`page.evaluate`/`locator.evaluate`/`query` (`$$eval`/`evaluateAll`) em aba com segredo — mesmo erro do `eval`, sem valor, **antes** do attach (P0-R3, `8c63bdb`); tools de script fixo interno têm guardas próprias (§6). |
 
 - `fill_secret` recheca frame/generation no instante do fill (TOCTOU) e resolve 1× mesmo com retry.
+- **Registry escopado, zeroizing e clear paths (p5-wiring `0c1df3b` + p5-residual `eb72999`):**
+  o registry vivo guarda `SecretValue`s zeroizing num `ScopedSecretRegistry` por aba, chave
+  `(raptor_id, tab_id)` real (fallback `"tab"` só para aba não-Raptor/extensão), quotas
+  fail-closed nos fills (`try_register` antes de digitar) e wipe no `clear`/`Drop`/close
+  (`tabs` tab/tabs/grupo/idle, `reap_idle`, `destroy_hunt_raptor`, `destroy_raptor`), com
+  `vault.registry_cleared` auditado pelo escopo capturado antes do close. `values()` segue
+  devolvendo cópias `String` em claro (limite documentado); os caminhos de scrub usam
+  `redact_text`/`redact_value` zeroizing. Durabilidade: memória apenas
+  (`REGISTRY_DURABILITY`) — restart perde o registry até novo fill.
 - **P0-R3 fechado com qualificação:** a camada `execute` (`browse-script`, hospedeiro
   QuickJS) consulta o registry da aba antes de despachar os caminhos de avaliação do
   chamador (`page.evaluate`, `locator.evaluate`, `browse.eval`, `page.$$eval`,
@@ -96,16 +108,23 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
 
 - Adapter registra 1 linha JSON por resolve (`ts, jti_hash, ref, origin, tab, fh, outcome,
   upstream_status, uses_left`) — nunca valor. Painel audita `capability mint` e ações de segredo.
-- Relay registra `tool.error|outcome|slow` sem ref por fill. Gaps atuais: sem `session_id` no
-  audit do adapter, mint sem `jti_hash`, registry perdido em restart; Rowser deve adicionar
-  `raptor_id/session_id/hunt_id/imprint_id` sem valor. **Parcial @ `2f05c8d` (p5-vault):**
-  `rowser-vault` ganhou `ScopedSecretRegistry` por `(raptor,tab)` com zeroize/quotas e
-  `VaultAuditRecord` de campos fechados com `jti_hash`. **Wiring @ `0c1df3b` (p5-wiring):** o
-  caminho vivo usa o registry escopado (zeroize no drop, quotas fail-closed nos fills, B10) e
-  o dispatch do relay emite 1 `VaultAuditRecord` por desfecho de `fill_secret`/`vault_fill`/
-  `vault_totp` com ids derivados do contexto, `tab_hash` e **sem valor** ([`VAULT-AUDIT.md`](VAULT-AUDIT.md)).
-  Residuais: `jti_hash` omitido no fill, `hunt_id`/`imprint_id` só se vierem nos args,
-  calls internas do `execute` não auditadas e `reason` best-effort (§6).
+- Relay: `VaultAuditRecord` de **campos fechados** no dispatch (`rowser-vault/src/audit.rs`),
+  emitido por desfecho de `fill_secret`/`vault_fill`/`vault_totp`
+  (`vault.fill_succeeded`/`vault.fill_refused`) e no wipe (`vault.registry_cleared`), com
+  `session_id` (só caminho HTTP), `raptor_id`, `tab_hash`, `hunt_id`/`imprint_id` da proveniência
+  real do Raptor quando existe (`State.raptor_provenance`), `jti_hash` quando o resolver o extrai
+  de payload legível e `reason` **estrutural** tipado no ponto de recusa; 1 linha por fill
+  interno do `execute` via sink task-local (`FillAuditSink`/`FILL_AUDIT`), sem linha própria do
+  `execute`. Nenhum valor/seed/código/ref legível entra na linha
+  ([`VAULT-AUDIT.md`](VAULT-AUDIT.md) §3). **Limites:** `jti_hash` só com payload legível;
+  proveniência de hunt sem teste nomeado fora de Chrome; Raptor que crasha sem destroy mantém
+  metadado até restart; recusas fora do fill caem em `InvalidRequest`/sem fact.
+- **OpenBao resolver opt-in (p5-openbao `1330317`):** `OpenBaoSecretResolver` em
+  `browse-relay/src/vault_resolver.rs` com labels fechados
+  (`vault_unavailable`/`vault_forbidden`/`vault_not_found`/`vault_bad_response`), origins bound
+  validadas, zero fallback env/plaintext e backoff/`VaultUnavailable` provados ponta-a-ponta
+  contra fake loopback. **Não instalado por default** (produção segue o resolver do painel);
+  sem OpenBao/TLS real medido.
 
 ## 6. Gaps conhecidos (honestos)
 
@@ -114,7 +133,9 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
 | `execute` code-mode `page.evaluate`/`locator.evaluate`/`$$eval`/`evaluateAll` vs registry — **P0** | **fechado com qualificação em P0-R3** (`8c63bdb`): guarda no hospedeiro `browse-script` antes do attach, mesmo erro do `eval`, sem valor; teste `execute_secret_guard`. Tools de script fixo interno seguem com guardas próprias por crate — não afirmar "execute seguro" sem essa qualificação. |
 | Enforcement de capability não ligado em prod (relay/adapter default off) | aberto; decisão/janela do operador. |
 | Replay cache do adapter é em-processo (janela após restart dentro de `exp`) | risco conhecido. |
-| Registry por aba: `ScopedSecretRegistry` vivo com zeroize no drop/clear (p5-wiring `0c1df3b`) | residuais: cópias transitórias `String` de `values()` não zeroized; restart perde o registry (memória apenas) — G1-a/b/c em [`VAULT-AUDIT.md`](VAULT-AUDIT.md) §6. |
+| Registry por aba: `ScopedSecretRegistry` vivo com zeroize no drop/clear e clear paths (p5-wiring `0c1df3b` + p5-residual `eb72999`) | limites: `values()` devolve cópias `String` em claro (não zeroized); restart perde o registry (memória apenas); aba não-Raptor usa `"tab"`; G1 em [`VAULT-AUDIT.md`](VAULT-AUDIT.md) §6. |
+| OTP IMAP/webhook (P5-07) entregue crate-level (`4bccc44`) | mailbox real = gate humano `handoff` (parked); IMAP TLS 993 só via `ImapTransport` injetado (TCP embutido é plaintext); wiring no `request_flare`/fill = API/doc; cache memória; webhook sem assinatura do provedor ([`OTP.md`](OTP.md)). |
+| OpenBao fora → `VaultUnavailable` ponta-a-ponta em fake loopback (p5-openbao `1330317`) | resolver **opt-in**, não instalado por default; sem OpenBao/TLS real; cópia transitória `String` em `read_kv_text`; bindings estáticos sem reload. |
 | Screenshot/recording/HITL crops guardam só senha revelada, não campo `type=text` preenchido | pixels não são redigidos por design. |
 | `demonstrate` redige só `type=password` | usar só quando não há segredo em outros campos. |
 | Updater: sem `OPENCODE_BROWSER_RELEASE_SERVICE`, nenhuma rede/instalação (Fase 0) | implementado e testado. |
@@ -187,6 +208,15 @@ headless próprio do teste (nunca o Chrome do operador) e não cobre MCP stdio.
   registrado no registry da aba para scrub. Saída `[hidden: 6 characters]`;
   erro de seed inválida é genérico, sem seed nem código. Flag OFF: a tool não
   é registrada (teste garante que `browse_page::tools()` não a contém).
+- **OTP (P5-07) é biblioteca, não tool nova:** `rowser-vault/src/otp/` resolve
+  código de webhook HTTP/IMAP antes do Flare (`resolve_before_flare`) com erros
+  fechados e `OtpCode` zeroizing; a credencial de mailbox é `vault://`/`SecretValue`
+  e o mailbox real é gate humano `handoff` (parked). O wiring no
+  `request_flare`/fill ainda é API/doc ([`OTP.md`](OTP.md)).
+- **`OpenBaoSecretResolver` é opt-in:** não muda o default de produção (resolver
+  do painel HTTP) nem a superfície de tools; quando instalado, recusa refs/origins
+  fora dos bindings antes da rede, sem fallback env/plaintext e com labels
+  fechados ([`VAULT-AUDIT.md`](VAULT-AUDIT.md) §4).
 - **`request_flare` (`8304a9c`, p4-relay):** em aba Raptor usa o lease
   `HumanControl` via `FlareActor` (card in-tab; irmãos seguem); o token fica
   out-of-band e é descartado no fim — **nunca retornado nem logado**. Aba

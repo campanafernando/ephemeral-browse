@@ -52,14 +52,15 @@ resolvida em tempo de uso por `OtpSecretProvider` (trait injetada; o resolver do
 relay é a implementação real) ou `OtpCredential::Value(SecretValue)`. `Debug` de
 config/cliente/credencial é redigido.
 
-## Ponto de wiring no relay (não feito nesta lane)
+## Ponto de wiring no relay (não feito)
 
 `browse-relay/src/rowse.rs` registra a tool `request_flare` (~`:2747`) e abre o
 Flare sem etapa OTP. O wiring correto é chamar
 `OtpResolver::resolve_before_flare` antes de abrir o Flare e só abrir quando
 `OtpResolution::NeedsFlare`; `rowse.rs` é owned de outra lane e **não** foi
-editado aqui. Nenhuma superfície de tool mudou (OFF 35/36, ON 46/47 intactas por
-construção).
+editado. A consolidação da Fase 5 (p5-residual/OpenBao) também não o ligou: o
+estado segue API + documentação. Nenhuma superfície de tool mudou (OFF 35/36,
+ON 46/47 intactas por construção).
 
 ## Limites honestos
 

@@ -1,10 +1,12 @@
 # Rowser docs — índice
 
 > Índice curto de `docs/rowser/`. PT-BR; ids EN. Sem segredo/PII.
-> Estado medido 2026-12-15 (@ `bfc1628` código na `rowser-integration`): Fase 3 preservada com
-> critérios §12-3 medidos tecnicamente; **Fase 4 com §12-4 medido tecnicamente com ressalvas
-> (aceite formal = operador)**; Fase 5 com wiring vivo e residuais; fases 0/4/5/6 **não**
-> declaradas fechadas; P6-03 intocado. Flag Rowser OFF preserva 35 tools MCP / protocolo v3.
+> Estado medido 2026-12-15 (@ `bfc1628` código na `rowser-integration`; Fase 5 consolidada em
+> `5b491e8`+docs): Fase 3 preservada com critérios §12-3 medidos tecnicamente; **Fase 4 com
+> §12-4 medido tecnicamente com ressalvas (aceite formal = operador)**; **Fase 5 com §12-5
+> medido tecnicamente com ressalvas (aceite formal = operador; OTP crate-level com mailbox
+> parked)**; fases 0/4/5/6 **não** declaradas fechadas; P6-03 intocado. Flag Rowser OFF preserva
+> 35 tools MCP / protocolo v3.
 > Gate final @ `bfc1628`: F 0; G1 0; G2 **1228 passed / 0 failed / 2 ignored** (91 binários +
 > 14 doc-tests; Chrome pinado, `--test-threads=1`); `cargo doc` 0 (11 warnings pré-existentes);
 > scan segredo/PII 0 hits reais; logs `/tmp/opencode/final-gate-p4/logs/`.
@@ -31,7 +33,10 @@
 ## Segredos, Vault e auditoria
 
 - [`VAULT-AUDIT.md`](VAULT-AUDIT.md) — P5-09 registry escopado com zeroize + P5-10 audit de
-  campos fechados, **ligados no caminho vivo** (`0c1df3b`) com residuais G1/G2.
+  campos fechados, **ligados no caminho vivo** (`0c1df3b`) e residuais **G1/G2 fechados com
+  limites** (`eb72999`); OTP e OpenBao resolver no §4.
+- [`OTP.md`](OTP.md) — P5-07 OTP IMAP/webhook e resolução antes do Flare (crate-level; mailbox
+  real = `handoff`; wiring no relay pendente).
 - [`IMPRINT.md`](IMPRINT.md) · [`IMPRINT-PROFILE-COPY.md`](IMPRINT-PROFILE-COPY.md) — Imprint
   cifrado, `PartialCapture` de IndexedDB e profile-copy.
 
