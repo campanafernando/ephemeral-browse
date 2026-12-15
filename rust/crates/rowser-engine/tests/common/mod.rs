@@ -18,6 +18,7 @@ use async_trait::async_trait;
 use browse_core::{DocumentId, TabId};
 use rowser_engine::ax::{AxNode, AxOptions, AxSnapshot};
 use rowser_engine::content::ContentBackend;
+use rowser_engine::content_host::HostConfig;
 use rowser_engine::engine::{
     Action, ActionOutcome, CaptureSeam, Engine, EngineAvailability, EngineError, EngineKind, EngineResult, Navigation, RaptorSettings, ReadOutcome, ReadQuery,
     Tab, TabSession, TabSummary,
@@ -335,4 +336,41 @@ pub fn raptor_settings() -> Option<RaptorSettings> {
 pub async fn chrome_lock() -> tokio::sync::MutexGuard<'static, ()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(())).lock().await
+}
+
+/// The `host_double` test target Cargo built next to this test binary.
+///
+/// Test binaries live in `target/<profile>/deps`, so the stand-in host is the sibling
+/// `host_double-<hash>` there: `cargo test -p rowser-engine` builds every test target of the
+/// package before running any of them. Running a single test target alone would not build it.
+pub fn host_double_program() -> PathBuf {
+    let exe = std::env::current_exe().expect("the test binary has a path");
+    let deps = exe.parent().expect("the test binary lives in a directory");
+    let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(deps)
+        .expect("the deps directory is readable")
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let name = path.file_name()?.to_str()?.to_string();
+            if !name.starts_with("host_double-") || !path.is_file() {
+                return None;
+            }
+            let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
+            Some((modified, path))
+        })
+        .collect();
+    candidates.sort();
+    candidates.pop().expect("host_double is built next to this binary; run the whole rowser-engine test suite").1
+}
+
+/// A [`HostConfig`] that spawns the stand-in host.
+pub fn host_config() -> HostConfig {
+    HostConfig::new(host_double_program()).with_args(["--host-double".to_string()])
+}
+
+/// A [`HostConfig`] with one extra host-double mode (`--host-double-garbage`, `--host-double-crash`)
+/// and a short timeout so a hung double fails the test instead of the suite.
+pub fn host_config_with(extra: &[&str]) -> HostConfig {
+    let mut args = vec!["--host-double".to_string()];
+    args.extend(extra.iter().map(|arg| (*arg).to_string()));
+    HostConfig::new(host_double_program()).with_args(args).with_request_timeout(std::time::Duration::from_secs(10))
 }

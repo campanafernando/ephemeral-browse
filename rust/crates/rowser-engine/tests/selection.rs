@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use common::{MemoryBackend, MemoryEngine};
 use rowser_engine::ContentEngine;
+use rowser_engine::HostConfig;
 use rowser_engine::conformance::run_essential_operations;
 use rowser_engine::content::ContentBackend;
 use rowser_engine::engine::{Engine, EngineAvailability, EngineConfig, EngineError, EngineKind, launch};
@@ -19,26 +20,28 @@ fn the_default_selection_is_the_current_cdp_path() {
     assert_eq!(config.kind, EngineKind::Cdp);
     assert_eq!(EngineConfig::cdp(), config);
     assert_eq!(EngineKind::default(), EngineKind::Cdp);
+    assert!(config.content_host.is_none());
 }
 
 #[test]
 fn rollback_from_content_selection_restores_the_cdp_path() {
-    let content = EngineConfig::content();
+    let content = EngineConfig::content_with_host(HostConfig::new("/nonexistent/content-host"));
     assert_eq!(content.kind, EngineKind::Content);
     let rolled_back = content.rollback();
     assert_eq!(rolled_back.kind, EngineKind::Cdp);
     assert_eq!(rolled_back.raptor, content.raptor, "rollback keeps the Raptor settings");
+    assert!(rolled_back.content_host.is_none(), "rollback drops the content host");
 }
 
 #[tokio::test]
 async fn content_selection_fails_closed_without_a_bridge() {
     match launch(&EngineConfig::content()).await {
-        Ok(engine) => panic!("the content engine must fail closed without a bridge, got kind {}", engine.kind()),
         Err(EngineError::Unavailable { kind, reason }) => {
             assert_eq!(kind, EngineKind::Content);
-            assert!(reason.contains("p6-05b"), "the reason names the seam that fills it: {reason}");
+            assert!(reason.contains("host"), "the reason names the missing host: {reason}");
         }
         Err(other) => panic!("expected a typed unavailable error, got {other:?}"),
+        Ok(_) => panic!("the content engine must fail closed without a host"),
     }
 }
 

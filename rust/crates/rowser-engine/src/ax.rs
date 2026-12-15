@@ -7,7 +7,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::engine::{EngineError, EngineResult};
@@ -23,7 +23,7 @@ pub const MAX_AX_NAME_CHARS: usize = 100;
 pub const MAX_AX_ITEMS: usize = 1_000;
 
 /// How much of the tree a caller wants.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AxOptions {
     /// Keep only actionable roles.
     pub interactive: bool,
@@ -44,7 +44,7 @@ impl AxOptions {
 }
 
 /// One kept node. There is deliberately no `value` field.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AxNode {
     /// Stable `eN` reference within this snapshot.
     pub reference: String,
@@ -55,7 +55,7 @@ pub struct AxNode {
 }
 
 /// The filtered tree plus whether a budget cut it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AxSnapshot {
     pub nodes: Vec<AxNode>,
     pub truncated: bool,

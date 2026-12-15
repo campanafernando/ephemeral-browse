@@ -8,6 +8,7 @@ mod common;
 
 use common::{chrome_lock, raptor_settings, serve_fixture};
 use rowser_engine::CdpEngine;
+use rowser_engine::HostConfig;
 use rowser_engine::conformance::{run_essential_operations, run_raptor_isolation};
 use rowser_engine::engine::{Engine, EngineAvailability, EngineConfig, EngineKind, launch};
 
@@ -51,18 +52,28 @@ async fn rollback_selects_cdp_and_runs_without_content_residue() {
     };
     let site = serve_fixture().await;
 
+    // A content host that would leave a marker if anything of the content path ran.
+    let marker = std::env::temp_dir().join(format!("rowser-p6-05b-host-{}", std::process::id()));
+    let _ = std::fs::remove_file(&marker);
+    let tripwire =
+        HostConfig::new("/bin/sh").with_args(["-c".to_string(), format!("touch {}", marker.display())]).with_request_timeout(std::time::Duration::from_secs(5));
+
     // Asking for the content engine fails closed: no half-engine is handed out.
-    let content = EngineConfig { kind: EngineKind::Content, raptor: settings };
+    let content = EngineConfig { kind: EngineKind::Content, raptor: settings, content_host: Some(tripwire) };
     assert!(launch(&content).await.is_err(), "the content engine is fail-closed before rollback");
+    assert!(marker.exists(), "the tripwire host really runs for a content selection");
+
+    std::fs::remove_file(&marker).expect("the tripwire marker is removed");
 
     // Rolling the selection back lands on the current path and nothing of the content engine runs.
     let rolled_back = content.rollback();
     assert_eq!(rolled_back.kind, EngineKind::Cdp);
-    assert_eq!(rolled_back.raptor, content.raptor, "rollback keeps the Raptor settings");
-    let engine = CdpEngine::launch(&rolled_back.raptor).await.expect("the rolled-back Raptor launches");
+    assert!(rolled_back.content_host.is_none(), "rollback drops the content host");
+    let engine = launch(&rolled_back).await.expect("the rolled-back selection launches the CDP engine");
     assert_eq!(engine.kind(), EngineKind::Cdp);
     assert_eq!(engine.availability(), EngineAvailability::Ready);
-    run_essential_operations(&engine, &site).await.expect("the rolled-back CDP path conforms");
+    run_essential_operations(engine.as_ref(), &site).await.expect("the rolled-back CDP path conforms");
+    assert!(!marker.exists(), "no ContentEngine residue: the host was never spawned");
 }
 
 #[tokio::test]

@@ -7,8 +7,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use browse_core::{ConsoleEvent, DocumentId, DriverError, NetworkEvent, NetworkOptions, ScreencastFrame, ScreencastOptions, Subscription, TabId};
+use serde::{Deserialize, Serialize};
 
 use crate::ax::{AxOptions, AxSnapshot};
+use crate::content_host::HostConfig;
 
 /// Which engine answers a selection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
@@ -78,6 +80,9 @@ pub struct RaptorSettings {
 pub struct EngineConfig {
     pub kind: EngineKind,
     pub raptor: RaptorSettings,
+    /// The host program a content selection spawns. `None` means the content engine has no
+    /// bridge configured and fails closed; the CDP path never reads it.
+    pub content_host: Option<HostConfig>,
 }
 
 impl EngineConfig {
@@ -86,15 +91,20 @@ impl EngineConfig {
         Self::default()
     }
 
-    /// The embedded content engine (fails closed until `p6-05b` links a bridge).
+    /// The embedded content engine without a host (fails closed).
     pub fn content() -> Self {
         Self { kind: EngineKind::Content, ..Self::default() }
     }
 
-    /// Selection rollback: the same Raptor settings on the current CDP path. Nothing of the
-    /// content engine is constructed when this config is launched.
+    /// The embedded content engine over an explicit host program.
+    pub fn content_with_host(host: HostConfig) -> Self {
+        Self { kind: EngineKind::Content, content_host: Some(host), ..Self::default() }
+    }
+
+    /// Selection rollback: the same Raptor settings on the current CDP path, with the content
+    /// host dropped. Nothing of the content engine is constructed when this config is launched.
     pub fn rollback(&self) -> Self {
-        Self { kind: EngineKind::Cdp, ..self.clone() }
+        Self { kind: EngineKind::Cdp, raptor: self.raptor.clone(), content_host: None }
     }
 }
 
@@ -129,14 +139,14 @@ pub enum EngineError {
 pub type EngineResult<T> = std::result::Result<T, EngineError>;
 
 /// What a navigation settled on: the committed document and its URL.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Navigation {
     pub url: String,
     pub document: DocumentId,
 }
 
 /// One tab the engine holds, with the URL it last committed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TabSummary {
     pub tab: TabId,
     pub url: String,
@@ -144,7 +154,7 @@ pub struct TabSummary {
 
 /// A write the control plane asks a tab to perform. Closed on purpose: new actions are an API
 /// decision, not a JSON passthrough.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Action {
     /// Set a field's value and fire `input`/`change`, like a user typing it.
     Fill { selector: String, text: String },
@@ -153,7 +163,7 @@ pub enum Action {
 }
 
 /// What an [`Action`] did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ActionOutcome {
     Filled {
         selector: String,
@@ -168,7 +178,7 @@ pub enum ActionOutcome {
 }
 
 /// A read the control plane asks a tab to perform.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReadQuery {
     Url,
     Title,
@@ -179,7 +189,7 @@ pub enum ReadQuery {
 }
 
 /// What a [`ReadQuery`] answered.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ReadOutcome {
     Url(String),
     Title(String),
@@ -295,10 +305,10 @@ pub trait Engine: Send + Sync {
 }
 
 /// Launches the engine [`EngineConfig`] selects. The default config launches the current CDP path;
-/// selecting the content engine without a linked bridge fails closed with a clear reason.
+/// selecting the content engine without a configured host fails closed with a clear reason.
 pub async fn launch(config: &EngineConfig) -> EngineResult<Box<dyn Engine>> {
     match config.kind {
         EngineKind::Cdp => Ok(Box::new(crate::cdp::CdpEngine::launch(&config.raptor).await?)),
-        EngineKind::Content => Ok(Box::new(crate::content::ContentEngine::launch(&config.raptor).await?)),
+        EngineKind::Content => Ok(Box::new(crate::content::ContentEngine::launch_with_host(&config.raptor, config.content_host.clone()).await?)),
     }
 }
