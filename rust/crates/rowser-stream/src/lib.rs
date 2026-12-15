@@ -26,7 +26,7 @@ pub use gate::GatedTab;
 pub use inject::{InputInjector, TabInjector, TouchPoint};
 pub use notify::{HandoffEvent, HandoffNotifier, WebhookNotifier};
 pub use protocol::{ClientMsg, FrameHeader, PROTOCOL_VERSION, contract_json};
-pub use server::{FrameData, FrameHub, RegisteredSession, StreamServer};
+pub use server::{FrameData, FrameHub, RegisteredSession, StreamMetrics, StreamServer};
 pub use state::{AuditRecord, HumanControl, HumanControlConfig, LeaseScope, LeaseState, LeaseView, StatusEvent, TakeOver};
 pub use token::{IssuedToken, StreamKey, TokenBind, TokenExpect, TokenKind, TokenService};
 

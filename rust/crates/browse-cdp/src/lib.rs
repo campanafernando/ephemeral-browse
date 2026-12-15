@@ -709,7 +709,8 @@ impl CdpTabDriver {
     }
 
     /// A snapshot of this tab's backpressure counters (broadcast lag, screencast produce/deliver/coalesce/drop,
-    /// ack outcomes, base64 decode routing): cheap enough for status/telemetry polling, free of any payload.
+    /// ack outcomes, base64 decode routing, network/console queue drops): cheap enough for status/telemetry
+    /// polling, free of any payload.
     #[must_use]
     pub fn stream_stats(&self) -> StreamStatsSnapshot {
         self.shared.stats.snapshot()
@@ -1036,11 +1037,11 @@ impl TabDriver for CdpTabDriver {
 impl CaptureDriver for CdpTabDriver {
     async fn console(&self) -> DriverResult<Subscription<ConsoleEvent>> {
         let wait_for_debugger = self.shared.network_domain.lock().unwrap().capture;
-        console::start(self.shared.cdp.clone(), wait_for_debugger).await
+        console::start(self.shared.cdp.clone(), wait_for_debugger, self.shared.stats.clone()).await
     }
 
     async fn network(&self, opts: NetworkOptions) -> DriverResult<Subscription<NetworkEvent>> {
-        network::start(self.shared.cdp.clone(), self.shared.network_domain.clone(), self.shared.network_bodies.clone(), opts).await
+        network::start(self.shared.cdp.clone(), self.shared.network_domain.clone(), self.shared.network_bodies.clone(), opts, self.shared.stats.clone()).await
     }
 
     async fn body(&self, request: &RequestId, kind: BodyKind) -> DriverResult<Option<Vec<u8>>> {

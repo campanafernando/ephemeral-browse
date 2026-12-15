@@ -153,10 +153,14 @@ pub fn contract_json() -> serde_json::Value {
             "header_fields": ["protocol", "type", "seq", "at_unix_ms", "viewport_width",
                               "viewport_height", "device_width?", "device_height?",
                               "device_pixel_ratio", "crop", "fallback"],
-            "ack": "{\"protocol\":1,\"type\":\"ack\",\"seq\":N} (window of 8, drop-not-block)",
+            "ack": "{\"protocol\":1,\"type\":\"ack\",\"seq\":N} (window of 8 past the last ack, drop-not-block; \
+                    the ack is audit/latency plus that soft window, not flow-control credit — frames beyond it \
+                    and frames a full outbound queue refuses are dropped and counted in the status metrics, \
+                    never silently)",
         },
         "status_event": ["protocol", "type", "challenge_id", "raptor_id", "tab_id",
-                          "origin", "state", "at_unix", "outcome?"],
+                          "origin", "state", "at_unix", "outcome?",
+                          "frames_sent?", "dropped_frames?", "coalesced_frames?"],
         "states": states,
         "error_codes": ["auth_failed", "rate_limited", "busy", "expired", "revoked",
                          "invalid_transition", "not_found", "bad_request", "paused_for_human",
