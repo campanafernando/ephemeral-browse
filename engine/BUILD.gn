@@ -1,0 +1,14 @@
+# Copyright 2026 Rowser contributors. Minimal scaffold (P6-04).
+# Overlay instructions (Chromium path, not yet built in this lane):
+#   1. Fetch Chromium with depot_tools into a >=150 GB scratch volume
+#      (scripts/fetch-chromium.sh; see README.md "Path A").
+#   2. Copy/symlink this engine/ tree to <chromium>/src/rowser/.
+#   3. gn gen out/rowser --args='is_debug=false' && ninja -C out/rowser rowser/core:hello_unittests
+#      && out/rowser/rowser_core_unittests (name per Chromium test harness)
+# The standalone CMake/cargo paths (scripts/build-cmake.sh,
+# scripts/build-standalone.sh) need no Chromium checkout and are what
+# this lane actually compiled; see ../p6-04-scaffold-report.md.
+
+group("rowser") {
+  deps = [ "//rowser/core" ]
+}
