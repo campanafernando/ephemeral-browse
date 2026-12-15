@@ -341,14 +341,26 @@ impl Tool for ResolverFill {
     }
 
     async fn call(&self, _ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
+        // Like the live fill tool, record the refusal reason structurally at the refusal point
+        // (the dispatch never reads error text); the resolver failure here is the vault being down.
+        let audit = browse_core::secrets::begin_fill_audit(args.get("tab").and_then(Value::as_i64));
         let reference_text = args.get("secret_ref").and_then(Value::as_str).unwrap_or(REF);
         let reference = match SecretRef::parse(reference_text) {
             Ok(reference) => reference,
-            Err(_) => return Ok(ToolOutput::error("could not resolve vault secret: vault_bad_response, so nothing was filled")),
+            Err(_) => {
+                browse_core::secrets::refuse_fill_audit(audit, VaultAuditReason::InvalidRequest);
+                return Ok(ToolOutput::error("could not resolve vault secret: vault_bad_response, so nothing was filled"));
+            }
         };
         match self.resolver.resolve_in_context(&reference, Some(ORIGIN)).await {
-            Ok(resolved) => Ok(ToolOutput::text(format!("[hidden: {} characters]", resolved.value().chars()))),
-            Err(error) => Ok(ToolOutput::error(format!("{error:#}"))),
+            Ok(resolved) => {
+                browse_core::secrets::finish_fill_audit(audit, None);
+                Ok(ToolOutput::text(format!("[hidden: {} characters]", resolved.value().chars())))
+            }
+            Err(error) => {
+                browse_core::secrets::refuse_fill_audit(audit, VaultAuditReason::VaultUnavailable);
+                Ok(ToolOutput::error(format!("{error:#}")))
+            }
         }
     }
 }
