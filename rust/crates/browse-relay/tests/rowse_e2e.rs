@@ -217,7 +217,7 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
         json!({
             "tab": tab,
             "world": "main",
-            "expression": "(() => { localStorage.setItem('k', 'v-local'); document.cookie = 'c=v-cookie; path=/'; return document.cookie; })()",
+            "expression": "(() => { localStorage.setItem('k', 'v-local'); sessionStorage.setItem('s', 'v-session'); document.cookie = 'c=v-cookie; path=/'; return document.cookie; })()",
         }),
     )
     .await?;
@@ -346,7 +346,15 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
     );
     ensure!(imprint["persisted"].is_boolean(), "imprint_save reports whether it persisted: {imprint}");
     let shown = imprint.to_string();
-    ensure!(!shown.contains("v-cookie") && !shown.contains("v-local"), "imprint_save must never show session values: {shown}");
+    ensure!(!shown.contains("v-cookie") && !shown.contains("v-local") && !shown.contains("v-session"), "imprint_save must never show session values: {shown}");
+    // P2-08: the real output conforms to the tool's declared outputSchema.
+    let save_spec = browse_relay::rowse_tools().into_iter().find(|tool| tool.spec().name == "imprint_save").expect("imprint_save registered").spec();
+    let save_schema = save_spec.output_schema.expect("imprint_save declares outputSchema");
+    ensure!(
+        browse_core::schema_mismatch(&save_schema, &imprint).is_none(),
+        "imprint_save output breaks its schema: {:?}",
+        browse_core::schema_mismatch(&save_schema, &imprint)
+    );
 
     // 7. imprint_clone: two isolated Raptors with the cookie and localStorage restored.
     let cloned = call_json(relay, "imprint_clone", json!({ "imprint_id": imprint_id, "count": 2, "url": format!("{origin}/") })).await?;
@@ -354,6 +362,13 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
     let clone_tab_values = cloned["tabs"].as_array().context("imprint_clone returns tabs")?;
     ensure!(clone_ids.len() == 2 && clone_tab_values.len() == 2, "{cloned}");
     ensure!(cloned["partial"] == true && cloned["capture"]["indexedDB"]["included"] == false, "imprint_clone repeats the explicit partial capture: {cloned}");
+    let clone_spec = browse_relay::rowse_tools().into_iter().find(|tool| tool.spec().name == "imprint_clone").expect("imprint_clone registered").spec();
+    let clone_schema = clone_spec.output_schema.expect("imprint_clone declares outputSchema");
+    ensure!(
+        browse_core::schema_mismatch(&clone_schema, &cloned).is_none(),
+        "imprint_clone output breaks its schema: {:?}",
+        browse_core::schema_mismatch(&clone_schema, &cloned)
+    );
     let clone_tabs: Vec<i64> = clone_tab_values.iter().filter_map(Value::as_i64).collect();
     ensure!(clone_tabs.len() == 2, "{cloned}");
     for clone in &clone_tabs {
@@ -362,6 +377,8 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
     for clone in &clone_tabs {
         let local = call_json(relay, "eval", json!({ "tab": clone, "world": "main", "expression": "localStorage.getItem('k')" })).await?;
         ensure!(local == "v-local", "clone {clone} restored its localStorage: {local}");
+        let session = call_json(relay, "eval", json!({ "tab": clone, "world": "main", "expression": "sessionStorage.getItem('s')" })).await?;
+        ensure!(session == "v-session", "clone {clone} restored its sessionStorage: {session}");
         let cookie = call_json(relay, "eval", json!({ "tab": clone, "world": "main", "expression": "document.cookie" })).await?;
         ensure!(cookie.as_str().is_some_and(|cookie| cookie.contains("c=v-cookie")), "clone {clone} restored its cookie: {cookie}");
     }
@@ -376,6 +393,31 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
     ensure!(changed == "changed", "{changed}");
     let untouched = call_json(relay, "eval", json!({ "tab": sibling, "world": "main", "expression": "localStorage.getItem('k')" })).await?;
     ensure!(untouched == "v-local", "clones are isolated from each other: {untouched}");
+    // The source is immutable: mutating a clone changed neither the sibling nor the tab the imprint came from.
+    let source_local = call_json(relay, "eval", json!({ "tab": tab, "world": "main", "expression": "localStorage.getItem('k')" })).await?;
+    let source_session = call_json(relay, "eval", json!({ "tab": tab, "world": "main", "expression": "sessionStorage.getItem('s')" })).await?;
+    let source_cookie = call_json(relay, "eval", json!({ "tab": tab, "world": "main", "expression": "document.cookie" })).await?;
+    ensure!(source_local == "v-local" && source_session == "v-session", "a clone never mutates the source: {source_local}/{source_session}");
+    ensure!(source_cookie.as_str().is_some_and(|cookie| cookie.contains("c=v-cookie")), "the source keeps its cookie: {source_cookie}");
+    // A clone target on a foreign origin is refused before spawning anything (storage could not be restored there).
+    let before_foreign = tab_count(relay).await?;
+    let foreign = call_err(relay, "imprint_clone", json!({ "imprint_id": imprint_id, "url": "https://evil.example/" })).await?;
+    ensure!(foreign.contains("scope"), "a foreign clone target is refused: {foreign}");
+    ensure!(tab_count(relay).await? == before_foreign, "a foreign clone target must not spawn a Raptor");
+
+    // P2-08 caps at the tool level: an oversize web storage is refused with `ResourceExhausted`, not truncated.
+    let big = 2 * 1024 * 1024 + 1;
+    let written = call_json(
+        relay,
+        "eval",
+        json!({ "tab": tab, "world": "main", "expression": format!("(() => {{ localStorage.setItem('big', 'x'.repeat({big})); return localStorage.getItem('big').length; }})()") }),
+    )
+    .await?;
+    ensure!(written.as_u64() == Some(big as u64), "the oversized value is in place: {written}");
+    let capped = call_err(relay, "imprint_save", json!({ "tab": tab, "origins": [origin] })).await?;
+    ensure!(capped.contains("ResourceExhausted") && capped.contains("MAX_STORAGE_BYTES"), "an oversize capture is a resource-exhausted error: {capped}");
+    call_json(relay, "eval", json!({ "tab": tab, "world": "main", "expression": "localStorage.removeItem('big')" })).await?;
+
     let before_unknown = tab_count(relay).await?;
     let missing = call_err(relay, "imprint_clone", json!({ "imprint_id": "imp-unknown-e2e" })).await?;
     ensure!(missing.contains("no imprint"), "{missing}");

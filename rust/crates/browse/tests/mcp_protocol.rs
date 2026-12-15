@@ -1330,10 +1330,18 @@ fn mcp_tools_list_counts_are_measured_per_surface_and_labs() {
     let on_pdf = listed_tools(true, true);
     assert!(has(&on_pdf, "pdf"));
 
-    // The schemas an agent reads are really on the wire: the three completed output schemas and proxyRef.
-    for name in ["ax_snapshot", "vault_fill", "human_control"] {
+    // The schemas an agent reads are really on the wire: the completed output schemas and proxyRef.
+    for name in ["ax_snapshot", "vault_fill", "human_control", "imprint_save", "imprint_clone"] {
         assert!(tool_by_name(&on, name)["outputSchema"].is_object(), "{name} declares outputSchema");
     }
+    let save_schema = tool_by_name(&on, "imprint_save")["outputSchema"].clone();
+    assert!(
+        save_schema["required"].as_array().is_some_and(|required| required.iter().any(|field| field == "imprint_id")),
+        "imprint_save requires its imprint_id: {save_schema}"
+    );
+    let clone_schema = tool_by_name(&on, "imprint_clone")["outputSchema"].clone();
+    assert_eq!(clone_schema["properties"]["raptor_ids"]["type"], "array", "imprint_clone returns raptor_ids: {clone_schema}");
+    assert_eq!(clone_schema["properties"]["tabs"]["items"]["type"], "integer", "imprint_clone returns tab ids: {clone_schema}");
     let spawn = tool_by_name(&on, "spawn_raptor");
     assert!(spawn["inputSchema"]["properties"]["flank"]["properties"]["proxyRef"].is_object(), "{spawn}");
 }

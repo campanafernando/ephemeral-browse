@@ -83,6 +83,7 @@ struct FakeDriver {
     events: broadcast::Sender<PageEvent>,
     capture: FakeCapture,
     protocol_calls: Mutex<Vec<(String, Value)>>,
+    evaluations: Mutex<Vec<(Realm, String)>>,
     set_cookies: Mutex<Vec<Value>>,
     navigated: Mutex<Vec<String>>,
     infos: Mutex<HashMap<i64, FakeNodeInfo>>,
@@ -104,7 +105,7 @@ impl FakeDriver {
             ax_nodes,
             boxes,
             cookies: vec![
-                json!({ "name": "sid", "value": "CANARY_COOKIE", "domain": "example.com", "path": "/", "httpOnly": true, "secure": true, "expires": 999.0 }),
+                json!({ "name": "sid", "value": "CANARY_COOKIE", "domain": "example.com", "path": "/", "httpOnly": true, "secure": true }),
                 json!({ "name": "other", "value": "x", "domain": "other.com", "path": "/", "httpOnly": false, "secure": false }),
                 json!({ "name": "sub", "value": "y", "domain": ".example.com", "path": "/", "httpOnly": false, "secure": true }),
             ],
@@ -113,6 +114,7 @@ impl FakeDriver {
             events: broadcast::channel(64).0,
             capture: FakeCapture,
             protocol_calls: Mutex::new(Vec::new()),
+            evaluations: Mutex::new(Vec::new()),
             set_cookies: Mutex::new(Vec::new()),
             navigated: Mutex::new(Vec::new()),
             infos: Mutex::new(HashMap::new()),
@@ -131,6 +133,10 @@ impl FakeDriver {
 
     fn calls(&self, method: &str) -> Vec<Value> {
         self.protocol_calls.lock().unwrap().iter().filter(|(name, _)| name == method).map(|(_, params)| params.clone()).collect()
+    }
+
+    fn evaluations(&self) -> Vec<(Realm, String)> {
+        self.evaluations.lock().unwrap().clone()
     }
 
     fn set_info(&self, id: i64, info: FakeNodeInfo) {
@@ -311,7 +317,12 @@ impl TabDriver for FakeDriver {
     async fn traverse_history(&self, _delta: i32) -> DriverResult<bool> {
         Ok(false)
     }
-    async fn evaluate(&self, _realm: &Realm, _expression: &str, _opts: CallOptions) -> Eval {
+    async fn evaluate(&self, realm: &Realm, expression: &str, _opts: CallOptions) -> Eval {
+        self.evaluations.lock().unwrap().push((realm.clone(), expression.to_string()));
+        if expression.contains("Object.entries(localStorage)") {
+            let value = serde_json::to_string(&self.storage).unwrap();
+            return Ok(Ok(Evaluated::Json(Value::String(value))));
+        }
         Ok(Ok(Evaluated::Json(Value::Null)))
     }
     async fn call(&self, _on: &Receiver, _function: &str, _args: &[Arg], _opts: CallOptions) -> Eval {
@@ -790,22 +801,48 @@ async fn imprint_capture_filters_and_restore_replays() {
     assert_eq!(snapshot.local_storage.len(), 2);
     assert_eq!(snapshot.session_storage.len(), 1);
     assert_eq!(snapshot.origins, ["https://app.example.com"]);
+    let evaluations = driver.evaluations();
+    assert_eq!(evaluations.len(), 1, "capture reads storage exactly once");
+    assert_eq!(evaluations[0].0.world, World::Isolated, "capture runs in the isolated world, not the page's");
 
     let all = rowse::capture_imprint(&*driver, &[]).await.unwrap();
     assert_eq!(all.cookies.len(), 3);
     assert_eq!(all.origins, ["https://app.example.com"], "main frame origin when no filter is given");
 
+    // A filter that excludes the tab's own origin is refused BEFORE storage is read (no silent partial capture).
+    let before = driver.evaluations().len();
+    let err = rowse::capture_imprint(&*driver, &["https://other.example".into()]).await.unwrap_err().to_string();
+    assert!(err.contains("scope") && err.contains("outside"), "{err}");
+    assert_eq!(driver.evaluations().len(), before, "an out-of-scope capture must not read storage");
+
     let clone = FakeDriver::new(json!([]), HashMap::new());
     rowse::set_imprint_cookies(&*clone, &snapshot.cookies).await.unwrap();
     assert_eq!(clone.set_cookies.lock().unwrap().len(), 2);
     assert_eq!(clone.calls("Storage.setCookies").len(), 1);
+    // Expired cookies are dropped at restore time: a snapshot can outlive its cookies.
+    rowse::set_imprint_cookies(&*clone, &[json!({ "name": "old", "value": "x", "domain": "example.com", "expires": 1.0 })]).await.unwrap();
+    assert_eq!(clone.set_cookies.lock().unwrap().len(), 2, "an expired cookie is never set");
+    assert_eq!(clone.calls("Storage.setCookies").len(), 1, "nothing to set means no protocol call");
+
     rowse::restore_imprint_storage(&*clone, &snapshot).await.unwrap();
-    let evaluations = clone.calls("Runtime.evaluate");
+    let evaluations = clone.evaluations();
     assert_eq!(evaluations.len(), 1);
-    let expression = evaluations[0]["expression"].as_str().unwrap();
+    assert_eq!(evaluations[0].0.world, World::Isolated, "restore runs in the isolated world too");
+    let expression = &evaluations[0].1;
     assert!(expression.contains("localStorage.setItem") && expression.contains("sessionStorage.setItem"), "{expression}");
     assert!(expression.contains("CANARY_TOKEN"), "the restore expression carries the pairs (JSON-injected): {expression}");
     rowse::wait_ready(&*clone, std::time::Duration::from_secs(1)).await.unwrap();
+}
+
+#[tokio::test]
+async fn imprint_restore_refuses_a_foreign_origin() {
+    let driver = ax_driver();
+    let mut snapshot = rowse::capture_imprint(&*driver, &[]).await.unwrap();
+    snapshot.origins = vec!["https://evil.example".into()];
+    let before = driver.evaluations().len();
+    let err = rowse::restore_imprint_storage(&*driver, &snapshot).await.unwrap_err().to_string();
+    assert!(err.contains("scope"), "{err}");
+    assert_eq!(driver.evaluations().len(), before, "storage is never restored on a foreign origin");
 }
 
 #[tokio::test]
