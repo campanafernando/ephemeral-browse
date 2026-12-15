@@ -4,10 +4,14 @@
 > (1) `rust-research-report.md` — styleguides, paralelismo pesado, Rust no browser (fases 1–5);
 > (2) `stream-research.md` — transporte de render/input e HumanControl nativo;
 > (3) `rust-engines-research.md` — engines/FFI/automação/headless;
-> (4) `rust-style-streaming-research.md` — style/API, streaming/backpressure, CPU-bound, memória/zero-copy.
-> Notas consolidadas neste conjunto: `RUST-ENGINES.md`, `RUST-STYLE-STREAMING.md`;
+> (4) `rust-style-streaming-research.md` — style/API, streaming/backpressure, CPU-bound, memória/zero-copy;
+> (5) `rust-perf-lowlevel-research.md` — perf extrema/layout/baixo nível (código @ `6610597`);
+> (6) `rust-llm-agents-research.md` — Rust+LLMs/agentes/MCP/tokens/credenciais (código @ `6610597`).
+> Notas consolidadas neste conjunto: `RUST-ENGINES.md`, `RUST-STYLE-STREAMING.md`,
+> `RUST-PERF-LOWLEVEL.md`, `RUST-LLM-AGENTS.md`;
 > backlog executável: `RESEARCH-ACTIONS.md`. Base de código verificada:
-> worktree `research-docs` @ `0e3ce14` (merge P0-R4 com lanes p5/hunt/act/imprint).
+> worktree `research-docs` @ `0e3ce14` (merge P0-R4 com lanes p5/hunt/act/imprint);
+> pesquisas 5–6 lidas @ `6610597` (ver §1A) — **nenhum item PF-*/LA-* aplicado**.
 >
 > **Marcadores desta síntese** (uniformes; atenção à remapeação):
 > **[E]** evidência externa/medida em fonte lida · **[C]** código/doc local verificado ·
@@ -53,6 +57,38 @@ Divergências entre pesquisas (resolvidas aqui, não reabertas):
 - **Pin `1.99.1` × MSRV**: P0-R4 pinou toolchain 1.99.1 [C]; (4) observa stable
   1.100.1 em 2026-12-15 e recomenda declarar MSRV em vez de fixar latest [E/P].
   Pendência: declarar `rust-version` e testar nela; o pin atual é provisório (RA-STYLE-01).
+
+## 1A. Pesquisas 5–6 (perf/low-level e LLM/agents/MCP) — consolidadas @ `6610597`
+
+Consolidação `research2-docs` (2026-12-15) das notas [`RUST-PERF-LOWLEVEL.md`](RUST-PERF-LOWLEVEL.md)
+(343 linhas úteis; backlog `PF-*` em `RESEARCH-ACTIONS.md` §6) e
+[`RUST-LLM-AGENTS.md`](RUST-LLM-AGENTS.md) (445 linhas; backlog `LA-*`, spikes S1–S7,
+em §8). Código lido nas duas: `rowser-integration` @ `6610597` [C]; fontes externas
+acessadas em 2026-12-15 nas tabelas §9 das notas [E]. **Status real: nada de PF-*/LA-*
+aplicado, nenhum bench/spike rodado nesta consolidação** — tudo abaixo é decisão/
+proposta [P] sobre [E]/[C] até a medição da própria tarefa.
+
+| Eixo | Achado aplicável ao Rowser | Decisão (não reabrir sem medição) |
+|---|---|---|
+| Perf: gargalo | Piso de `captureScreenshot` ~46 ms p50 e input CDP p50 16,64 ms [E]; HumanControl p95 54–71 ms vs gate 250 ms [C]. Backend Rust/JSON não é o gargalo | Medir antes de trocar: baseline criterion 5 hotspots + histograma p99 (PF-P0-01) e dhat frame/drag/AX (PF-P0-02) precedem alocador/SIMD/unsafe/io_uring |
+| Perf: cópias | Cadeia `text.to_string()` → `Value` parse → `params.cloned()` → base64 decode → `encode_frame` copia JPEG; `broadcast` de `CdpEvent{Value}` clona por subscriber [C] | Cortes seguros sem `unsafe`: PF-P1-01 (parse `&text`/mover `params`), PF-P1-02 (`Arc<Value>` fan-out O(1)), PF-P1-03 (`BytesMut`+prefixo), PF-P1-04 (base64 HITL fora da worker) — cada um com dhat/p99 |
+| Perf: build/alocador | Release já LTO fat+codegen-units 1+panic abort+strip; workspace em `opt-level="z"` (deps quentes em 3) [C]; o gargalo de RSS é o Chrome por Raptor, não o alocador do relay [C] | `opt-level=3` por pacote quente (PF-P1-05) e alocador global (PF-P1-06) só com ≥1,1×/−10% medidos; `Arc<Vec<u8>>` JPEG segue correto, `Bytes` só com fatiamento; `std::simd` nightly em 2026 [E], SIMD custom onde `base64`/`sha2`/`png` já cobrem = desperdício; io_uring bloqueado por seccomp default [E] |
+| LLM/MCP: plataforma | Server próprio stdio 2 eras + skills SEP-2640 + instalador opencode/Claude/Codex já é a superfície única [C]; sem HTTP/OAuth; contagens 35/36 e 47/46 derivadas de código, não `tools/list` real [C] | **Manter o server próprio** (LA-P0-05); Rig/Swarms/`llm` não substituem opencode+FEFO (Rowser é ferramenta MCP, não o loop do agente) [P]. Spikes isolados `rmcp` 3.14.0 (LA-P1-01/S1) e `rust-mcp-sdk` 2.1.1 (LA-P1-02/S2): escolher 0 ou 1 SDK HTTP, nunca os dois, só com paridade LA-P0-04/S7 |
+| LLM/MCP: contrato | `outputSchema=None` em `ax_snapshot`/`vault_fill`/`human_control` [C]; budget `maxTokens*4` chars sem tokenizer [C]; erro tool≠protocol não separado [C] | P0 barato: LA-P0-01 (completar os 3 `outputSchema`), LA-P0-02 (erro tool≠protocol), LA-P0-03 (declarar modelo-alvo + bench S3), LA-P0-04 (conformance S7 + `tools/list` real). Tokenizer real (LA-P1-03) só se erro mediano >15% [P limiar da nota]; `rstructor` só harness derive (LA-P1-04); gateway só multi-provider+redação (LA-P1-05/S6) |
+| LLM/MCP: nunca | LangDB→vLLora ELv2≠OSI, cache semântico incompatível com segredo/dado de página [E]; Candle/mistral.rs são engine de inferência, não browser [E]; sampling/roots/logging deprecated (SEP-2577) [E] | LA-P2-*: nunca furar P6-03, nunca trocar 35 default/flag OFF, nunca chave de provedor LLM em contexto/log, nunca cache semântico com dado de página; Candle/mistral fora do browser sem caso offline medido |
+
+Mapa aplicado × pendente (atualizado; supersede retratos @ `0e3ce14`/`3cc43c1` onde divergirem):
+
+- **Aplicado [C] (manter, conferido nos docs atuais @ `4269f50`/`6610597`):**
+  RA-STREAM-01/02/03/04/06 (`f4312f1`) e RA-STREAM-06 mantido; **RA-STREAM-07 aplicado**
+  (`StreamMetrics`, `1f7f178`); **RA-STREAM-05 parcial** (`browse-cdp` network/console
+  bounded + drop counters; `browse-bidi/src/capture.rs` unbounded segue **pendente**,
+  fora do escopo da lane — não promover a aplicado); P6-01 baseline (`e87932d`).
+- **Pendente PF [P]:** PF-P0-01/02 (baseline+dhat), PF-P1-01..08, PF-P2-01..08 —
+  ver §5 e `RESEARCH-ACTIONS.md` §6. Sobreposições com RA-PERF-01/02/05 fecham com
+  a mesma medição (uma evidência, dois IDs).
+- **Pendente LA [P]:** LA-P0-01..05, LA-P1-01..06 (spikes S1/S2/S4/S5/S6 + tokenizer
+  S3), LA-P2-01..04 (nunca/gatilho externo) — ver §5 e `RESEARCH-ACTIONS.md` §7.
 
 ## 2. Adotar agora (sem medição nova de engine/lib)
 
@@ -133,7 +169,7 @@ Recomendações **já aplicadas no código** (verificação @ `0e3ce14`, [C]):
 | P0-R4 toolchain/rustfmt/lints core | `rust-toolchain.toml` pin 1.99.1, `rustfmt.toml` 160/Max, `[workspace.lints]` core (`correctness`/`suspicious` deny, `await_holding_*` deny, `perf` warn…) nos 13 crates; fmt global | commit `8d88f86`, merge `0e3ce14`; `rust/Cargo.toml`, `rust/rust-toolchain.toml`, `rust/rustfmt.toml` |
 | `rowser-raptor` (P1-06) | ator por Raptor: `mpsc` limitado + `oneshot`, `watch` snapshot/exit, `JoinSet`, cancel pai→filho próprio, zero `Mutex` | `571385d`; `rowser-raptor/src/actor.rs:204-209` |
 | `rowser-pack` (P1-07/P1-13) + soak (P1-12) | semáforos RAII 16/32/128, scheduler `JoinSet`/`Barrier`, `CollectAll`/`FailFast`, timeout/drain, telemetria metadata-only; soak curto + failpoints/supervisor | `1cce7ff`, `84c6133` |
-| `rowser-stream` bounded/latest-only (**mergeado @ `3cc43c1`**) | `FrameHub` `watch` latest-only, saída 32 `try_send`, pointer `mpsc(8)`+`MoveSlot`, ack 8; evolução stream-evolve: pump por deadline, crop real, grace de desconexão, multi-operador busy/resume, notifier webhook, CLI; tool `human_control` atrás da flag (`659309c`) | merge `659309c`/`3cc43c1` (era branch @ `1abf27f`+`86833c0`); RA-STREAM-07 (drop sem contador no frame path) segue **pendente/não verificado** |
+| `rowser-stream` bounded/latest-only (**mergeado @ `3cc43c1`**) | `FrameHub` `watch` latest-only, saída 32 `try_send`, pointer `mpsc(8)`+`MoveSlot`, ack 8; evolução stream-evolve: pump por deadline, crop real, grace de desconexão, multi-operador busy/resume, notifier webhook, CLI; tool `human_control` atrás da flag (`659309c`) | merge `659309c`/`3cc43c1` (era branch @ `1abf27f`+`86833c0`); RA-STREAM-07 depois **aplicado** via `StreamMetrics` (`1f7f178`, ver §1A/§5) |
 | P0-R3 guard | `browse-script` recusa `eval`/`page.evaluate`/`locator.evaluate`/`query` em aba com registry de segredo, antes do attach, sem valor | `8c63bdb` |
 | P1-09 hunt | tool MCP `hunt` atrás de flag sobre o scheduler do pack (validação antes de spawn, cleanup em timeout/partial/failfast) | `26b1b09`, merge `606c540`; `browse-relay/src/rowse.rs` §Hunt |
 | P2 store (P2-06/P2-04) | store de imprint atômico 0600, ciphertext-only, sobrevive a restart com chave; IDB não capturado declarado `PartialCapture` explícito | `c7cd575`, merge `467b61a`; `rowse.rs` imprint store |
@@ -150,13 +186,14 @@ base64 `spawn_blocking` >128 KiB, broadcast 512/256, `max_message_size` 128 MiB,
 `StreamStats`). O soak RSS 2 min sem consumidor **não foi feito**, então o aceite
 numérico de RA-STREAM-02 segue sem medição. Restam pendentes:
 
-6. Eventos `network`/`console` unbounded — `network.rs:462`, `console.rs:76`
-   (conferido @ `3cc43c1`, RA-STREAM-05); engine→host QuickJS unbounded —
-   `host.rs:115` (manter só com cap de bytes/logs); saída WS do relay unbounded —
-   `handshake.rs:340`, `link.rs:434`.
-7. No `rowser-stream` (já mergeado): drop silencioso sem contador no `try_send`
-   de frame — **não verificado/aplicado** (RA-STREAM-07); `encode_frame` segue
-   backlog de medição (RA-PERF-02).
+6. RA-STREAM-05 **parcial** (`1f7f178` @ `4269f50`): eventos `network`/`console`
+   agora bounded em `browse-cdp` com drop counters; resta `browse-bidi/src/capture.rs`
+   unbounded de produção (fora do escopo da lane); engine→host QuickJS unbounded —
+   `host.rs:115` (manter só com cap de bytes/logs); saída WS do relay —
+   `handshake.rs:340`, `link.rs:434` a reauditar por lane RA-STREAM-05 restante.
+7. No `rowser-stream` (já mergeado): raiz de RA-STREAM-07 **aplicada** —
+   `StreamMetrics` conta drops (`1f7f178`), nunca silencioso; `encode_frame` segue
+   backlog de medição (RA-PERF-02 ≡ PF-P1-03).
 
 ### P0 style/lint remanescente **[P]**
 
@@ -173,6 +210,25 @@ numérico de RA-STREAM-02 segue sem medição. Restam pendentes:
 - Rayon/crossbeam/flume: sem bench ≥1,3×; nenhuma dependência adicionada (correto).
 - `MAX_AX_BYTES`/`MAX_AX_NODES` por aba/snapshot e pool de memória RAII: propostos.
 - Criterion baselines (base64, crop JPEG, AX prune, imprint encrypt): propostos.
+
+### Pesquisas 5–6 pendentes — PF/LA **[P]** (nada aplicado @ `6610597`)
+
+- **PF-P0:** baseline criterion 5 hotspots + p99 (PF-P0-01) e dhat frame/drag/AX
+  (PF-P0-02) — sem isto, PF-P1-* não abre. **PF-P1:** cópias do frame
+  (PF-P1-01..04), `opt-level=3` pacote quente (PF-P1-05), alocador global medido
+  (PF-P1-06), layout AX/header (PF-P1-07), caps AX+RAII (PF-P1-08). **PF-P2:**
+  SmallVec/FxHash/sha2-SHA-NI/zerocopy/rkyv/bumpalo/rtrb-memfd/io_uring — só com
+  perfil/gatilho; ver `RESEARCH-ACTIONS.md` §6.
+- **LA-P0:** `outputSchema` em `ax_snapshot`/`vault_fill`/`human_control`
+  (LA-P0-01), erro tool≠protocol (LA-P0-02), modelo-alvo+bench tokenizer S3
+  (LA-P0-03), conformance S7+`tools/list` real (LA-P0-04), guarda server próprio
+  (LA-P0-05). **LA-P1:** spikes `rmcp` S1 (LA-P1-01) e `rust-mcp-sdk` S2
+  (LA-P1-02, escolher ≤1), tokenizer real se erro >15% (LA-P1-03), `rstructor`
+  harness derive (LA-P1-04), gateway só multi-provider+redação (LA-P1-05), fuzz
+  prompt-injection S5 (LA-P1-06). **LA-P2:** nunca Candle/mistral no browser,
+  nunca furar P6-03/trocar default/cache semântico/chave em contexto, nada sobre
+  sampling/roots/logging deprecated, HTTP remoto só com cliente externo+OAuth;
+  ver `RESEARCH-ACTIONS.md` §7.
 
 ### Engines/gate **[P]**
 
@@ -231,7 +287,14 @@ operador/orquestrador antes de virar lint/gate. Nenhum ADR abaixo reabre P6-03.
 - (4) `rust-style-streaming-research.md` §8: Style/API Guidelines, Google Rust
   Style, Tokio streams, Biriukov backpressure, Rayon/crossbeam/flume/bytes docs.rs,
   Dantalion, tokio-tungstenite/hyper, Rust Blog 1.100.1/1.99.x [E].
+- (5) `rust-perf-lowlevel-research.md` §9: Rust Performance Book, Nomicon, UCG,
+  `std::simd` (nightly/#86656), Docker seccomp, cgroup-v2, crates.io/docs.rs pinados
+  2026-12-15, código `browser.rs`/`protocol.rs`/`rowse.rs` @ `6610597` [E/C].
+- (6) `rust-llm-agents-research.md` §7: `rmcp` 3.14.0, `rust-mcp-sdk` 2.1.1, MCP
+  2026-07-28, Rig/Swarms RS, `rstructor`/`schemars`, HF `tokenizers`/`tiktoken-rs`,
+  Candle/mistral.rs, LangDB→vLLora (ELv2) + código MCP/surface/rowse @ `6610597` [E/C].
 
 Verificação local desta consolidação [C]: `git log`/`ls`/`grep` em
-`/tmp/opencode/research-docs` @ `0e3ce14` (linhas e ausências citadas em §4/§5).
-Limitação: nenhum binário, bench ou teste foi rodado nesta lane de documentação.
+`/tmp/opencode/research-docs` @ `0e3ce14` (linhas e ausências citadas em §4/§5);
+pesquisas 5–6 consolidadas na lane `research2-docs` @ `6610597` sem rodar código.
+Limitação: nenhum binário, bench ou teste foi rodado nestas lanes de documentação.

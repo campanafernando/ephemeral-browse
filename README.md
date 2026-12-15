@@ -119,8 +119,11 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
   arquitetura e pendências.
 - Pesquisa consolidada: [`RUST-ENGINES.md`](docs/rowser/RUST-ENGINES.md) (engines/fase 6),
   [`RUST-STYLE-STREAMING.md`](docs/rowser/RUST-STYLE-STREAMING.md) (style/backpressure),
-  [`RESEARCH-SYNTHESIS.md`](docs/rowser/RESEARCH-SYNTHESIS.md) (síntese/ADRs),
-  [`RESEARCH-ACTIONS.md`](docs/rowser/RESEARCH-ACTIONS.md) (backlog RA-* com status aplicado)
+  [`RUST-PERF-LOWLEVEL.md`](docs/rowser/RUST-PERF-LOWLEVEL.md) (perf/low-level, IDs `PF-*`),
+  [`RUST-LLM-AGENTS.md`](docs/rowser/RUST-LLM-AGENTS.md) (LLM/agents/MCP, IDs `LA-*`, spikes S1–S7),
+  [`RESEARCH-SYNTHESIS.md`](docs/rowser/RESEARCH-SYNTHESIS.md) (síntese/ADRs, §1A pesquisas 5–6),
+  [`RESEARCH-ACTIONS.md`](docs/rowser/RESEARCH-ACTIONS.md) (backlog RA-*/PF-*/LA-* com status aplicado;
+  PF/LA nada aplicado @ `6610597`)
   e [`P6-01-HEADLESS-TELLS.md`](docs/rowser/P6-01-HEADLESS-TELLS.md) (baseline de tells).
 - [`docs/rowser/CDP-LIMITS.md`](docs/rowser/CDP-LIMITS.md) — limites medidos do relay/extensão
   (`chrome.debugger`) e a decisão processo-por-Raptor (P1-11); 100 browser-contexts
