@@ -133,7 +133,7 @@ Recomendações **já aplicadas no código** (verificação @ `0e3ce14`, [C]):
 | P0-R4 toolchain/rustfmt/lints core | `rust-toolchain.toml` pin 1.99.1, `rustfmt.toml` 160/Max, `[workspace.lints]` core (`correctness`/`suspicious` deny, `await_holding_*` deny, `perf` warn…) nos 13 crates; fmt global | commit `8d88f86`, merge `0e3ce14`; `rust/Cargo.toml`, `rust/rust-toolchain.toml`, `rust/rustfmt.toml` |
 | `rowser-raptor` (P1-06) | ator por Raptor: `mpsc` limitado + `oneshot`, `watch` snapshot/exit, `JoinSet`, cancel pai→filho próprio, zero `Mutex` | `571385d`; `rowser-raptor/src/actor.rs:204-209` |
 | `rowser-pack` (P1-07/P1-13) + soak (P1-12) | semáforos RAII 16/32/128, scheduler `JoinSet`/`Barrier`, `CollectAll`/`FailFast`, timeout/drain, telemetria metadata-only; soak curto + failpoints/supervisor | `1cce7ff`, `84c6133` |
-| `rowser-stream` bounded/latest-only (**branch separada**) | `FrameHub` `watch` latest-only, saída 32 `try_send`, pointer `mpsc(8)`+`MoveSlot`, ack 8; evolução stream-evolve: pump por deadline, crop real, grace de desconexão, multi-operador busy/resume, notifier webhook, CLI | branch `rowser-stream` @ `1abf27f` (+ evolução sem commit na lane); **não** está em `research-docs` @ `0e3ce14` — merge/integração pendentes |
+| `rowser-stream` bounded/latest-only (**mergeado @ `3cc43c1`**) | `FrameHub` `watch` latest-only, saída 32 `try_send`, pointer `mpsc(8)`+`MoveSlot`, ack 8; evolução stream-evolve: pump por deadline, crop real, grace de desconexão, multi-operador busy/resume, notifier webhook, CLI; tool `human_control` atrás da flag (`659309c`) | merge `659309c`/`3cc43c1` (era branch @ `1abf27f`+`86833c0`); RA-STREAM-07 (drop sem contador no frame path) segue **pendente/não verificado** |
 | P0-R3 guard | `browse-script` recusa `eval`/`page.evaluate`/`locator.evaluate`/`query` em aba com registry de segredo, antes do attach, sem valor | `8c63bdb` |
 | P1-09 hunt | tool MCP `hunt` atrás de flag sobre o scheduler do pack (validação antes de spawn, cleanup em timeout/partial/failfast) | `26b1b09`, merge `606c540`; `browse-relay/src/rowse.rs` §Hunt |
 | P2 store (P2-06/P2-04) | store de imprint atômico 0600, ciphertext-only, sobrevive a restart com chave; IDB não capturado declarado `PartialCapture` explícito | `c7cd575`, merge `467b61a`; `rowse.rs` imprint store |
@@ -144,20 +144,19 @@ Recomendações **já aplicadas no código** (verificação @ `0e3ce14`, [C]):
 
 ### P0 stream/backpressure hardening (caminho CDP) **[P com presença C]**
 
-Verificado @ `0e3ce14` — todos ainda presentes (linhas atuais pós-fmt):
+**Atualização @ `3cc43c1`:** os itens 1–5 foram **aplicados** em `f4312f1`
+(RA-STREAM-01/02/03/04/06: writer bounded 64, fila screencast 2 + ack single task,
+base64 `spawn_blocking` >128 KiB, broadcast 512/256, `max_message_size` 128 MiB,
+`StreamStats`). O soak RSS 2 min sem consumidor **não foi feito**, então o aceite
+numérico de RA-STREAM-02 segue sem medição. Restam pendentes:
 
-1. Writer WS do CDP `mpsc` **unbounded** — `browse-cdp/src/browser.rs:351`.
-2. Screencast frames `mpsc` **unbounded** + `tokio::spawn` por frame para ack +
-   `base64::decode` inline na worker — `browse-cdp/src/screencast.rs:23,41,93`.
-3. `broadcast(8192)`/`(4096)` de `CdpEvent` com `Value` e `broadcast(2048)` de
-   `PageEvent` — `browser.rs:352,737`, `lib.rs:665`; sem teto de bytes por subscriber.
-4. `max_message_size(512 MiB)` permissivo — `browser.rs:345`.
-5. Base64/JPEG de HITL na worker Tokio — `browse-page/src/hitl.rs:363`.
-6. Eventos `network`/`console` unbounded — `network.rs:462`, `console.rs:76`;
-   engine→host QuickJS unbounded — `host.rs:115` (manter só com cap de
-   bytes/logs); saída WS do relay unbounded — `handshake.rs:340`, `link.rs:434`.
-7. No protótipo `rowser-stream`: drop silencioso sem contador no `try_send` e
-   `encode_frame` com cópia do JPEG (branch separada — corrigir antes/junto do merge).
+6. Eventos `network`/`console` unbounded — `network.rs:462`, `console.rs:76`
+   (conferido @ `3cc43c1`, RA-STREAM-05); engine→host QuickJS unbounded —
+   `host.rs:115` (manter só com cap de bytes/logs); saída WS do relay unbounded —
+   `handshake.rs:340`, `link.rs:434`.
+7. No `rowser-stream` (já mergeado): drop silencioso sem contador no `try_send`
+   de frame — **não verificado/aplicado** (RA-STREAM-07); `encode_frame` segue
+   backlog de medição (RA-PERF-02).
 
 ### P0 style/lint remanescente **[P]**
 

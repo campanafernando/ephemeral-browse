@@ -26,7 +26,7 @@ atingível; sem corpus, amostra ≥200 sessões. Este doc entrega a sonda reprod
 ## 2. Metodologia
 
 - **Harness:** `rust/crates/browse-cdp/tests/headless_tells.rs` (novo) sobe Chrome headless
-  próprio com `launch_raptor` ([`browser.rs`](../rust/crates/browse-cdp/src/browser.rs) `:116`):
+  próprio com `launch_raptor` ([`browser.rs`](../../rust/crates/browse-cdp/src/browser.rs) `:116`):
   `--headless=new` (`:131`), `--disable-gpu` (`:136`), `--window-size` (`:138`),
   `--no-sandbox` por euid 0 (`:148`), perfil temporário 0700 e endpoint loopback [C]. Nunca usa o
   browser do operador, extensão ou relay vivo.
@@ -165,7 +165,7 @@ curta + decisão. Consolidado da pesquisa de engines em [`RUST-ENGINES.md`](RUST
 |---|---|---|---|
 | S1 | **Obscura** | Baixar release pinada em `/tmp`, subir em fixture local + corpus público pequeno; CDP por socket local | RSS de pico (`/proc`), startup, load; fidelidade vs Chrome pinado (DOM visível, screenshot); `getFullAXTree`/`getPartialAXTree` com `backendDOMNodeId`; `createBrowserContext`; go = paridade de leitura sem erro de desserialização |
 | S2 | **OxiBrowser** | Idem S1 + modo Ghost (`serve --mcp --ghost`) | Mesmos números + `native_observe`/`act`; ownership Ghost (agente bloqueado na posse, snapshot fresco no resume, refs invalidadas); no-go se input/screencast não sustentar drag de fixture |
-| S3 | **Proxy/egresso** Obscura/Oxi | Fixture local HTTP/HTTPS/SOCKS (reusar harness de [`flank_hardening`](../rust/crates/browse-cdp/tests/flank_hardening.rs)) | Egress distinto por contexto/sessão, bypass, 407; WebRTC/DNS = limitação declarada; go = mesmo critério do Raptor atual |
+| S3 | **Proxy/egresso** Obscura/Oxi | Fixture local HTTP/HTTPS/SOCKS (reusar harness de [`flank_hardening`](../../rust/crates/browse-cdp/tests/flank_hardening.rs)) | Egress distinto por contexto/sessão, bypass, 407; WebRTC/DNS = limitação declarada; go = mesmo critério do Raptor atual |
 | S4 | **Servo embedder** mínimo (servoshell/WebView) | Worktree descartável; carregar corpus + teste explícito de challenge Cloudflare | AX via AccessKit (hoje sem iframe/`ActionRequest`); só avança se o critério §4-P1.3 (AX iframe+ação, corpus c/ Cloudflare, licença MPL aceita) for satisfeito |
 | S5 | **Ladybird** alpha | VM/worktree descartável, `--headless`, BiDi básico | Estabilidade no corpus (qualquer crash recorrente = no-go até sair do alpha), process-per-origin desligável, memória |
 | S6 | **Clientes CDP** (chromiumoxide vs chromey mínimo) | Contra o Chrome pinado e contra o parser de S1 | Tempo de build dos tipos gerados, taxa de comandos, handler/backpressure; decisão só para fallback atrás de trait, não para trocar `browse-cdp` |

@@ -2,7 +2,8 @@
 
 > Contrato de superfície para as fases 0–5. **Fase 0 não registra nenhuma tool nova** nem renomeia
 > as 35 atuais (superfície MCP intocada; ver [`MCP.md`](MCP.md)). **Exceção posterior:** a
-> integração registra 10 tools atrás de flag (default OFF) — estado real em “Status de
+> integração registra 11 tools atrás de flag (default OFF: 10 do relay + `vault_totp` da
+> página) — estado real em “Status de
 > implementação” abaixo e em [`INTEGRATION.md`](INTEGRATION.md); o contrato original das seções
 > segue intacto como alvo. Cada seção define alvo,
 > mapeamento 1:1 para a tool atual (ou “novo — fase N”), args, retorno, erros, garantias e exemplo
@@ -30,7 +31,7 @@ Convenções gerais:
 - Toda tool respeita lease (`OPENCODE_BROWSER_LEASE_ENFORCE=write|all`) e registry anti-egresso da
   aba/Raptor quando aplicável.
 
-## Status de implementação (integração @ `82efabb`, 2026-12-15)
+## Status de implementação (integração @ `3cc43c1`, 2026-12-15)
 
 > O contrato abaixo foi **preservado**; esta seção registra o que a integração
 > real (`rowser-integration`, atrás de `OPENCODE_BROWSER_ROWSER_TOOLS=1` /
@@ -42,7 +43,7 @@ Convenções gerais:
 |---|---|---|
 | `spawn_raptor` | Implementado atrás de flag | Um **processo Chromium por Raptor** (não contexto no processo do perfil); retorna `raptor_id` + `tab`; erro tipado `isolated_context_not_available` sem fallback p/ perfil do usuário; Flank com `geolocation`; sem `proxyRef` do vault |
 | `destroy_raptor` | Novo, implementado atrás de flag | Não estava nas 9; encerra abas + processo por `raptor_id` ou `tab` |
-| `hunt` | **Tool MCP não registrada (P1-09 pendente)** | Crate `rowser-pack` entregue (scheduler/`PackLimits`/barreira/CollectAll/FailFast/timeout/telemetria metadata-only, validados com executores fake); falta a tool no relay |
+| `hunt` | Implementado atrás de flag (P1-09, `26b1b09`) | V1 mínimo **sem `steps`/`eval`/JS**: valida antes de spawnar; task só spawna Raptor isolado, abre `url`, reporta url/title e destrói o Raptor; `collectAll`/`failFast`/`barrier`/timeout com cleanup (ver §2, “Implementação atual”) |
 | `navigate` | Existente, sem mudança | Opera na aba Raptor como tool de página comum |
 | `ax_snapshot` | Implementado atrás de flag | Modos `compact`/`aria`/`ax`; **sem `value`** (nunca emitido, nem descendentes textuais de valor); `within`/`diff` não implementados |
 | `act` | Implementado atrás de flag (P3-07) | Por `ref` AX/`backendNodeId` (sem CSS de nome/id, sem JS, sem `secret_ref`); recheck `DOM.describeNode` anti-TOCTOU; texto nunca ecoado; lease gate inclui `act` |
@@ -191,15 +192,22 @@ hunt({ tasks: [ { url: "https://example.com/a" }, { url: "https://example.com/b"
        concurrency: 2, barrier: true })
 ```
 
-**Implementação atual:** a **tool MCP segue não registrada** (P1-09 pendente) —
-não está em `rowse_tools()` nem em `tools()`. A fundação, porém, existe como crate
-`rowser-pack` (P1-07/P1-13, `1cce7ff`): `PackLimits` (semáforos separados
-raptors/contextos/CDP em voo, permits RAII), scheduler sobre `JoinSet`,
-`Hunt::validate` antes de disparar, barreira, `CollectAll`/`FailFast`, timeout
-global que cancela e drena, e telemetria metadata-only (só ids Swarm/outcome/duração,
-sem texto de página/segredo). Evidência: 15 unit + 12 integração, p95 de barrier de 8
-~0,9–1,2 ms (fake, sem Chrome, meta <50 ms). Coordenação via agente hoje continua
-`execute` + `lease`; ligar a tool é o P1-09.
+**Implementação atual (P1-09, `26b1b09`, merge `606c540`):** implementado atrás da
+flag em `rowse_tools()` sobre `rowser-pack`/`rowser-raptor` (P1-06/07/13). Contrato
+real v1 — **diferente do exemplo original acima, que segue preservado como alvo**:
+`tasks` 1..8, cada task só com `id?` (slug; gerado `t1`… se omitido), `url?`
+(http/https/`about:blank`; `javascript:`/`data:`/credencial na URL/`vault://` recusados)
+e `flank?` (mesclado sobre o `flank` global); `concurrency` 1..8 (default 1);
+`mode` `collectAll` (default) | `failFast`; `timeoutSeconds` 1..3600 (default 120);
+`barrier` (default `true`, exige `concurrency >= tasks`). **Sem `eval`/`script`/`steps`/
+`expression`** — recusados explicitamente: hunt v1 não executa JS nem `steps` de tools;
+a task spawna o Raptor isolado, abre a `url`, lê url/title e destrói o Raptor ao terminar.
+Tudo é **validado antes de spawnar qualquer Raptor** (campos desconhecidos, tasks, modos,
+flanks, ids em uso). Retorno `{hunt_id, status, mode, concurrency, barrier, results,
+durationMs}`; parciais voltam `ok:false` por task (`collectAll`); `failFast` cancela
+irmãos sem spawnar mais; timeout global cancela e drena — cleanup destrói os Raptors da
+chamada em erro/falha. O `tab` de cada resultado já não existe ao voltar. Scheduler/barreira
+da crate seguem validados com fakes nos testes da crate (p95 barrier 8 ~0,9–1,2 ms, fake).
 
 ---
 
@@ -573,6 +581,16 @@ human_control({ action: "release", challenge_id })
 → { state: "resumed", agent_paused: false, … }
 ```
 
+**Implementação atual:** mergeado na integração @ `3cc43c1` (`659309c`):
+`browse-relay/src/human_control.rs` sobre o crate `rowser-stream` (StreamServer
+loopback `127.0.0.1:0`, pause/resume do lease, crop pixel por `register_tab_cropped`
+quando `region` é dada). O token **nunca** está no output/audit/erro: entrega
+out-of-band via `take_pending_token` (gancho interno de painel/teste, uso único)
+ou `WebhookNotifier` (só metadados). Limites honestos: o gate `GatedTab` cobre a
+superfície semântica, mas `protocol_send` cru e as demais tools do relay **não** são
+bloqueadas pelo lease no dispatch atual; estado em memória; WS/JPEG sem TLS;
+B10 não wired no stream. Ver [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md).
+
 ---
 
 ## 8. `imprint_save`
@@ -628,7 +646,10 @@ original), nonce aleatório de 12 bytes, AAD `{imprint_id}|{origin}|1`, `sha256`
 do ciphertext; retorno confere (`algorithm:"chacha20poly1305"`). Diferenças:
 envelope fica **em memória do processo** (`Mutex<HashMap>`), não em disco —
 restart perde imprints; chave é `OPENCODE_BROWSER_IMPRINT_KEY` (base64, 32
-bytes) ou process-local aleatória; **IndexedDB não é capturado**.
+bytes) ou process-local aleatória; **IndexedDB não é capturado** — a captura declara
+`PartialCapture` explícito (`partial:true`) em vez de cópia silenciosa (P2-04).
+Com env key estável o envelope persiste atômico 0600 só-cifrado (P2-06, `persisted:true`);
+sem ela, só memória do processo (`persisted:false`). Ver [`IMPRINT.md`](IMPRINT.md).
 
 ---
 
@@ -679,7 +700,8 @@ perde). Por clone: processo/perfil novos, cookies via `Storage.setCookies`
 **antes** de navegar, navegação para `url` ou 1ª origem salva, espera
 `readyState==complete` (~10 s), storage restaurado pós-navegação e verificação
 best-effort. `count` default 1, clamp 1..8. Falha em qualquer clone encerra os
-clones da chamada.
+clones da chamada. O lookup também lê o store 0600 quando configurado (P2-06):
+disco presente-mas-corrompido é erro, nunca “não achado”.
 
 **Tools novas fora deste contrato:** `destroy_raptor` (implementada atrás de
 flag; `{raptor_id?|tab?}` → `{destroyed:true, raptor_id, tab}`; encerra abas e o

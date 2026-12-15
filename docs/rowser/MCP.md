@@ -6,8 +6,8 @@
 > tools registradas ainda.
 >
 > **Exceção opt-in (integração):** com `OPENCODE_BROWSER_ROWSER_TOOLS=1` /
-> `ROWSER_TOOLS=1` no processo do relay, 10 tools Rowser entram na superfície
-> (9 do relay, incluindo `human_control`, + `vault_totp` da página; ver §5 e
+> `ROWSER_TOOLS=1` no processo do relay, 11 tools Rowser entram na superfície
+> (10 do relay, incluindo `hunt` e `human_control`, + `vault_totp` da página; ver §5 e
 > [`INTEGRATION.md`](INTEGRATION.md)).
 > **Flag OFF (default): nada muda —
 > 35 tools MCP com Labs off / 36 registradas, como abaixo.**
@@ -89,7 +89,7 @@ Detalhes de args/retornos/erros/garantias/exemplos em [`TOOLS.md`](TOOLS.md).
 | Tool alvo | Tool atual | Status |
 |---|---|---|
 | `spawn_raptor` | `tabs new` + `navigate` (sem isolamento) | implementado atrás de flag (processo isolado) — ver §5 |
-| `hunt` | `execute` + `lease` | **não registrado** — alvo |
+| `hunt` | `rowser-pack`/`rowser-raptor` atrás da flag | implementado atrás de flag (P1-09; v1 sem `steps`/JS) — ver §5 |
 | `navigate` | `navigate` | direto (nome já igual); opera também em aba Raptor |
 | `ax_snapshot` | `snapshot` (DOM/aria) | implementado atrás de flag (`compact`/`aria`/`ax`) |
 | `act` | `click`/`fill`/`type`/`press`/`select`/`hover`/`drag`/`scroll`/`dialog`/`upload` | implementado atrás de flag por `ref`/backendNodeId (P3-07) — ver §5 |
@@ -108,10 +108,11 @@ migração de prompts/automações.
 [`INTEGRATION.md`](INTEGRATION.md).
 
 Com `OPENCODE_BROWSER_ROWSER_TOOLS=1` ou `ROWSER_TOOLS=1` truthy no processo
-que monta as tools, `browse_relay::tools()` anexa 9 tools às 6 do relay (15) e
-`browse::relay::local_tools()` anexa `vault_totp` da página: 10 tools Rowser
-(16 no subconjunto relay/página; total registrado 46; 45 com Labs off, derivado
-de `local_tools()`/`surface.rs`). **Flag OFF
+que monta as tools, `browse_relay::tools()` anexa 10 tools às 6 do relay (16) e
+`browse::relay::local_tools()` anexa `vault_totp` da página: 11 tools Rowser
+(relay 16, página 18+1=19, capture 11, `execute` 1; total registrado 47;
+46 com Labs off, derivado de `local_tools()`/`surface.rs` lidos no código —
+não medido via listagem MCP real). **Flag OFF
 (default): superfície intacta — 6 tools do relay, 35 MCP com Labs off / 36
 registradas.**
 
@@ -121,6 +122,7 @@ registradas.**
 | `destroy_raptor` | Encerra o Raptor (abas + processo) — novo, fora das 9 originais | `plain`, `all` |
 | `ax_snapshot` | Árvore AX via CDP (`compact`/`aria`/`ax`), sem valores de campo | `plain`, `all` |
 | `act` | Ação por `ref` AX/`backendNodeId` (sem CSS/JS/`secret_ref`); recheck anti-TOCTOU; texto nunca ecoado | `plain`, `all` |
+| `hunt` | Onda paralela (1..8 tasks) de Raptors isolados via `rowser-pack`: valida antes de spawnar, sem `eval`/JS/`steps`; cada task abre a `url`, reporta url/title e destrói o Raptor; parciais `ok:false`, `failFast`/timeout com cleanup | `plain`, `all` |
 | `imprint_save` | Snapshot cifrado (cookies + storage) em memória do processo | `plain`, `all` |
 | `imprint_clone` | Clona imprint em Raptors novos isolados | `plain`, `all` |
 | `request_flare` | Pausa humana por aba via `handoff` atual, outcome `resumed`/`timeout`/`cancelled` | `plain`, `all` |
@@ -131,7 +133,11 @@ registradas.**
 
 Superfícies (`surface.rs`): `plain` = tudo menos `execute`; `all` = tudo;
 `execute` = lista fixa (`execute, status, tabs, lease, job_status,
-job_cancel`) — os nomes Rowser **não** aparecem listados nela. A tool MCP `hunt`
-segue **não registrada** (P1-09 pendente; a crate `rowser-pack` já existe). Schemas/retornos/erros de cada tool e pendências
+job_cancel`) — os nomes Rowser **não** aparecem listados nela. A tool `hunt`
+(P1-09) está registrada atrás da flag (`plain`/`all`): args
+`tasks/concurrency/mode/timeoutSeconds/barrier/flank`, validação completa antes
+de spawnar, sem `eval`/`script`/`steps`; retorno
+`{hunt_id, status, mode, concurrency, barrier, results, durationMs}` com
+parciais `ok:false` e cleanup dos Raptors da chamada. Schemas/retornos/erros de cada tool e pendências
 (memória, sem IndexedDB, limites do TOTP, E2E real executado mas não via MCP
 stdio) em [`INTEGRATION.md`](INTEGRATION.md) e [`TOOLS.md`](TOOLS.md).

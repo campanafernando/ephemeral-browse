@@ -8,9 +8,13 @@
 > (`571385d`) e `rowser-pack` (`1cce7ff`), spike de limites CDP P1-11 (`a145376`),
 > `launch_raptor` tipado + Flank geolocation P1-08/P1-10 (`38f9559`), tool `act` P3-07
 > (`0704832`) + lease gate (`48805e8`) e soak curto/failpoints P1-12 (`84c6133`).
-> Sobre essa base entrou o `rowser-stream` (HumanControl/stream, branch `rowser-stream` @
-> `03eec3a`) e a tool `human_control` do relay (`browse-relay/src/human_control.rs`, atrás da
-> mesma flag). **Flag default OFF: a superfície padrão não muda.** Relay vivo,
+> Sobre essa base entraram ainda: P0-R4 core (`8d88f86`, merge `0e3ce14`), tool `hunt`
+> P1-09 (`26b1b09`, merge `606c540`), P2-06/P2-04 (`c7cd575`, merge `467b61a`),
+> P5-02/04/05 (`2b6cc8f`, merge `9584d49`), pesquisa consolidada (`ec84683`),
+> backpressure RA-STREAM (`f4312f1`, merge `6ffbb2e`), baseline P6-01 (`e87932d`,
+> merge `4026300`) e o merge do `rowser-stream` (P0 `1abf27f` + evolução P1 `86833c0`)
+> com a tool `human_control` do relay (`659309c`, merge final `3cc43c1`).
+> **Flag default OFF: a superfície padrão não muda.** Relay vivo,
 > `opencode.json`, OpenBao e painel não foram tocados por esta integração. E2E real
 > executado: ver §7.
 
@@ -28,8 +32,8 @@ OPENCODE_BROWSER_ROWSER_TOOLS=1   # ou ROWSER_TOOLS=1
   (`status, tabs, handoff, demonstrate, settings, lease`,
   `browse-relay/src/tools.rs:728-741`) → total padrão **35 tools MCP com Labs
   off / 36 registradas** (`pdf` Labs off; `execute` conforme superfície).
-- ON: `browse_relay::tools()` anexa as 9 Rowser do relay (6+9=15) e
-  `browse::relay::local_tools()` anexa a `vault_totp` da página (§2) — 10 tools
+- ON: `browse_relay::tools()` anexa as 10 Rowser do relay (6+10=16) e
+  `browse::relay::local_tools()` anexa a `vault_totp` da página (§2) — 11 tools
   Rowser no total. Registro explícito sem env: `browse_relay::rowse_tools()` /
   `browse_page::rowse_tools()` (uso de testes/embedders).
 
@@ -37,17 +41,18 @@ Variáveis relacionadas (todas opcionais, nomes apenas — nunca valores em repo
 
 | Env | Efeito |
 |---|---|
-| `OPENCODE_BROWSER_ROWSER_TOOLS=1` / `ROWSER_TOOLS=1` | Liga as 10 tools Rowser (9 do relay, incluindo `human_control`, + `vault_totp` da página). |
+| `OPENCODE_BROWSER_ROWSER_TOOLS=1` / `ROWSER_TOOLS=1` | Liga as 11 tools Rowser (10 do relay, incluindo `hunt` e `human_control`, + `vault_totp` da página). |
 | `OPENCODE_BROWSER_CHROME` | Executável Chromium explícito do Raptor (ver §3). |
 | `OPENCODE_BROWSER_CHROME_NO_SANDBOX` | Força `--no-sandbox` (também automático com euid 0). |
 | `OPENCODE_BROWSER_IMPRINT_KEY` | Chave base64 de 32 bytes dos imprints (§4); sem ela, chave process-local aleatória. |
 | `OPENCODE_BROWSER_TOOLS=plain\|execute\|all` | Superfície MCP (§6); independente da flag Rowser. |
 
-## 2. Tools novas (9) + `navigate` existente em Raptor
+## 2. Tools novas (10 do relay) + `vault_totp` + `navigate` existente em Raptor
 
-Ordem de `rowse_tools()`:
-`spawn_raptor, destroy_raptor, ax_snapshot, act, imprint_save, imprint_clone, request_flare, vault_fill, human_control`
-(`act` desde P3-07, `0704832`; `human_control` na integração do `rowser-stream`);
+Ordem de `rowse_tools()` (`browse-relay/src/rowse.rs`, conferida no código):
+`spawn_raptor, destroy_raptor, ax_snapshot, act, imprint_save, imprint_clone, request_flare, vault_fill, hunt, human_control`
+(`act` desde P3-07, `0704832`; `hunt` desde P1-09, `26b1b09`; `human_control` na integração
+do `rowser-stream` @ `3cc43c1`);
 `browse_page::rowse_tools()` (`browse-page/src/rowse.rs:53-55`) adiciona
 `vault_totp`.
 
@@ -62,6 +67,7 @@ Ordem de `rowse_tools()`:
 | `request_flare` | `tab!`, `message?`, `timeoutSeconds?` (1..3600, default 600) | `{outcome}` — ver §5 | `tab` ausente; timeout fora da faixa; aba inutilizável |
 | `vault_fill` | mesmos args de `fill_secret` (`tab!`, `secret_ref?`/`ref?`, `target_ref?`/`selector?`, `force?`, `timeout?`) | **idêntico** ao da `fill_secret` delegada | `fill_secret` não registrada no relay; erros herdados de `fill_secret` |
 | `vault_totp` | mesmos args de `fill_secret` | `{ref, target, filled:"[hidden: 6 characters]"}` | seed não-base32/vazia/&lt;128 bits (erro genérico, nada preenchido); `tab`/alvo ausente; erros herdados de `fill_secret` |
+| `hunt` | `tasks!` (1..8; cada uma só `id?`/`url?`/`flank?`), `concurrency?` (1..8, default 1), `mode?` (`collectAll` default \| `failFast`), `timeoutSeconds?` (1..3600, default 120), `barrier?` (default `true`; exige `concurrency >= tasks`), `flank?` global | `{hunt_id, status, mode, concurrency, barrier, results:[{id, raptor_id, tab?, ok, outcome, error, url?, title?, flank?, durationMs}], durationMs}` — parciais com `ok:false` são dado, não erro da tool | campo/`eval`/`script`/`steps`/`expression` ou URL `javascript:`/`data:`/com credencial/`vault://` (recusado na validação, antes de spawnar); id em uso; timeout/fail-fast cancelam e destroem os Raptors da chamada |
 | `human_control` | `action!` (`request\|take_over\|release\|status`), `tab?`, `challenge_id?`, `raptor_id?`/`origin?` (só conferência), `challenge_kind?`, `timeoutSeconds?` (1..300), `region?` | metadata do lease `{challenge_id, state, raptor_id, tab_id, origin, expires_unix, ws_url, view, crop?, agent_paused, token_delivery:"out_of_band"}`; `status` inclui audit | aba não-Raptor/extensão/perfil; `raptor_id`/`origin` divergentes da aba; sem aba Raptor navegada; lease já ativo (`busy`); challenge inexistente/terminal |
 
 `flank` (compartilhado por `spawn_raptor`/`imprint_clone`): `{proxy?, proxyBypassList?,
@@ -84,7 +90,7 @@ processo Chromium próprio do Raptor, não a extensão/perfil do operador.
 | Alvo | Estado na integração |
 |---|---|
 | `spawn_raptor` | Implementado (processo isolado por Raptor, §3) |
-| `hunt` | **Tool MCP não registrada (P1-09 pendente)** — crate `rowser-pack` entregue (scheduler/barreira/limites/telemetria, executores fake nos testes); contrato mantido como alvo |
+| `hunt` | Implementado atrás de flag (P1-09, `26b1b09`): valida tudo antes de spawnar, sem `eval`/JS/`steps`; cada task só spawna o Raptor, abre `url` e reporta url/title; cleanup destrói os Raptors da chamada (§3) |
 | `navigate` | Direto — tool existente, opera na aba Raptor |
 | `ax_snapshot` | Implementado (`compact`/`aria`/`ax`) |
 | `act` | Implementado atrás de flag, por `ref`/backendNodeId (§3) |
@@ -153,9 +159,9 @@ agente ──► qualquer tool com {tab} ──► CdpTabDriver dessa aba (proto
 
 ### Crates `rowser-raptor` (P1-06) e `rowser-pack` (P1-07/P1-13/P1-12)
 
-Crates de biblioteca no workspace (`rust/crates/rowser-raptor/`, `rust/crates/rowser-pack/`),
-**sem tool MCP própria**: são a fundação do futuro `hunt` (P1-09), não o caminho atual
-do `spawn_raptor` (que usa `launch_raptor` direto).
+Crates de biblioteca no workspace (`rust/crates/rowser-raptor/`, `rust/crates/rowser-pack/`):
+são a fundação do `hunt` (P1-09, tool registrada atrás da flag sobre elas — §2/§3);
+o `spawn_raptor` isolado continua usando `launch_raptor` direto.
 
 - `rowser-raptor` (`571385d`): ator por Raptor — estados
   `Ready/Busy/PausedForHuman/Failed/Closed`, canais `mpsc` limitados + `oneshot`
@@ -181,6 +187,27 @@ do `spawn_raptor` (que usa `launch_raptor` direto).
   driver falha sem zumbi/perfil e relaunch substituto funciona. Honestidade: o soak de
   1 h não foi rodado, kill+supervisor foram provados em metades separadas (pack não
   depende de browse-cdp) e 100 targets ≠ `createBrowserContext` (processo-por-Raptor).
+
+### `hunt` (P1-09, `26b1b09`; merge `606c540`)
+
+- Contrato v1 mínimo e sem JS: cada task só tem `id?` (slug, gerado `t1`… quando omitido),
+  `url?` (http/https ou `about:blank`; `javascript:`/`data:`/URL com credencial/`vault://`
+  recusados) e `flank?` (mesclado sobre o `flank` global). Campos `eval`/`script`/`steps`/
+  `expression` — e qualquer campo fora de `tasks/concurrency/mode/timeoutSeconds/barrier/flank`
+  — são recusados na validação.
+- **Validação antes de spawnar:** tasks 1..8 (`MAX_HUNT_TASKS=8`), `concurrency` 1..8
+  (default 1), `mode` `collectAll` (default) ou `failFast`, `timeoutSeconds` 1..3600
+  (default 120), `barrier` default `true` exigindo `concurrency >= tasks`, ids/flanks/URLs.
+  Inválido → erro antes de existir qualquer Raptor/processo/aba.
+- Execução sobre `rowser-pack`/`rowser-raptor` (limites RAII; semáforos raptors/contextos/CDP):
+  cada task spawna seu Raptor isolado, abre a `url`, lê url/title e **destrói o Raptor ao
+  terminar**; `collectAll` devolve parciais `ok:false` por task, `failFast` cancela irmãos e
+  não spawna mais, timeout global cancela e drena. Cleanup remove Raptors da chamada em
+  erro/falha/abort. Retorno `{hunt_id, status, mode, concurrency, barrier, results, durationMs}`
+  (o `tab`/`raptor_id` de cada resultado já não existe ao voltar).
+- Limite honesto: hunt v1 **não** executa `steps` de tools nem percepção/ação dentro da task —
+  é spawn+url+title por Raptor. Quem precisa agir usa as tools granulares na aba retornada
+  por `spawn_raptor` (ou encadeia fora do hunt).
 
 ### `act` (P3-07, `0704832`; lease `48805e8`)
 
@@ -222,7 +249,7 @@ do `spawn_raptor` (que usa `launch_raptor` direto).
   parseados (`ax_id`, `rowse.rs:509-515`). `within`/`diff` do contrato
   original **não** estão no schema atual.
 
-## 4. Imprint (cifrado, em memória)
+## 4. Imprint (cifrado; store atômico 0600 quando há chave estável — P2-06)
 
 - Captura (`imprint_save`, só aba direct Raptor): cookies via
   `Storage.getCookies` (fallback `Network.getAllCookies`), filtrados por
@@ -237,8 +264,11 @@ do `spawn_raptor` (que usa `launch_raptor` direto).
 - Chave (32 bytes): env `OPENCODE_BROWSER_IMPRINT_KEY` (base64; erro sem vazar
   valor se não decodificar para 32 bytes) **ou** chave aleatória process-local
   (perdida no restart — os envelopes também são process-local).
-- Store: `Mutex<HashMap<imprint_id, envelope>>` **em memória do processo**.
-  Restart perde imprints e clones; não há persistência em disco nesta entrega.
+- Store (P2-06, `c7cd575`): com `OPENCODE_BROWSER_IMPRINT_KEY` (base64/32B) definida,
+  persiste em disco **atômico e cifrado** (temp 0600 + rename + `chmod 0600`, caps de
+  bytes/entradas/arquivos; só ciphertext+sha256+metadados); sobrevive a restart com a
+  mesma chave+dir (`persisted:true`). Sem a env key, chave process-local e store só em
+  memória (`persisted:false`, restart perde — detalhe em [`IMPRINT.md`](IMPRINT.md)).
 - Decifra fail-closed: versão ≠1, `sha256` divergente, nonce/AAD/ciphertext
   adulterados ou chave errada → erro, sem estado.
 - Clone (`imprint_clone`): por clone, novo processo/perfil; cookies via
@@ -247,8 +277,9 @@ do `spawn_raptor` (que usa `launch_raptor` direto).
   storage via `Runtime.evaluate` (pares injetados como JSON, sem splice de
   string); verificação pós-restore best-effort. Falha em qualquer clone
   encerra todos os clones spawnados na chamada.
-- Fora do escopo atual: **IndexedDB não é capturado** (só cookies + storage);
-  AAD usa uma origem por envelope.
+- Fora do escopo atual: **IndexedDB não é capturado** — a captura declara
+  `PartialCapture` explícito (`partial:true`/`capture`) em vez de fingir cópia completa
+  (P2-04, `c7cd575`); AAD usa uma origem por envelope.
 
 ## 5. Flare e Vault
 
@@ -314,12 +345,12 @@ do `spawn_raptor` (que usa `launch_raptor` direto).
 | Flag | Relay/page com Rowser | Total registrado | Labs off |
 |---|---|---|---|
 | OFF (default) | 6 relay (nenhuma Rowser) | 36 | **35** |
-| ON | 16 (6 relay + 9 Rowser do relay, incluindo `human_control` + 1 Rowser da página: `vault_totp`) | 46 | 45 (derivado) |
+| ON | 16 (6 relay + 10 Rowser do relay, incluindo `hunt` e `human_control`) + 1 Rowser da página (`vault_totp`) = 11 Rowser | 47 | 46 (derivado) |
 
-Contagem ON **derivada** de `local_tools()` (`browse_relay::tools()` +
-`browse_page::tools()` + `browse_page::rowse_tools()` quando a flag está on) e
-de `surface.rs`; não é listagem MCP medida. O total OFF (36/35) é o mesmo do
-resto dos docs.
+Contagem ON **derivada** de `local_tools()` (`browse/src/relay.rs`:
+`browse_relay::tools()` 6 + `rowse_tools()` 10 quando a flag está on, `browse_page::tools()`
+18 + `browse_page::rowse_tools()` 1, `browse_capture::tools()` 11, `execute` 1) e de
+`surface.rs`; não é listagem MCP medida. O total OFF (36/35) é o mesmo do resto dos docs.
 
 Superfícies (`browse-relay/src/surface.rs`): `plain` = tudo menos `execute`
 (OpenCode default — inclui os nomes Rowser com a flag ON); `all` = tudo;
@@ -342,7 +373,7 @@ Rodar de `rust/` (variáveis de ambiente de build conforme cada relatório):
 | `cargo test -p rowser-pack --features fail --test soak --locked -- --test-threads=1` | 7 passed — soak curto (3 s) flat + failpoints/supervisor (P1-12); soak de 1 h **não** rodado |
 | `cargo test -p browse-cdp --test context_lifecycle --locked -- --test-threads=1` | 2 passed — 100 create/dispose volta ao baseline; kill de Chrome real → driver falha sem zumbi, relaunch ok |
 | `cargo test -p browse-cdp --test raptor_flank --locked -- --test-threads=1` | 4 passed — TZ/locale/UA/viewport/geo por Raptor (Chrome real) |
-| `cargo test -p browse-relay --test spawn_raptor --locked -- --test-threads=1` | 4 passed — OFF 6 / ON 15+1, erro `isolated_context_not_available`, 2 Raptors reais |
+| `cargo test -p browse-relay --test spawn_raptor --locked -- --test-threads=1` | 4 passed — OFF 6 / ON 16 relay (+`vault_totp` página), erro `isolated_context_not_available`, 2 Raptors reais |
 | `cargo test -p browse-relay --test human_control --locked -- --test-threads=1` | 2 passed — OFF/ON da superfície e E2E real: scope recusado, request→status→WS auth/frame/pong→release, token só out-of-band |
 | `cargo test -p browse-relay --test rowse_act_e2e --locked -- --test-threads=1` | 1 passed — `act` por ref/backend id em Chrome real (P3-07) |
 | `cargo test -p browse-cdp --test raptor --locked -- --test-threads=1` | 6 passed — Chrome real, nível driver (launch/navigate/AX/isolamento/flank/proxy/quit) |
@@ -378,15 +409,16 @@ pressão de memória.
 - **Sem pool multi-contexto compartilhado:** um processo Chromium por Raptor.
   `Target.createBrowserContext` foi provado em protótipo (fase 1) e é recusado
   pela sessão de aba da extensão (P1-11, [`CDP-LIMITS.md`](CDP-LIMITS.md)); não é
-  usado no driver integrado. A crate `rowser-pack` tem scheduler/barreira/Hunt
-  validados com executores **fake** (sem Chrome), mas a tool MCP `hunt` (P1-09)
-  segue **não registrada**.
+  usado no driver integrado. A tool `hunt` (P1-09) está registrada atrás da flag
+  sobre `rowser-pack`/`rowser-raptor` com executores reais de Chrome (§3), mas o
+  v1 não executa `steps`/JS por task — só spawn+url+title+destroy por Raptor.
 - **Sem extensão para Raptor:** o Raptor não usa `chrome.debugger`/extensão;
   é CDP direto do processo próprio (WS local do endpoint DevTools impresso
   pelo Chromium; sem TLS neste canal).
-- **Imprint em memória:** envelopes e chave process-local morrem no restart
-  (com env key a chave sobrevive, o envelope não); **sem IndexedDB**;
-  verificação de clone best-effort; sessão/storage só na origem restaurada.
+- **Imprint:** sem env key o store é em memória e morre no restart; com env key
+  persiste atômico 0600 só-cifrado (P2-06). **Sem IndexedDB real** — `PartialCapture`
+  explícito (P2-04); verificação de clone best-effort; sessão/storage só na origem
+  restaurada.
 - **OOPIF/Flank:** a emulação de Flank é aplicada só à sessão-base da aba;
   filhos OOPIF/workers têm eventos roteados, mas não recebem a emulação — e
   `ax_snapshot` lê a sessão principal (conteúdo OOPIF pode ficar fora, como no

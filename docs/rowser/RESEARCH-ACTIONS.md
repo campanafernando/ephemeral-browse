@@ -18,6 +18,24 @@
 > `cargo test -p <crate> --locked -- --test-threads=1` (Chrome real quando o aceite
 > exigir, via env do harness existente) · sem segredo/PII no diff.
 
+> **Status aplicado medido @ `3cc43c1` (2026-12-15):**
+> - **RA-STREAM-01/02/03/04/06 aplicados** em `f4312f1` (merge `6ffbb2e`): writer WS CDP
+>   bounded (fila 64, timeout tipado), `max_message_size` 128 MiB (era 512 MiB),
+>   screencast latest-only (fila bounded 2, ack em task única), base64 >128 KiB em
+>   `spawn_blocking`, broadcast 512/256 com `Lagged` contado, `StreamStats`.
+>   **Limites:** o soak RSS 2 min sem consumidor (aceite de RA-STREAM-02) **não foi feito**;
+>   RA-STREAM-05 segue **pendente** (`network`/`console` ainda `unbounded_channel` — conferido
+>   no código); RA-STREAM-07 (drop silencioso no `rowser-stream`) **não verificado/não aplicado**
+>   — conferido: `server.rs` descarta falha de `try_send` de frame sem contador.
+> - **RA-STYLE (P0-R4 core) aplicado** em `8d88f86` (merge `0e3ce14`): edition 2024,
+>   toolchain/rustfmt, lints core. **Pendentes** RA-STYLE-01..08: MSRV/`rust-version`,
+>   `pedantic`, `missing_docs`, `unreachable_pub`, `allow_attributes`, `#[non_exhaustive]`,
+>   `# Errors`, auditoria `unwrap`/`expect` (nenhum marcado aplicado sem medição nova).
+> - **RA-ENG-07 (P6-01 baseline) aplicado** em `e87932d`: tells medidos em 1 host Chrome 159
+>   ([`P6-01-HEADLESS-TELLS.md`](P6-01-HEADLESS-TELLS.md)); corpus formal ≥200 sessões
+>   **pendente**; mitigação não aplicada. RA-ENG-01..06/08, RA-PERF-* e RA-P2-* seguem
+>   **pendentes/gatilhos** (§3–§5). **P6-03 intocado** — nada aqui abre o gate da fase 6.
+
 ## 1. P0 — stream/backpressure hardening (caminho CDP)
 
 | ID | Atividade/lane | Escopo/arquivos | Aceite verificável | Teste/medição | E | Risco/gatilho | Pri | Dono/fase |
@@ -28,11 +46,12 @@
 | RA-STREAM-04 | Reduzir `broadcast` e `max_message_size`; contar `Lagged` | `browse-cdp/src/browser.rs:345,352,737`; `lib.rs:665` (`broadcast(2048)`) | capacidades novas justificadas por cálculo de pior caso por tipo de evento no PR; `Lagged` contado/logado, nunca ignorado em silêncio | cálculo anexado (bytes/evento × capacidade × subscribers); teste com subscriber lento e evento grande: memória teto respeitado | M | reduzir demais derruba evento legítimo — separar controle × frame/volume (§3.4 de RUST-STYLE-STREAMING) | P0 | F1 |
 | RA-STREAM-05 | Auditar unbounded restantes | `browse-cdp/src/network.rs:462`, `console.rs:76`; `browse-script/src/host.rs:115`; `browse-relay/src/handshake.rs:340`, `link.rs:434`; `browse-bidi/src/transport.rs`, `capture.rs` (só se produção) | cada canal de produção: bound+política OU razão anti-deadlock documentada com cap de bytes/logs (caso QuickJS host) | grep final sem `unbounded_channel` de produção injustificado; teste: página ruidosa/consumidor lento sem crescimento | M | cap no host QuickJS pode deadlockar thread JS — cap é de conteúdo, reply síncrona preservada | P0 | F1/F3/F5 |
 | RA-STREAM-06 | Caps + métricas de canal | constantes de canal em `browse-cdp`, `browse-relay`, `rowse-stream` (quando mergear) | toda constante de capacidade com comentário de justificativa + `dropped`/`Lagged`/`coalesced` expostos em status/log metadata-only | teste de backpressure do stream: cliente que não acka ⇒ `dropped>0`, input nunca bloqueado por frame (critério já desenhado em stream-research §6) | S | métrica com texto de página/segredo — só contadores e ids | P0 | F1/F4 |
-| RA-STREAM-07 | Drop silencioso no stream (protótipo) | branch `rowser-stream`: `server.rs` `try_send`, `protocol.rs` `encode_frame` | `dropped` contado no evento de status; semântica do ack documentada (auditoria × crédito, ADR-12) | unit/integração no crate `rowser-stream`; teste existente de backpressure verde | S | tocar branch do protótipo antes do merge — coordenar com lane stream-integration (não editar `docs/rowser/HUMAN-CONTROL*`/`STREAM-RESEARCH*` dela) | P0 | F4 |
+| RA-STREAM-07 | Drop silencioso no stream (**pendente — conferido não aplicado @ `3cc43c1`**) | `rowser-stream/src/server.rs` (`try_send` de frame), `protocol.rs` `encode_frame` | `dropped` contado no evento de status; semântica do ack documentada (auditoria × crédito, ADR-12) | unit/integração no crate `rowser-stream`; teste existente de backpressure verde | S | crate já mergeada; drop silencioso segue sem contador no código atual — tratar como pendência aberta, não como feito | P0 | F4 |
 
 Dependência (fora deste backlog, lane própria): merge/integração do `rowser-stream`
-ao relay/MCP atrás de flag. RA-STREAM-06/07 devem aterrissar antes ou junto desse
-merge para o crate não entrar com drop silencioso.
+ao relay/MCP atrás de flag — **feita** @ `659309c`/`3cc43c1`. RA-STREAM-06 aterrissou no
+caminho CDP (`f4312f1`); RA-STREAM-07 **não** aterrissou no crate mergeado (drop de frame
+sem contador) e segue pendente.
 
 ## 2. P0 — style/lint/MSRV (P0-R4 core já feito)
 
@@ -79,7 +98,7 @@ HumanControl, **e** RSS −50% **ou** >100 Raptors/host).
 | RA-ENG-04 (S4) | Servo embedder mínimo | servoshell/WebView em VM/worktree | carrega corpus; AX via AccessKit registrado (sem iframe/ação hoje); teste Cloudflare explícito | tabela vs corpus; só avança se condições Servo de RUST-ENGINES §4-P1.3 forem satisfeitas | M | MPL-2.0 + API volátil — revisão jurídica é parte do aceite | P1 | F6-prep |
 | RA-ENG-05 (S5) | Ladybird alpha headless/BiDi | VM descartável | sem crash no corpus; BiDi básico; processo-por-origem desligável; qualquer crash recorrente = no-go | soak curto do corpus; log de crashes anexado | M | alpha early-adopter — no-go é resultado válido | P1 | F6-prep |
 | RA-ENG-06 (S6) | Clientes CDP chromiumoxide×chromey mínimo | spike atrás de trait, sem trocar `browse-cdp` | tempo de build dos tipos, taxa de comandos, handler/backpressure comparados; decisão só fallback | mesmo Chromium pinado; features além do mínimo desligadas | S | supply surface (cache/firewall/fetcher) — mínimo primeiro | P1 | F1/F6-prep |
-| RA-ENG-07 (P6-01) | Medição formal de tells CDP/headless | desenho (P0) → execução medida | % de sessões bloqueadas por tells e Raptors/host no orçamento, com corpus ≥200 sessões (risco do ROADMAP P6-01) | relatório medido; sem corpus, não abrir número | M | amostra pequena/fixture demais — declarar corpus no relatório | P1 | F6-prep |
+| RA-ENG-07 (P6-01) | **Baseline aplicado; medição formal pendente** | `browse-cdp/tests/headless_tells.rs` + `P6-01-HEADLESS-TELLS.md` (`e87932d`) → corpus formal | % de sessões bloqueadas por tells e Raptors/host no orçamento, com corpus ≥200 sessões (risco do ROADMAP P6-01) — **baseline atual é 1 host Chrome 159, não satisfaz o corpus** | relatório medido; sem corpus, não abrir número | M | amostra pequena/fixture demais — declarar corpus no relatório | P1 | F6-prep |
 | RA-ENG-08 (P6-02) | Comparativo CEF × `//content` × alternativas | documento tipo `ENGINE-EVAL` (só com gatilho 2 medido) | custo build/CI/FTE/binário/licença dos caminhos; CEF obrigatoriamente no comparativo; request contexts/CDP/sandbox medidos na versão pinada | revisão doc com números dos spikes RA-ENG-01..07 | M | abrir sem gatilho 2 = furar o desenho da fase 6; P6-03 continua decisão do operador | P1 | F6-prep |
 
 ## 5. P2 — watchlist, confiança e reavaliação

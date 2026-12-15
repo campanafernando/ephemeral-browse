@@ -1,13 +1,21 @@
 # Rowser — HumanControl (controle humano nativo) — contrato de produto e referência
 
-> **Status real (2026-12-15):** protótipo **P0 + evolução P1** no crate
-> `rust/crates/rowser-stream`, branch `rowser-stream` @ `03eec3a` (P1 `86833c0` sobre o P0
-> `1abf27f`, base `c523906`). Sem deploy e sem tocar o browser vivo; **35 tools MCP e
-> protocolo v3 intactos** na superfície default. A evolução P1 já está no crate: pump de input
-> coalescido com **p95 assertado ≤250 ms** (medido 54–71 ms), graça de desconexão
-> (`human_disconnected`), arbitragem multi-operador (`busy`; resume substitui), pixel-crop
-> (`register_tab_cropped` + `Page.captureScreenshot{clip}`), `WebhookNotifier` e CLI
-> `rowse-stream`. Evidência marcada como **[E]** medida, **[C]** lida no código ou **[P]**
+> **Status real (2026-12-15, pós-merge/evolve/integração):** crate
+> `rust/crates/rowser-stream` **mergeada na integração @ `3cc43c1`** (wire do relay
+> `659309c`; era protótipo P0 `1abf27f` + evolução P1 `86833c0`, base `c523906`) e tool
+> **`human_control` no relay/MCP atrás da flag Rowser**
+> (`browse-relay/src/human_control.rs`). Sem deploy e sem tocar o browser vivo;
+> **35 tools MCP e protocolo v3 intactos** com a flag OFF na superfície default.
+> O que está no crate+relay: pump de input coalescido com **p95 assertado ≤250 ms**
+> (medido 54–71 ms), graça de desconexão (`human_disconnected`/resume), arbitragem
+> multi-operador (`busy`; resume substitui), pixel-crop
+> (`register_tab_cropped` + `Page.captureScreenshot{clip}`), `WebhookNotifier` + CLI
+> `rowse-stream`/`contract_json`, entrega do token **out-of-band**
+> (`take_pending_token`/webhook — nunca no output/audit/erro da tool) e StreamServer
+> loopback. Limites honestos seguem em §13: gate `protocol_send` no dispatch do relay
+> não fechado, token out-of-band sem painel, B10 não wired, estado em memória,
+> WS/JPEG sem TLS (sem WebRTC), OOPIF/IME/touch real não exercitados.
+> Evidência marcada como **[E]** medida, **[C]** lida no código ou **[P]**
 > proposta — o mesmo critério da nota [`STREAM-RESEARCH.md`](STREAM-RESEARCH.md).
 >
 > **Fonte da decisão:** `ADDENDUM-browser-x-brand.md` §7, §7.1 e §7.2 (decisão do operador,
@@ -200,11 +208,11 @@ Fonte: `src/lib.rs`; a API fala só takeover/release.
 
 ## 8. Superfície de produto: SDK, CLI, eventos e webhook
 
-| Peça | Estado no crate (`03eec3a`) | Alvo de produto |
+| Peça | Estado no crate+relay (`3cc43c1`) | Alvo de produto |
 |---|---|---|
 | SDK | não existe | `browser.handoff.request()`, `.takeOver()`, `.release()`, `on("handoff.state")` |
 | CLI | `rowse-stream` (`--version`, `protocol`, `states`, `--help`) | `rowser handoff request|status|release --raptor …` |
-| MCP | tool `human_control {action: request|take_over|release|status}` registrada atrás da flag Rowser (`browse-relay/src/human_control.rs`); `request_flare` segue compatível | superfície `plain`/`all`; painel/UI do operador |
+| MCP | tool `human_control {action: request|take_over|release|status}` registrada atrás da flag Rowser (`browse-relay/src/human_control.rs`, merge `659309c`/`3cc43c1`); `request_flare` segue compatível | superfície `plain`/`all`; painel/UI do operador (entrega do token out-of-band via `take_pending_token`/webhook) |
 | Eventos | `StatusEvent` `protocol:1` no broadcast + repasse ao cliente do challenge; `contract_json` | stream SSE/webhook + eventos versionados (`contract:1`) |
 | Webhook | `WebhookNotifier` opcional (HMAC-SHA256, só metadados, best-effort) | `handoff.requested` / `handoff.resolved` assinados no canal de produto |
 | Notificação | webhook do crate | painel/Telegram/e-mail como canais, sem conteúdo sensível |
@@ -272,7 +280,7 @@ Raptor pausado retoma no release/expiração.
   (cap 10k, em memória), events `start|take_over|auth|resume_auth|release|revoke|fail|expire|
   auth_failed`; sem conteúdo.
 
-## 12. Testes e evidências (P1 `86833c0`)
+## 12. Testes e evidências (P1 `86833c0`, merge `659309c`/`3cc43c1`)
 
 Comandos (cwd `rust/`, `CARGO_TARGET_DIR` próprio, Chrome for Testing 159 via
 `OPENCODE_BROWSER_CHROME`):
@@ -305,7 +313,7 @@ a margem ao gate de 250 ms é ~3,5×. Em container muito carregado a 1ª amostra
 
 ## 13. Limitações e roadmap P1
 
-Limitações do protótipo (todas verificáveis no código/testes):
+Limitações honestas pós-merge (todas verificáveis no código/testes; a integração atrás da flag não removeu estes limites):
 
 - Flush do `up` tem orçamento de 12 dispatches: num cliente grosseiro extremo os últimos ~2/3
   do caminho podem ser percorridos em lotes (o renderer pode coalescer em 1 frame); o ponto
@@ -318,8 +326,9 @@ Limitações do protótipo (todas verificáveis no código/testes):
 - Transporte só WS/JPEG; sem WebRTC/QUIC, gravação/replay ou resize dinâmico de viewport.
 - Sem SDK/UI web/mobile ou acessibilidade; sem mascaramento de pixel de senha revelada (B10 não
   wired no crate).
-- `protocol_send` cru e as tools do relay continuam delegados (a camada relay ainda não fecha
-  o gate no dispatch); `GatedTab` cobre a superfície semântica `TabDriver`.
+- `protocol_send` cru e as tools do relay continuam delegados (a camada relay **ainda não
+  fecha o gate no dispatch**, mesmo com a tool `human_control` wired); `GatedTab` cobre só a
+  superfície semântica `TabDriver`. Pausa do lease ≠ sandbox total do agente.
 - Entrega do token é out-of-band: sem painel integrado, o operador depende do webhook de
   metadata ou do gancho interno `take_pending_token` (o tool nunca devolve o capability).
 - Token/lease/audit em memória: restart perde replay cache e leases; chave HMAC é do chamador

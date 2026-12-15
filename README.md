@@ -25,10 +25,11 @@ Slate · `#94A3B8` Structural Neutral. Material visual original em [`brand/`](br
 - **Segredos cegos**: `fill_secret` / `vault_fill` com ref `vault://browser/<mídia>/<campo>`,
   capability HMAC v1, bind `ref/origin/tab/fh`, replay cache, lease opt-in e guardas de egresso.
 - **HITL**: `handoff` (pausa por aba) + `hitl` (rect/crop/clique) + stream atual.
-  **HumanControl nativo** é protótipo P0/P1 na branch `rowser-stream` @ `03eec3a` (crate
-  `rowser-stream`): take over/release, input CDP completo, token single-use, crop e webhook;
-  a tool `human_control` existe no relay atrás da flag Rowser, sem deploy e sem mudar as
-  35 tools/protocolo v3 com a flag OFF — ver
+  **HumanControl nativo** (crate `rowser-stream`, mergeado na integração @ `3cc43c1`;
+  P1 `86833c0` sobre o P0 `1abf27f`): take over/release, input CDP completo com pump
+  coalescido (p95 medido 54–71 ms, assert ≤250 ms), graça de desconexão
+  (`human_disconnected`/resume), pixel-crop e webhook; a tool `human_control` existe no relay
+  atrás da flag Rowser, sem deploy e sem mudar as 35 tools/protocolo v3 com a flag OFF — ver
   [`docs/rowser/HUMAN-CONTROL.md`](docs/rowser/HUMAN-CONTROL.md).
 - **Isolamento de updates**: o updater **não** consulta o serviço upstream (`anoma.ly` /
   `@opencode/browse`) por padrão. Só há update se `OPENCODE_BROWSER_RELEASE_SERVICE` apontar para um
@@ -41,11 +42,16 @@ nas 35 tools MCP com Labs off / 36 registradas):
 
 ```bash
 OPENCODE_BROWSER_ROWSER_TOOLS=1   # ou ROWSER_TOOLS=1
-rowser serve                      # relay com spawn_raptor, ax_snapshot, act, imprint, flare, human_control, vault_fill, vault_totp…
+rowser serve                      # relay com spawn_raptor, ax_snapshot, act, hunt, imprint, flare, human_control, vault_fill, vault_totp…
 ```
 
-Com a flag: 10 tools Rowser (9 do relay, incl. `act` e `human_control`, + `vault_totp` da
-página) → 46 tools registradas / 45 com Labs off (derivado). `vault_totp` preenche um código
+Com a flag: 11 tools Rowser (10 do relay — `spawn_raptor`, `destroy_raptor`, `ax_snapshot`,
+`act`, `imprint_save`, `imprint_clone`, `request_flare`, `vault_fill`, `hunt`, `human_control`
+— + `vault_totp` da página) → relay 6+10=16, página 18+1=19, capture 11, `execute` 1:
+**47 registradas / 46 com Labs off** (derivado de `local_tools()`/`rowse_tools()` lidos no
+código; não medido via listagem MCP real). `hunt` (P1-09) spawna Raptors paralelos validados
+antes de disparar, sem `eval`/JS/`steps`; `human_control` pede takeover de uma aba Raptor.
+`vault_totp` preenche um código
 TOTP RFC 6238 a partir de uma seed no cofre, com a mesma resolução cega do
 `fill_secret` (saída `[hidden: 6 characters]`). `human_control` faz takeover nativo de uma
 aba Raptor e devolve só metadata: o token vai out-of-band, nunca na saída do tool.
@@ -105,10 +111,16 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
   conhecidos.
 - [`docs/rowser/TOOLS.md`](docs/rowser/TOOLS.md) — contrato das 9 tools-alvo
   (`spawn_raptor`, `hunt`, `navigate`, `ax_snapshot`, `act`, `vault_fill`, `request_flare`,
-  `imprint_save`, `imprint_clone`).
+  `imprint_save`, `imprint_clone`) + `destroy_raptor`, `vault_totp`, `human_control`.
 - [`docs/rowser/BRAND.md`](docs/rowser/BRAND.md) — marca, paleta, tom e glossário.
 - [`docs/rowser/INTEGRATION.md`](docs/rowser/INTEGRATION.md) — integração atrás de flag:
-  como habilitar, contratos das 9 tools, arquitetura e pendências.
+  como habilitar, contratos das tools atrás da flag (`hunt`/`human_control` incluídas),
+  arquitetura e pendências.
+- Pesquisa consolidada: [`RUST-ENGINES.md`](docs/rowser/RUST-ENGINES.md) (engines/fase 6),
+  [`RUST-STYLE-STREAMING.md`](docs/rowser/RUST-STYLE-STREAMING.md) (style/backpressure),
+  [`RESEARCH-SYNTHESIS.md`](docs/rowser/RESEARCH-SYNTHESIS.md) (síntese/ADRs),
+  [`RESEARCH-ACTIONS.md`](docs/rowser/RESEARCH-ACTIONS.md) (backlog RA-* com status aplicado)
+  e [`P6-01-HEADLESS-TELLS.md`](docs/rowser/P6-01-HEADLESS-TELLS.md) (baseline de tells).
 - [`docs/rowser/CDP-LIMITS.md`](docs/rowser/CDP-LIMITS.md) — limites medidos do relay/extensão
   (`chrome.debugger`) e a decisão processo-por-Raptor (P1-11).
 - [`docs/rowser/ROADMAP.md`](docs/rowser/ROADMAP.md) — status real das fases 0–7 e próximos passos.
