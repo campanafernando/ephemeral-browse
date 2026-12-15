@@ -104,6 +104,28 @@ fn flank_string(flank: &Value, key: &str) -> anyhow::Result<Option<String>> {
     }
 }
 
+/// Parses a `flank.geolocation` object: `{latitude, longitude, accuracy?}` validated in one pass.
+fn flank_geolocation(flank: &Value) -> anyhow::Result<Option<browse_cdp::browser::FlankGeolocation>> {
+    let geo = match flank.get("geolocation") {
+        None | Some(Value::Null) => return Ok(None),
+        Some(Value::Object(geo)) => geo,
+        Some(other) => bail!("flank.geolocation must be {{latitude, longitude, accuracy?}}, not {other}"),
+    };
+    let latitude = geo.get("latitude").and_then(Value::as_f64).filter(|value| (-90.0..=90.0).contains(value));
+    let longitude = geo.get("longitude").and_then(Value::as_f64).filter(|value| (-180.0..=180.0).contains(value));
+    let (Some(latitude), Some(longitude)) = (latitude, longitude) else {
+        bail!("flank.geolocation needs latitude (-90 to 90) and longitude (-180 to 180)");
+    };
+    let accuracy = match geo.get("accuracy") {
+        None | Some(Value::Null) => 50.0,
+        Some(value) => value
+            .as_f64()
+            .filter(|meters| *meters >= 0.0)
+            .ok_or_else(|| anyhow!("flank.geolocation.accuracy must be a non-negative number of meters"))?,
+    };
+    Ok(Some(browse_cdp::browser::FlankGeolocation { latitude, longitude, accuracy }))
+}
+
 /// Parses the `flank` argument shared by `spawn_raptor` and `imprint_clone`.
 pub fn parse_flank(args: &Value) -> anyhow::Result<browse_cdp::browser::FlankConfig> {
     let flank = match args.get("flank") {
@@ -142,6 +164,7 @@ pub fn parse_flank(args: &Value) -> anyhow::Result<browse_cdp::browser::FlankCon
         locale: flank_string(&flank, "locale")?,
         viewport,
         user_agent: flank_string(&flank, "userAgent")?,
+        geolocation: flank_geolocation(&flank)?,
         executable: None,
     })
 }
@@ -167,6 +190,12 @@ pub fn flank_public(flank: &browse_cdp::browser::FlankConfig) -> Option<Value> {
     if let Some(value) = &flank.user_agent {
         out.insert("userAgent".into(), json!(value));
     }
+    if let Some(value) = &flank.geolocation {
+        out.insert(
+            "geolocation".into(),
+            json!({ "latitude": value.latitude, "longitude": value.longitude, "accuracy": value.accuracy }),
+        );
+    }
     (!out.is_empty()).then_some(Value::Object(out))
 }
 
@@ -181,7 +210,18 @@ fn flank_schema() -> Value {
             "timezone": { "type": "string", "description": "IANA timezone id, e.g. America/Sao_Paulo." },
             "locale": { "type": "string", "description": "Locale, e.g. pt-BR." },
             "viewport": { "anyOf": [{ "type": "object", "properties": { "width": { "type": "integer", "minimum": 1 }, "height": { "type": "integer", "minimum": 1 } }, "required": ["width", "height"] }, { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "maxItems": 2 }] },
-            "userAgent": { "type": "string" }
+            "userAgent": { "type": "string" },
+            "geolocation": {
+                "type": "object",
+                "description": "Coordinates this Raptor reports to navigator.geolocation (granted inside the Raptor's own process only).",
+                "additionalProperties": false,
+                "properties": {
+                    "latitude": { "type": "number", "minimum": -90, "maximum": 90 },
+                    "longitude": { "type": "number", "minimum": -180, "maximum": 180 },
+                    "accuracy": { "type": "number", "minimum": 0, "description": "Meters; defaults to 50." }
+                },
+                "required": ["latitude", "longitude"]
+            }
         }
     })
 }
@@ -243,9 +283,15 @@ async fn spawn_raptor_inner(
     if raptor_id_taken(relay, raptor_id) {
         bail!("raptor id `{raptor_id}` is already in use; pick another id or destroy the existing Raptor first");
     }
-    let driver = browse_cdp::browser::launch_raptor(flank)
-        .await
-        .map_err(|error| anyhow!("couldn't launch a Rowser Raptor: {error}"))?;
+    // A Raptor is only ever its own headless process and profile: a launch failure is reported as
+    // `isolated_context_not_available` and never retried against the user's profile/extension.
+    let driver = browse_cdp::browser::launch_raptor(flank.clone()).await.map_err(|error| {
+        anyhow!(
+            "couldn't launch an isolated Rowser Raptor ({}): {} — no Raptor tab was opened, and Rowser never falls back to the user's browser profile",
+            error.code(),
+            error.detail()
+        )
+    })?;
     let entry = relay
         .register_driver(driver, format!("driver:cdp:{raptor_id}"), "Rowser Raptor".into(), None, None, true)
         .await
@@ -298,7 +344,7 @@ impl Tool for SpawnRaptorTool {
         properties.insert("flank".into(), flank_schema());
         ToolSpec {
             name: "spawn_raptor".into(),
-            description: "Launch a fresh isolated headless Rowser Raptor (its own Chromium process and profile) and open its first tab. Returns {raptor_id, tab, url, title?, status: \"ready\", group?, flank?}; a configured proxy is only ever reported as \"configured\". Use the returned tab with every other tool, and destroy_raptor when done.".into(),
+            description: "Launch a fresh isolated headless Rowser Raptor (its own Chromium process and profile) and open its first tab. Returns {raptor_id, tab, url, title?, status: \"ready\", group?, flank?}; a configured proxy is only ever reported as \"configured\". If no isolated browser can be started the call fails with `isolated_context_not_available` and never opens a tab in your own browser. Use the returned tab with every other tool, and destroy_raptor when done.".into(),
             input_schema: object(Value::Object(properties), &[]),
             output_schema: Some(browse_core::output_schema(
                 json!({

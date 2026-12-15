@@ -1,5 +1,5 @@
 //! Rowser tools behind the flag, against fake `Browser`/`TabDriver` doubles: no Chrome, no relay process.
-//! Real Raptor launching is exercised only after the `browse_cdp::launch_raptor` engine lands (I1 merge).
+//! Real headless Raptor launching lives in `spawn_raptor.rs` and `rowse_e2e.rs`.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -430,6 +430,34 @@ fn flank_public_never_echoes_the_proxy() {
     assert_eq!(rowse::parse_flank(&args).unwrap().viewport, Some((1024, 768)));
     assert!(rowse::parse_flank(&json!({ "flank": { "viewport": [0, 10] } })).is_err());
     assert!(rowse::parse_flank(&json!({ "flank": "nope" })).is_err());
+}
+
+#[test]
+fn flank_geolocation_parses_validates_and_is_reported_publicly() {
+    let args = json!({ "flank": { "geolocation": { "latitude": -23.55052, "longitude": -46.633308 } } });
+    let flank = rowse::parse_flank(&args).unwrap();
+    let geo = flank.geolocation.expect("geolocation parsed");
+    assert_eq!((geo.latitude, geo.longitude, geo.accuracy), (-23.55052, -46.633308, 50.0));
+    let public = rowse::flank_public(&flank).unwrap();
+    assert_eq!(public["geolocation"]["latitude"], json!(-23.55052));
+    assert_eq!(public["geolocation"]["longitude"], json!(-46.633308));
+    assert_eq!(public["geolocation"]["accuracy"], json!(50.0));
+
+    let args = json!({ "flank": { "geolocation": { "latitude": 90.0, "longitude": -180.0, "accuracy": 0 } } });
+    let flank = rowse::parse_flank(&args).unwrap();
+    assert_eq!(flank.geolocation.map(|geo| (geo.latitude, geo.longitude, geo.accuracy)), Some((90.0, -180.0, 0.0)));
+
+    for bad in [
+        json!({ "flank": { "geolocation": { "latitude": 90.5, "longitude": 0 } } }),
+        json!({ "flank": { "geolocation": { "latitude": -90.5, "longitude": 0 } } }),
+        json!({ "flank": { "geolocation": { "latitude": 0, "longitude": 180.5 } } }),
+        json!({ "flank": { "geolocation": { "latitude": 0, "longitude": -180.5 } } }),
+        json!({ "flank": { "geolocation": { "latitude": 0, "longitude": 0, "accuracy": -1 } } }),
+        json!({ "flank": { "geolocation": { "latitude": 0 } } }),
+        json!({ "flank": { "geolocation": [0, 0] } }),
+    ] {
+        assert!(rowse::parse_flank(&bad).is_err(), "{bad} must be refused");
+    }
 }
 
 #[tokio::test]

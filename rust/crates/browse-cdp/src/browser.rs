@@ -5,6 +5,7 @@
 //! on a Raptor tab.
 
 use std::collections::HashSet;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -41,7 +42,7 @@ const COMMON_CHROME: [&str; 4] = ["google-chrome", "chromium", "chromium-browser
 const DEVTOOLS_PREFIX: &str = "DevTools listening on ";
 
 /// Per-Raptor network/identity isolation (Flank). All fields are optional; defaults are the host profile.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct FlankConfig {
     /// `http://host:port`, `https://host:port` or `socks5://host:port` for the browser's `--proxy-server`.
     pub proxy: Option<String>,
@@ -55,14 +56,68 @@ pub struct FlankConfig {
     pub viewport: Option<(u32, u32)>,
     /// User-Agent applied with `Emulation.setUserAgentOverride`.
     pub user_agent: Option<String>,
+    /// Geolocation this Raptor reports; granted inside the Raptor's own process, never the user's browser.
+    pub geolocation: Option<FlankGeolocation>,
     /// Optional explicit Chromium/Chrome executable; otherwise `OPENCODE_BROWSER_CHROME`, then common paths.
     pub executable: Option<PathBuf>,
 }
 
+/// The coordinates one Raptor reports through `navigator.geolocation` (Flank).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlankGeolocation {
+    /// Latitude in degrees, `-90..=90`.
+    pub latitude: f64,
+    /// Longitude in degrees, `-180..=180`.
+    pub longitude: f64,
+    /// Accuracy in meters, `>= 0`.
+    pub accuracy: f64,
+}
+
+/// The stable code every Raptor launch failure carries: no real isolated browser (its own headless process and
+/// profile) could be created. The Raptor tools never fall back to the user's profile or extension.
+pub const ISOLATED_CONTEXT_NOT_AVAILABLE: &str = "isolated_context_not_available";
+
+/// A Raptor launch failed before it could produce an isolated browser. Display always starts with
+/// [`ISOLATED_CONTEXT_NOT_AVAILABLE`]; proxy values and URL userinfo are redacted from the detail.
+#[derive(Debug)]
+pub struct IsolatedContextUnavailable {
+    detail: String,
+}
+
+impl IsolatedContextUnavailable {
+    /// A typed launch failure with a human-readable, already redacted detail.
+    pub fn new(detail: impl Into<String>) -> Self {
+        Self { detail: detail.into() }
+    }
+
+    /// The stable machine-readable code (`isolated_context_not_available`).
+    pub fn code(&self) -> &'static str {
+        ISOLATED_CONTEXT_NOT_AVAILABLE
+    }
+
+    /// What failed, with proxy credentials redacted.
+    pub fn detail(&self) -> &str {
+        &self.detail
+    }
+}
+
+impl fmt::Display for IsolatedContextUnavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{ISOLATED_CONTEXT_NOT_AVAILABLE}: {}", self.detail)
+    }
+}
+
+impl std::error::Error for IsolatedContextUnavailable {}
+
 /// Launch a fresh isolated headless Chromium process for one Raptor and return its browser driver.
-pub async fn launch_raptor(flank: FlankConfig) -> anyhow::Result<Arc<dyn BrowserDriver>> {
-    let executable = resolve_executable(&flank)?;
-    let profile = unique_profile_dir()?;
+///
+/// Isolation is mandatory: every Raptor gets its own `--headless=new` process with a unique temporary
+/// `--user-data-dir` (0700) on a loopback-only DevTools socket. There is deliberately no path that opens a tab in
+/// the user's browser/profile or loads its extension; when any step fails the process/profile are torn down and
+/// the error is a typed [`IsolatedContextUnavailable`].
+pub async fn launch_raptor(flank: FlankConfig) -> Result<Arc<dyn BrowserDriver>, IsolatedContextUnavailable> {
+    let executable = resolve_executable(&flank).map_err(|error| unavailable(&flank, error))?;
+    let profile = unique_profile_dir().map_err(|error| unavailable(&flank, format!("creating the Raptor profile: {error}")))?;
     let (width, height) = flank.viewport.unwrap_or(DEFAULT_VIEWPORT);
     let mut command = Command::new(&executable);
     command
@@ -92,19 +147,71 @@ pub async fn launch_raptor(flank: FlankConfig) -> anyhow::Result<Arc<dyn Browser
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    let child = command
-        .spawn()
-        .map_err(|error| anyhow::anyhow!("spawning {}: {error}", executable.display()))?;
+    let child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            remove_profile_blocking(&profile);
+            return Err(unavailable(&flank, format!("spawning {}: {error}", executable.display())));
+        }
+    };
     let mut guard = RaptorGuard { child: Some(child), profile: Some(profile) };
     let stderr = guard
         .child
         .as_mut()
         .and_then(|child| child.stderr.take())
-        .ok_or_else(|| anyhow::anyhow!("Chromium stderr was not piped"))?;
-    let endpoint = read_devtools_url(stderr).await?;
-    let ws = WsConnection::connect(&endpoint).await?;
+        .ok_or_else(|| unavailable(&flank, "Chromium stderr was not piped"))?;
+    let endpoint = read_devtools_url(stderr).await.map_err(|error| unavailable(&flank, error))?;
+    if !is_loopback_devtools(&endpoint) {
+        return Err(unavailable(
+            &flank,
+            format!("the DevTools endpoint {endpoint} is not loopback; refusing an unauthenticated remote socket"),
+        ));
+    }
+    let ws = WsConnection::connect(&endpoint).await.map_err(|error| unavailable(&flank, error))?;
     let (child, profile) = guard.take();
-    RaptorDriver::start(ws, child, profile, flank).await
+    RaptorDriver::start(ws, child, profile, flank.clone()).await.map_err(|error| unavailable(&flank, error))
+}
+
+/// Builds the typed launch failure, redacting the configured proxy and any URL userinfo from `detail`.
+fn unavailable(flank: &FlankConfig, detail: impl fmt::Display) -> IsolatedContextUnavailable {
+    IsolatedContextUnavailable::new(redact(&detail.to_string(), flank.proxy.as_deref()))
+}
+
+/// Removes the configured proxy value and any `scheme://user:password@host` userinfo from an error detail.
+fn redact(detail: &str, proxy: Option<&str>) -> String {
+    let exact = match proxy.filter(|proxy| !proxy.is_empty()) {
+        Some(proxy) => detail.replace(proxy, "<proxy>"),
+        None => detail.to_string(),
+    };
+    exact
+        .split_whitespace()
+        .map(|token| match token.find("://") {
+            Some(scheme) => {
+                let start = scheme + 3;
+                let authority_end = token[start..].find('/').map(|offset| start + offset).unwrap_or(token.len());
+                match token[start..authority_end].rfind('@') {
+                    Some(at) if at > 0 => {
+                        let cut = start + at;
+                        format!("{}<redacted>@{}", &token[..start], &token[cut + 1..])
+                    }
+                    _ => token.to_string(),
+                }
+            }
+            None => token.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Chromium's DevTools socket has no authentication, so the driver only accepts a loopback endpoint.
+fn is_loopback_devtools(endpoint: &str) -> bool {
+    let Some(rest) = endpoint.strip_prefix("ws://") else { return false };
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = match authority.strip_prefix('[').and_then(|rest| rest.split_once(']')) {
+        Some((host, _)) => host,
+        None => authority.split(':').next().unwrap_or_default(),
+    };
+    matches!(host, "127.0.0.1" | "localhost" | "::1")
 }
 
 /// Kills the process and removes its profile unless the launch handed both to the driver.
@@ -172,16 +279,37 @@ fn no_sandbox() -> bool {
     unsafe { libc::geteuid() == 0 }
 }
 
-fn unique_profile_dir() -> anyhow::Result<PathBuf> {
+fn unique_profile_dir() -> std::io::Result<PathBuf> {
     static NEXT: AtomicI64 = AtomicI64::new(0);
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or_default();
-    let dir = std::env::temp_dir().join(format!(
-        "rowse-raptor-{}-{nanos}-{}",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    std::fs::create_dir_all(&dir).map_err(|error| anyhow::anyhow!("creating the Raptor profile {}: {error}", dir.display()))?;
-    Ok(dir)
+    for _ in 0..8 {
+        let dir = std::env::temp_dir().join(format!(
+            "rowse-raptor-{}-{nanos}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {
+                restrict_profile(&dir)?;
+                return Ok(dir);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "no unique Raptor profile directory could be created"))
+}
+
+/// A Raptor profile holds cookies and storage: keep it private to this process.
+#[cfg(unix)]
+fn restrict_profile(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))
+}
+
+#[cfg(not(unix))]
+fn restrict_profile(_dir: &Path) -> std::io::Result<()> {
+    Ok(())
 }
 
 /// Reads Chromium's stderr until it prints the DevTools endpoint, then keeps draining it so the pipe never fills.
@@ -521,6 +649,22 @@ async fn apply_flank(ws: &WsConnection, session: &str, flank: &FlankConfig, defa
         )
         .await?;
     }
+    if let Some(geolocation) = &flank.geolocation {
+        // `setGeolocationOverride` only supplies coordinates; the site still needs the permission, and a Raptor
+        // process is dedicated to one identity, so the grant is scoped to that whole process (never the user's
+        // browser or another Raptor's process). Headless Chrome would otherwise deny the prompt.
+        ws.send("Browser.grantPermissions", json!({ "permissions": ["geolocation"] }), None).await?;
+        ws.send(
+            "Emulation.setGeolocationOverride",
+            json!({
+                "latitude": geolocation.latitude,
+                "longitude": geolocation.longitude,
+                "accuracy": geolocation.accuracy,
+            }),
+            Some(session),
+        )
+        .await?;
+    }
     Ok(())
 }
 
@@ -710,3 +854,38 @@ impl Cdp for TargetCdp {
         self.subscribe()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn isolated_context_error_is_typed_and_hides_proxy_credentials() {
+        let error = IsolatedContextUnavailable::new("spawning /usr/bin/chrome: No such file or directory");
+        assert_eq!(error.code(), "isolated_context_not_available");
+        assert!(error.to_string().starts_with("isolated_context_not_available: "), "{error}");
+
+        let flank = FlankConfig { proxy: Some("http://user:sup3rsecret@proxy.example:8080".into()), ..Default::default() };
+        let detail = redact("Chromium refused http://user:sup3rsecret@proxy.example:8080 for this Raptor", flank.proxy.as_deref());
+        assert!(!detail.contains("sup3rsecret") && !detail.contains("user:"), "proxy credentials leaked: {detail}");
+        assert!(detail.contains("<proxy>"), "{detail}");
+
+        let scrubbed = redact("connecting to ws://operator:hunter2@example.test:9 failed", None);
+        assert!(!scrubbed.contains("hunter2") && scrubbed.contains("<redacted>@"), "{scrubbed}");
+        assert_eq!(redact("plain detail", None), "plain detail");
+        assert_eq!(redact("opened https://example.test/u@x", None), "opened https://example.test/u@x");
+    }
+
+    #[test]
+    fn devtools_endpoint_must_stay_on_loopback() {
+        assert!(is_loopback_devtools("ws://127.0.0.1:9222/devtools/browser/abc"));
+        assert!(is_loopback_devtools("ws://localhost:9222/devtools/browser/abc"));
+        assert!(is_loopback_devtools("ws://[::1]:9222/devtools/browser/abc"));
+        assert!(!is_loopback_devtools("ws://192.0.2.1:9222/devtools/browser/abc"));
+        assert!(!is_loopback_devtools("ws://0.0.0.0:9222/devtools/browser/abc"));
+        assert!(!is_loopback_devtools("wss://127.0.0.1:9222/devtools/browser/abc"));
+        assert!(!is_loopback_devtools("http://127.0.0.1:9222/devtools/browser/abc"));
+        assert!(!is_loopback_devtools(""));
+    }
+}
+
