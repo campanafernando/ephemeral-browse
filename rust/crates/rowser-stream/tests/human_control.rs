@@ -1,5 +1,6 @@
-//! P0 tests 1-4: state machine, token security, input fidelity, fake-transport backpressure/reconnect.
-//! No Chrome here; the real-browser slider proof lives in `e2e_slider.rs`.
+//! P0/P1 tests: state machine, token security, input fidelity, fake-transport
+//! backpressure/reconnect, pointer pump coalescing, disconnect grace, operator arbitration.
+//! No Chrome here; the real-browser slider/crop proofs live in `e2e_slider.rs`.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -19,7 +20,11 @@ use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 
 fn control(pause_secs: u64) -> Arc<HumanControl> {
-    Arc::new(HumanControl::with_config(
+    control_with_grace(pause_secs, None)
+}
+
+fn control_with_grace(pause_secs: u64, grace: Option<Duration>) -> Arc<HumanControl> {
+    let control = HumanControl::with_config(
         Arc::new(TokenService::new(Arc::new(StreamKey::from_bytes(
             [11u8; 32],
         )))),
@@ -27,7 +32,11 @@ fn control(pause_secs: u64) -> Arc<HumanControl> {
             pause_timeout: Duration::from_secs(pause_secs),
             resume_ttl: Duration::from_secs(120),
         },
-    ))
+    );
+    Arc::new(match grace {
+        Some(grace) => control.with_disconnect_grace(grace),
+        None => control,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -61,17 +70,29 @@ enum FakeEvent {
 #[derive(Default)]
 struct FakeInjector {
     events: Mutex<Vec<FakeEvent>>,
+    /// Simulated CDP dispatch cost per pointer event (0 = instant).
+    pointer_delay_ms: u64,
 }
 
 impl FakeInjector {
     fn snapshot(&self) -> Vec<FakeEvent> {
         self.events.lock().unwrap().clone()
     }
+
+    fn pointer_count(&self) -> usize {
+        self.snapshot()
+            .iter()
+            .filter(|event| matches!(event, FakeEvent::Pointer { .. }))
+            .count()
+    }
 }
 
 #[async_trait]
 impl InputInjector for FakeInjector {
     async fn pointer(&self, event: PointerEvent) -> rowser_stream::Result<()> {
+        if self.pointer_delay_ms > 0 {
+            tokio::time::sleep(Duration::from_millis(self.pointer_delay_ms)).await;
+        }
         let fake = match event {
             PointerEvent::Move { x, y, modifiers } => FakeEvent::Pointer {
                 phase: "move".into(),
@@ -416,6 +437,45 @@ async fn connect_auth(addr: std::net::SocketAddr, msg: Value) -> (WsStream, Valu
     (ws, reply)
 }
 
+async fn send_text(ws: &mut WsStream, value: Value) {
+    ws.send(Message::Text(value.to_string().into()))
+        .await
+        .unwrap();
+}
+
+/// Next text JSON message matching `wanted`, skipping frames and status events.
+async fn recv_until(ws: &mut WsStream, what: &str, wanted: impl Fn(&Value) -> bool) -> Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        assert!(!remaining.is_zero(), "timed out waiting for {what}");
+        match tokio::time::timeout(remaining, ws.next()).await {
+            Ok(Some(Ok(Message::Text(text)))) => {
+                let value: Value = serde_json::from_str(&text).expect("json text");
+                if wanted(&value) {
+                    return value;
+                }
+            }
+            Ok(Some(Ok(_))) => continue,
+            other => panic!("waiting for {what}: {other:?}"),
+        }
+    }
+}
+
+async fn wait_for<T>(what: &str, mut probe: impl FnMut() -> Option<T>) -> T {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(value) = probe() {
+            return value;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+}
+
 #[tokio::test]
 async fn fake_transport_frames_input_reconnect_and_no_secret_in_audit() {
     let hc = control(600);
@@ -502,11 +562,6 @@ async fn fake_transport_frames_input_reconnect_and_no_secret_in_audit() {
 
     // Input: pointer drag across the crop-relative display. Server maps client (0..800,0..600)
     // onto crop (100,50,800x600), interpolates the coarse jump, carries button+shift.
-    async fn send_text(ws: &mut WsStream, value: Value) {
-        ws.send(Message::Text(value.to_string().into()))
-            .await
-            .unwrap();
-    }
     send_text(
         &mut ws,
         json!({ "protocol": 1, "type": "pointer", "phase": "down", "x": 0.0, "y": 0.0,
@@ -682,5 +737,471 @@ async fn fake_transport_frames_input_reconnect_and_no_secret_in_audit() {
     assert_eq!(after_release["type"], "error", "{after_release}");
 
     drop(ws2);
+    server.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// P1: pointer pump (coalescing, up not stuck behind the queue)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn pointer_moves_coalesce_and_up_is_not_stuck_behind_queue() {
+    let hc = control(600);
+    let server = Arc::new(StreamServer::new(hc.clone()));
+    let injector = Arc::new(FakeInjector {
+        pointer_delay_ms: 5,
+        ..Default::default()
+    });
+    let hub = FrameHub::manual();
+    let mapping = ViewMapping::new(Crop::viewport(800.0, 600.0), 800.0, 600.0);
+    let take = hc
+        .take_over_for("r1", "t1", "http://o1", "captcha", Duration::from_secs(120))
+        .unwrap();
+    server.register(
+        &take.lease.challenge_id,
+        RegisteredSession::new(injector.clone(), hub, mapping),
+    );
+    let addr = server.bind().await.unwrap();
+    let (mut ws, ok) = connect_auth(
+        addr,
+        json!({ "protocol": 1, "type": "auth", "token": take.token.token() }),
+    )
+    .await;
+    assert_eq!(ok["type"], "auth_ok", "{ok}");
+
+    send_text(
+        &mut ws,
+        json!({ "protocol": 1, "type": "pointer", "phase": "down", "x": 0.0, "y": 100.0,
+                 "client_width": 800.0, "client_height": 600.0, "button": "left", "buttons": 1,
+                 "modifiers": 0, "click_count": 1 }),
+    )
+    .await;
+    let started = tokio::time::Instant::now();
+    for i in 1..=100 {
+        send_text(
+            &mut ws,
+            json!({ "protocol": 1, "type": "pointer", "phase": "move", "x": i as f64 * 4.0, "y": 100.0,
+                     "client_width": 800.0, "client_height": 600.0, "button": "left", "buttons": 1,
+                     "modifiers": 0 }),
+        )
+        .await;
+    }
+    send_text(
+        &mut ws,
+        json!({ "protocol": 1, "type": "pointer", "phase": "up", "x": 400.0, "y": 100.0,
+                 "client_width": 800.0, "client_height": 600.0, "button": "left", "buttons": 0,
+                 "modifiers": 0, "click_count": 1 }),
+    )
+    .await;
+    wait_for("the injected pointerup", || {
+        injector
+            .snapshot()
+            .iter()
+            .rev()
+            .find(|event| matches!(event, FakeEvent::Pointer { phase, .. } if phase == "up"))
+            .cloned()
+    })
+    .await;
+    let elapsed = started.elapsed();
+    let moves = injector
+        .snapshot()
+        .iter()
+        .filter(|event| matches!(event, FakeEvent::Pointer { phase, .. } if phase == "move"))
+        .count();
+    assert!(
+        moves <= 40,
+        "100 queued client moves must coalesce (got {moves})"
+    );
+    assert!(
+        moves >= 8,
+        "continuity survives coalescing: {moves} interpolated moves"
+    );
+    assert!(
+        elapsed < Duration::from_millis(900),
+        "pointerup waited for the whole queue: {elapsed:?}"
+    );
+    let last_up = injector
+        .snapshot()
+        .into_iter()
+        .rev()
+        .find(|event| matches!(event, FakeEvent::Pointer { phase, .. } if phase == "up"))
+        .unwrap();
+    assert!(
+        matches!(
+            last_up,
+            FakeEvent::Pointer {
+                x: 400.0,
+                y: 100.0,
+                ..
+            }
+        ),
+        "up lands exactly on the final point: {last_up:?}"
+    );
+
+    drop(ws);
+    server.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// P1: disconnect grace (resume keeps the lease; no resume -> human_disconnected)
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn disconnect_grace_resume_or_human_disconnected_fallback() {
+    let hc = control_with_grace(600, Some(Duration::from_millis(200)));
+    let sibling = hc
+        .take_over_for(
+            "raptor-b",
+            "tab-b",
+            "http://ob",
+            "captcha",
+            Duration::from_secs(60),
+        )
+        .unwrap();
+    let sibling_id = sibling.lease.challenge_id.clone();
+    let (_sibling_view, _sibling_resume) = hc
+        .authenticate_conn(sibling.token.token(), TokenKind::Auth, "conn-b")
+        .unwrap();
+    let take = hc
+        .take_over_for("r1", "t1", "http://o1", "captcha", Duration::from_secs(60))
+        .unwrap();
+    let challenge_id = take.lease.challenge_id.clone();
+    let (_view, resume) = hc
+        .authenticate_conn(take.token.token(), TokenKind::Auth, "conn-1")
+        .unwrap();
+
+    // Controller drops without release: still human_active inside the grace.
+    let now = rowser_stream::token::unix_now();
+    assert!(
+        hc.note_disconnected_at_ms(&challenge_id, "conn-1", rowser_stream::token::unix_now_ms())
+            .is_some()
+    );
+    assert!(
+        hc.note_disconnected_at_ms(&challenge_id, "conn-1", rowser_stream::token::unix_now_ms())
+            .is_none(),
+        "grace is idempotent"
+    );
+    assert_eq!(hc.expire_due_at(now), 0, "200ms grace not elapsed yet");
+    assert_eq!(
+        hc.state(&challenge_id).unwrap().state,
+        LeaseState::HumanActive
+    );
+
+    // Resume inside the grace: same lease, no new auth token, ticket rotated.
+    let (_view2, resume2) = hc
+        .authenticate_conn_at(resume.token(), TokenKind::Resume, Some("conn-2"), now)
+        .unwrap();
+    assert_ne!(resume.token(), resume2.token());
+    assert_eq!(
+        hc.state(&challenge_id).unwrap().state,
+        LeaseState::HumanActive
+    );
+    assert_eq!(
+        hc.expire_due_at(now + 2),
+        0,
+        "resumed lease no longer expires"
+    );
+
+    // Disconnect again, no resume: after the grace the lease fails with the fallback outcome.
+    let mut events = hc.subscribe();
+    assert!(
+        hc.note_disconnected_at_ms(&challenge_id, "conn-2", rowser_stream::token::unix_now_ms())
+            .is_some()
+    );
+    assert_eq!(hc.expire_due_at(now + 2), 1);
+    let view = hc.state(&challenge_id).unwrap();
+    assert_eq!(view.state, LeaseState::Failed);
+    assert_eq!(view.outcome.as_deref(), Some("human_disconnected"));
+    let mut outcomes = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if event.challenge_id == challenge_id {
+            outcomes.push((event.state, event.outcome));
+        }
+    }
+    assert!(
+        outcomes.contains(&(LeaseState::Failed, Some("human_disconnected".into()))),
+        "{outcomes:?}"
+    );
+
+    // Credentials are dead and the sibling keeps running.
+    assert_eq!(
+        hc.authenticate_conn_at(resume2.token(), TokenKind::Resume, Some("conn-3"), now)
+            .unwrap_err(),
+        StreamError::Revoked
+    );
+    assert_eq!(
+        hc.state(&sibling_id).unwrap().state,
+        LeaseState::HumanActive
+    );
+
+    // Audit carries metadata only.
+    let audit = serde_json::to_string(&hc.audit()).unwrap();
+    assert!(audit.contains("human_disconnected"), "{audit}");
+    assert!(!audit.contains(resume.token()), "{audit}");
+    assert!(!audit.contains(resume2.token()), "{audit}");
+    assert!(!audit.contains(take.token.token()), "{audit}");
+}
+
+// ---------------------------------------------------------------------------
+// P1: multi-operator arbitration (busy, resume replaces, takeover after release)
+// ---------------------------------------------------------------------------
+
+struct OperatorSetup {
+    hc: Arc<HumanControl>,
+    server: Arc<StreamServer>,
+    injector: Arc<FakeInjector>,
+    addr: std::net::SocketAddr,
+    challenge_id: String,
+    auth_token: String,
+}
+
+async fn operator_setup() -> OperatorSetup {
+    let hc = control(600);
+    let server = Arc::new(StreamServer::new(hc.clone()));
+    let injector = Arc::new(FakeInjector::default());
+    let mapping = ViewMapping::new(Crop::viewport(800.0, 600.0), 800.0, 600.0);
+    let take = hc
+        .take_over_for("r1", "t1", "http://o1", "captcha", Duration::from_secs(120))
+        .unwrap();
+    server.register(
+        &take.lease.challenge_id,
+        RegisteredSession::new(injector.clone(), FrameHub::manual(), mapping),
+    );
+    let addr = server.bind().await.unwrap();
+    OperatorSetup {
+        hc,
+        server,
+        injector,
+        addr,
+        challenge_id: take.lease.challenge_id,
+        auth_token: take.token.token().to_string(),
+    }
+}
+
+#[tokio::test]
+async fn second_operator_is_busy_and_resume_replaces_controller() {
+    let setup = operator_setup().await;
+    let expect = TokenExpect::new("r1", "t1", "http://o1", &setup.challenge_id);
+
+    let (mut ws_a, ok_a) = connect_auth(
+        setup.addr,
+        json!({ "protocol": 1, "type": "auth", "token": setup.auth_token }),
+    )
+    .await;
+    assert_eq!(ok_a["type"], "auth_ok", "{ok_a}");
+    let resume_a = ok_a["resume_token"].as_str().unwrap().to_string();
+
+    // A second operator with a fresh, valid auth token: refused busy, token stays unspent.
+    let second = setup
+        .hc
+        .tokens()
+        .issue(
+            TokenKind::Auth,
+            &expect,
+            Duration::from_secs(60),
+            rowser_stream::token::unix_now(),
+        )
+        .expect("mint second auth token");
+    let (_ws_b, busy) = connect_auth(
+        setup.addr,
+        json!({ "protocol": 1, "type": "auth", "token": second.token() }),
+    )
+    .await;
+    assert_eq!(busy["type"], "error", "{busy}");
+    assert_eq!(busy["code"], "busy");
+    let (_ws_b2, busy_again) = connect_auth(
+        setup.addr,
+        json!({ "protocol": 1, "type": "auth", "token": second.token() }),
+    )
+    .await;
+    assert_eq!(
+        busy_again["code"], "busy",
+        "refused before spending the jti: {busy_again}"
+    );
+
+    // A still drives.
+    let before = setup.injector.pointer_count();
+    send_text(
+        &mut ws_a,
+        json!({ "protocol": 1, "type": "pointer", "phase": "move", "x": 100.0, "y": 100.0,
+                 "client_width": 800.0, "client_height": 600.0, "modifiers": 0 }),
+    )
+    .await;
+    wait_for("A's move", || {
+        (setup.injector.pointer_count() > before).then_some(())
+    })
+    .await;
+
+    // Resume replaces the controller explicitly; the old connection is told and stops.
+    let (mut ws_e, ok_e) = connect_auth(
+        setup.addr,
+        json!({ "protocol": 1, "type": "resume", "token": resume_a }),
+    )
+    .await;
+    assert_eq!(ok_e["type"], "auth_ok", "{ok_e}");
+    send_text(
+        &mut ws_a,
+        json!({ "protocol": 1, "type": "pointer", "phase": "move", "x": 200.0, "y": 100.0,
+                 "client_width": 800.0, "client_height": 600.0, "modifiers": 0 }),
+    )
+    .await;
+    let substituted = recv_until(&mut ws_a, "substituted", |value| value["type"] == "error").await;
+    assert_eq!(substituted["code"], "substituted");
+    let before = setup.injector.pointer_count();
+    send_text(
+        &mut ws_e,
+        json!({ "protocol": 1, "type": "pointer", "phase": "move", "x": 300.0, "y": 100.0,
+                 "client_width": 800.0, "client_height": 600.0, "modifiers": 0 }),
+    )
+    .await;
+    wait_for("the new controller's move", || {
+        (setup.injector.pointer_count() > before).then_some(())
+    })
+    .await;
+
+    // Release ends the controller; a new challenge/takeover/auth works afterwards.
+    send_text(&mut ws_e, json!({ "protocol": 1, "type": "release" })).await;
+    wait_for("resume after release", || {
+        (setup.hc.state(&setup.challenge_id).ok()?.state == LeaseState::Resumed).then_some(())
+    })
+    .await;
+    let next = setup
+        .hc
+        .take_over_for("r1", "t1", "http://o1", "captcha", Duration::from_secs(60))
+        .unwrap();
+    setup.server.register(
+        &next.lease.challenge_id,
+        RegisteredSession::new(
+            setup.injector.clone(),
+            FrameHub::manual(),
+            ViewMapping::new(Crop::viewport(800.0, 600.0), 800.0, 600.0),
+        ),
+    );
+    let (mut ws_f, ok_f) = connect_auth(
+        setup.addr,
+        json!({ "protocol": 1, "type": "auth", "token": next.token.token() }),
+    )
+    .await;
+    assert_eq!(ok_f["type"], "auth_ok", "{ok_f}");
+    send_text(&mut ws_f, json!({ "protocol": 1, "type": "release" })).await;
+    drop(ws_f);
+    drop(ws_a);
+    setup.server.shutdown().await;
+}
+
+// ---------------------------------------------------------------------------
+// P1: dropped controller -> grace -> human_disconnected, sibling unaffected
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+async fn dropped_controller_gets_grace_then_human_disconnected_fallback() {
+    let hc = control_with_grace(600, Some(Duration::from_millis(300)));
+    let server = Arc::new(StreamServer::new(hc.clone()));
+    let injector_a = Arc::new(FakeInjector::default());
+    let injector_b = Arc::new(FakeInjector::default());
+    let mapping = ViewMapping::new(Crop::viewport(800.0, 600.0), 800.0, 600.0);
+    let take_a = hc
+        .take_over_for(
+            "raptor-a",
+            "tab-a",
+            "http://oa",
+            "captcha",
+            Duration::from_secs(120),
+        )
+        .unwrap();
+    let take_b = hc
+        .take_over_for(
+            "raptor-b",
+            "tab-b",
+            "http://ob",
+            "captcha",
+            Duration::from_secs(120),
+        )
+        .unwrap();
+    let id_a = take_a.lease.challenge_id.clone();
+    let id_b = take_b.lease.challenge_id.clone();
+    server.register(
+        &id_a,
+        RegisteredSession::new(injector_a, FrameHub::manual(), mapping),
+    );
+    server.register(
+        &id_b,
+        RegisteredSession::new(injector_b.clone(), FrameHub::manual(), mapping),
+    );
+    let addr = server.bind().await.unwrap();
+    let (ws_a, ok_a) = connect_auth(
+        addr,
+        json!({ "protocol": 1, "type": "auth", "token": take_a.token.token() }),
+    )
+    .await;
+    assert_eq!(ok_a["type"], "auth_ok", "{ok_a}");
+    let resume_a = ok_a["resume_token"].as_str().unwrap().to_string();
+    let (mut ws_b, ok_b) = connect_auth(
+        addr,
+        json!({ "protocol": 1, "type": "auth", "token": take_b.token.token() }),
+    )
+    .await;
+    assert_eq!(ok_b["type"], "auth_ok", "{ok_b}");
+
+    let mut events = hc.subscribe();
+    drop(ws_a);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert_eq!(
+        hc.state(&id_a).unwrap().state,
+        LeaseState::HumanActive,
+        "still reconnectable inside the grace"
+    );
+    let failed = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match events.recv().await {
+                Ok(event) if event.challenge_id == id_a && event.state == LeaseState::Failed => {
+                    break event;
+                }
+                Ok(_) => continue,
+                Err(_) => panic!("event channel closed"),
+            }
+        }
+    })
+    .await
+    .expect("grace expiry event");
+    assert_eq!(failed.outcome.as_deref(), Some("human_disconnected"));
+    let view = hc.state(&id_a).unwrap();
+    assert_eq!(view.state, LeaseState::Failed);
+    assert_eq!(view.outcome.as_deref(), Some("human_disconnected"));
+
+    // Sibling keeps its lease and its input.
+    assert_eq!(hc.state(&id_b).unwrap().state, LeaseState::HumanActive);
+    let before = injector_b.pointer_count();
+    send_text(
+        &mut ws_b,
+        json!({ "protocol": 1, "type": "pointer", "phase": "move", "x": 50.0, "y": 50.0,
+                 "client_width": 800.0, "client_height": 600.0, "modifiers": 0 }),
+    )
+    .await;
+    wait_for("sibling input", || {
+        (injector_b.pointer_count() > before).then_some(())
+    })
+    .await;
+
+    // The stale resume ticket cannot resurrect the failed lease, and the session is free
+    // again for a new challenge after the fallback.
+    let (_ws, reply) = connect_auth(
+        addr,
+        json!({ "protocol": 1, "type": "resume", "token": resume_a }),
+    )
+    .await;
+    assert_eq!(reply["type"], "error", "{reply}");
+    assert!(
+        hc.begin_challenge("raptor-a", "tab-a", "http://oa", "captcha")
+            .is_ok(),
+        "a terminal lease does not block a new challenge"
+    );
+
+    // Audit metadata only.
+    let audit = serde_json::to_string(&hc.audit()).unwrap();
+    assert!(audit.contains("human_disconnected"), "{audit}");
+    assert!(!audit.contains(&resume_a), "{audit}");
+
+    drop(ws_b);
     server.shutdown().await;
 }

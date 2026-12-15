@@ -115,6 +115,14 @@ impl StreamKey {
     fn as_bytes(&self) -> &[u8] {
         &self.0
     }
+    /// Keyed MAC for auxiliary protocols (webhook signatures). Key bytes never leave this type;
+    /// `context` domain-separates the use.
+    pub fn sign(&self, context: &[u8], payload: &[u8]) -> [u8; MAC_LEN] {
+        let mut hmac = HmacSha256::new_from_slice(&self.0).expect("HMAC takes any key length");
+        hmac.update(context);
+        hmac.update(payload);
+        hmac.finalize().into_bytes().into()
+    }
 }
 impl fmt::Debug for StreamKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -317,6 +325,14 @@ pub fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|e| e.as_secs())
+        .unwrap_or(0)
+}
+
+/// Wall clock in milliseconds (disconnect grace, sub-second deadlines).
+pub fn unix_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|e| e.as_millis() as u64)
         .unwrap_or(0)
 }
 

@@ -137,6 +137,19 @@ pub fn should_emit_move(last_emit_ms: u64, now_ms: u64, interval_ms: u64) -> boo
     now_ms.saturating_sub(last_emit_ms) >= interval_ms
 }
 
+/// One interpolation step from `from` toward `to`, at most `max_step` CSS px. Returns `to` when
+/// already within a step, so a pump walking this repeatedly always terminates exactly on target.
+pub fn step_point(from: (f64, f64), to: (f64, f64), max_step: f64) -> (f64, f64) {
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let dist = dx.hypot(dy);
+    if dist <= max_step.max(f64::EPSILON) {
+        return to;
+    }
+    let t = max_step / dist;
+    (from.0 + dx * t, from.1 + dy * t)
+}
+
 /// Minimal frame forwarder with an ack window: drop-not-block backpressure. Frames beyond the
 /// window past the last acked sequence are dropped (the hub keeps only the latest anyway).
 #[derive(Debug, Clone)]
@@ -223,6 +236,24 @@ mod tests {
         assert!(!should_emit_move(0, 11, 12));
         assert!(!should_emit_move(100, 16, 12));
         assert!(should_emit_move(100, 112, 12));
+    }
+
+    #[test]
+    fn step_toward_target_is_bounded_and_reaches_it() {
+        let mut point = (0.0, 0.0);
+        let target = (100.0, 50.0);
+        let mut steps = 0;
+        while point != target {
+            let next = step_point(point, target, 16.0);
+            assert!((next.0 - point.0).hypot(next.1 - point.1) <= 16.0 + 1e-9);
+            point = next;
+            steps += 1;
+            assert!(steps < 100, "must converge");
+        }
+        assert!(steps >= 7);
+        // Already at target / within one step: exact target, never overshoot.
+        assert_eq!(step_point(target, target, 16.0), target);
+        assert_eq!(step_point((95.0, 50.0), target, 16.0), target);
     }
 
     #[test]

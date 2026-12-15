@@ -8,12 +8,14 @@
 //!
 //! Modules: [`state`] leases + audit, [`token`] capability tokens, [`coords`] crop/viewport mapping
 //! and drag interpolation, [`inject`] CDP input injection, [`protocol`] wire v1, [`server`]
-//! loopback transport + frame hub, [`gate`] agent-side pause gate, [`error`] generic failures.
+//! loopback transport + frame hub, [`gate`] agent-side pause gate, [`notify`] operator webhooks,
+//! [`error`] generic failures.
 
 pub mod coords;
 pub mod error;
 pub mod gate;
 pub mod inject;
+pub mod notify;
 pub mod protocol;
 pub mod server;
 pub mod state;
@@ -22,7 +24,8 @@ pub mod token;
 pub use error::{Result, StreamError};
 pub use gate::GatedTab;
 pub use inject::{InputInjector, TabInjector, TouchPoint};
-pub use protocol::{ClientMsg, FrameHeader, PROTOCOL_VERSION};
+pub use notify::{HandoffEvent, HandoffNotifier, WebhookNotifier};
+pub use protocol::{ClientMsg, FrameHeader, PROTOCOL_VERSION, contract_json};
 pub use server::{FrameData, FrameHub, RegisteredSession, StreamServer};
 pub use state::{
     AuditRecord, HumanControl, HumanControlConfig, LeaseScope, LeaseState, LeaseView, StatusEvent,

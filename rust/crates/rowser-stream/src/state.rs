@@ -13,12 +13,17 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::sync::broadcast;
 
-use crate::token::{IssuedToken, TokenExpect, TokenKind, TokenService, random_id, unix_now};
+use crate::notify::{HandoffEvent, HandoffNotifier};
+use crate::token::{
+    IssuedToken, TokenExpect, TokenKind, TokenService, random_id, unix_now, unix_now_ms,
+};
 use crate::{Result, StreamError};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const DEFAULT_PAUSE_TIMEOUT: Duration = Duration::from_secs(600);
 pub const DEFAULT_RESUME_TTL: Duration = Duration::from_secs(120);
+/// How long a dropped human connection may resume with its ticket before the lease fails.
+pub const DEFAULT_DISCONNECT_GRACE: Duration = Duration::from_secs(5);
 const MAX_AUDIT: usize = 10_000;
 
 /// Observable lease state.
@@ -68,6 +73,20 @@ impl LeaseState {
             self,
             Self::HandoffRequested | Self::Paused | Self::HumanActive | Self::Verifying
         )
+    }
+    /// Every state, in lifecycle order (contract/CLI listing).
+    pub const fn all() -> [Self; 9] {
+        [
+            Self::Running,
+            Self::ChallengeDetected,
+            Self::HandoffRequested,
+            Self::Paused,
+            Self::HumanActive,
+            Self::Verifying,
+            Self::Resumed,
+            Self::Failed,
+            Self::Expired,
+        ]
     }
 }
 
@@ -172,6 +191,12 @@ struct Lease {
     created_unix: u64,
     expires_unix: u64,
     outcome: Option<String>,
+    /// WebSocket connection currently driving this lease (set on auth/resume, cleared on
+    /// release/terminal). A second `auth` while another connection controls is refused `busy`.
+    controller: Option<String>,
+    /// Unix milliseconds when the controller connection dropped without release. While set the
+    /// lease stays `human_active` for `disconnect_grace` so a resume ticket can reconnect.
+    disconnected_at_ms: Option<u64>,
 }
 
 impl Lease {
@@ -206,6 +231,8 @@ pub struct HumanControl {
     tokens: Arc<TokenService>,
     pause_timeout: Duration,
     resume_ttl: Duration,
+    disconnect_grace: Duration,
+    notifier: Mutex<Option<Arc<dyn HandoffNotifier>>>,
     inner: Mutex<Inner>,
     events: broadcast::Sender<StatusEvent>,
 }
@@ -229,12 +256,29 @@ impl HumanControl {
                 .pause_timeout
                 .clamp(Duration::from_secs(1), Duration::from_secs(3600)),
             resume_ttl: config.resume_ttl,
+            disconnect_grace: DEFAULT_DISCONNECT_GRACE,
+            notifier: Mutex::new(None),
             inner: Mutex::new(Inner {
                 leases: HashMap::new(),
                 audit: Vec::new(),
             }),
             events,
         }
+    }
+
+    /// Override the reconnect grace window (default 5s; short values for tests).
+    pub fn with_disconnect_grace(mut self, grace: Duration) -> Self {
+        self.disconnect_grace = grace.clamp(Duration::from_millis(10), Duration::from_secs(3600));
+        self
+    }
+
+    pub fn disconnect_grace(&self) -> Duration {
+        self.disconnect_grace
+    }
+
+    /// Best-effort operator notifications (webhook). The lease never waits on delivery.
+    pub fn set_notifier(&self, notifier: Arc<dyn HandoffNotifier>) {
+        *self.notifier.lock().unwrap() = Some(notifier);
     }
 
     pub fn tokens(&self) -> &Arc<TokenService> {
@@ -294,6 +338,8 @@ impl HumanControl {
             created_unix: now,
             expires_unix: now.saturating_add(self.pause_timeout.as_secs()),
             outcome: None,
+            controller: None,
+            disconnected_at_ms: None,
         };
         let view = lease.view();
         inner.leases.insert(scope.challenge_id.clone(), lease);
@@ -348,6 +394,7 @@ impl HumanControl {
         };
         self.emit(&view.0, now);
         self.emit(&view.1, now);
+        self.fire("handoff.requested", &view.1, now);
         let token = self
             .tokens
             .issue(TokenKind::Auth, &scope.expect(), token_ttl, now)
@@ -374,18 +421,43 @@ impl HumanControl {
     /// Verify a client credential (auth or rotating resume) against the lease scope, mark the human
     /// active and mint the next resume ticket. On failure the attempt is rate-limited and audited
     /// without the token. Returns `(lease, resume_token)`.
+    ///
+    /// This legacy form does not bind the caller to a connection; the transport uses
+    /// [`Self::authenticate_conn`], which arbitrates concurrent operators.
     pub fn authenticate(
         &self,
         presented: &str,
         kind: TokenKind,
     ) -> Result<(LeaseView, IssuedToken)> {
-        self.authenticate_at(presented, kind, unix_now())
+        self.authenticate_conn_at(presented, kind, None, unix_now())
     }
 
     pub fn authenticate_at(
         &self,
         presented: &str,
         kind: TokenKind,
+        now: u64,
+    ) -> Result<(LeaseView, IssuedToken)> {
+        self.authenticate_conn_at(presented, kind, None, now)
+    }
+
+    /// Authenticate a transport connection. A second `auth` while another connection controls the
+    /// lease is refused `busy` (checked before the token is spent); a `resume` is the sanctioned
+    /// reconnect and explicitly replaces the previous controller (its input stops being accepted).
+    pub fn authenticate_conn(
+        &self,
+        presented: &str,
+        kind: TokenKind,
+        conn_id: &str,
+    ) -> Result<(LeaseView, IssuedToken)> {
+        self.authenticate_conn_at(presented, kind, Some(conn_id), unix_now())
+    }
+
+    pub fn authenticate_conn_at(
+        &self,
+        presented: &str,
+        kind: TokenKind,
+        conn_id: Option<&str>,
         now: u64,
     ) -> Result<(LeaseView, IssuedToken)> {
         let peeked = TokenService::peek(presented).ok_or(StreamError::AuthFailed)?;
@@ -415,6 +487,14 @@ impl HumanControl {
                 fail(self, &scope, "terminal");
                 return Err(StreamError::Revoked);
             }
+            // Refuse a second operator before spending the presented token.
+            if kind == TokenKind::Auth
+                && let Some(conn) = conn_id
+                && let Some(controller) = lease.controller.as_deref()
+                && controller != conn
+            {
+                return Err(StreamError::Busy);
+            }
             lease.scope.clone()
         };
         // Scope/kind/expiry/replay are checked inside verify; a wrong scope does not spend the jti.
@@ -442,7 +522,21 @@ impl HumanControl {
                 if lease.state.is_terminal() {
                     return Err(StreamError::Revoked);
                 }
+                // Lost a race with another operator: refuse without touching the lease (the
+                // token is already spent, which is the worst case of a concurrent double auth).
+                if kind == TokenKind::Auth
+                    && let Some(conn) = conn_id
+                    && let Some(controller) = lease.controller.as_deref()
+                    && controller != conn
+                {
+                    return Err(StreamError::Busy);
+                }
                 lease.state = LeaseState::HumanActive;
+                lease.outcome = None;
+                lease.disconnected_at_ms = None;
+                if let Some(conn) = conn_id {
+                    lease.controller = Some(conn.to_string());
+                }
                 lease.view()
             };
             push_audit(
@@ -459,6 +553,7 @@ impl HumanControl {
             view
         };
         self.emit(&view, now);
+        self.fire("handoff.active", &view, now);
         Ok((view, resume))
     }
 
@@ -490,6 +585,8 @@ impl HumanControl {
                     .ok_or(StreamError::NotFound)?;
                 lease.state = LeaseState::Resumed;
                 lease.outcome = Some("resumed".into());
+                lease.controller = None;
+                lease.disconnected_at_ms = None;
                 lease.view()
             };
             push_audit(&mut inner, &scope, now, "release", "resumed");
@@ -498,6 +595,7 @@ impl HumanControl {
         self.tokens.revoke_challenge(challenge_id);
         self.emit(&verifying, now);
         self.emit(&resumed, now);
+        self.fire("handoff.resolved", &resumed, now);
         Ok(resumed)
     }
 
@@ -524,6 +622,8 @@ impl HumanControl {
                 }
                 lease.state = LeaseState::Failed;
                 lease.outcome = Some(outcome.to_string());
+                lease.controller = None;
+                lease.disconnected_at_ms = None;
                 (lease.scope.clone(), lease.view())
             };
             push_audit(&mut inner, &scope, now, "revoke", outcome);
@@ -531,6 +631,7 @@ impl HumanControl {
         };
         self.tokens.revoke_challenge(challenge_id);
         self.emit(&view, now);
+        self.fire("handoff.failed", &view, now);
         Ok(view)
     }
 
@@ -541,41 +642,150 @@ impl HumanControl {
 
     pub fn expire_due_at(&self, now: u64) -> usize {
         let mut inner = self.inner.lock().unwrap();
-        let views = self.expire_due_locked(&mut inner, now);
+        let views = self.expire_locked(&mut inner, now.saturating_mul(1000), now);
         let count = views.len();
         drop(inner);
-        for view in views {
-            self.tokens.revoke_challenge(&view.challenge_id);
-            self.emit(&view, now);
-        }
+        self.finish_expired(&views, now);
         count
     }
 
+    /// Expire leases whose disconnected-controller grace ran out, on the real millisecond clock.
+    /// Called by the transport timer after a connection drops; a resumed lease is a no-op.
+    pub fn expire_disconnected_now(&self) -> usize {
+        let now_ms = unix_now_ms();
+        let now = now_ms / 1000;
+        let mut inner = self.inner.lock().unwrap();
+        let views = self.expire_locked(&mut inner, now_ms, now);
+        let count = views.len();
+        drop(inner);
+        self.finish_expired(&views, now);
+        count
+    }
+
+    fn finish_expired(&self, views: &[LeaseView], now: u64) {
+        for view in views {
+            self.tokens.revoke_challenge(&view.challenge_id);
+            self.emit(view, now);
+            let event = if view.outcome.as_deref() == Some("human_disconnected") {
+                "handoff.disconnected"
+            } else {
+                "handoff.expired"
+            };
+            self.fire(event, view, now);
+        }
+    }
+
     fn expire_due_locked(&self, inner: &mut Inner, now: u64) -> Vec<LeaseView> {
+        self.expire_locked(inner, now.saturating_mul(1000), now)
+    }
+
+    /// Pause-deadline and disconnect-grace expiry in one pass. A disconnected human lease that
+    /// exhausted its grace fails with outcome `human_disconnected` (fallback signal); any other
+    /// overdue lease expires.
+    fn expire_locked(&self, inner: &mut Inner, now_ms: u64, now: u64) -> Vec<LeaseView> {
+        let grace_ms = self.disconnect_grace.as_millis() as u64;
+        let disconnected = |l: &Lease| {
+            l.state == LeaseState::HumanActive
+                && l.disconnected_at_ms
+                    .is_some_and(|at| now_ms >= at.saturating_add(grace_ms))
+        };
         let due: Vec<String> = inner
             .leases
             .values()
-            .filter(|l| !l.state.is_terminal() && l.expires_unix > 0 && now >= l.expires_unix)
+            .filter(|l| {
+                !l.state.is_terminal()
+                    && (disconnected(l) || (l.expires_unix > 0 && now >= l.expires_unix))
+            })
             .map(|l| l.scope.challenge_id.clone())
             .collect();
         let mut views = Vec::new();
         for id in due {
             if let Some(lease) = inner.leases.get_mut(&id) {
-                lease.state = LeaseState::Expired;
-                lease.outcome = Some("expired".into());
+                let human_disconnected = disconnected(lease);
+                if human_disconnected {
+                    lease.state = LeaseState::Failed;
+                    lease.outcome = Some("human_disconnected".into());
+                } else {
+                    lease.state = LeaseState::Expired;
+                    lease.outcome = Some("expired".into());
+                }
+                lease.controller = None;
+                lease.disconnected_at_ms = None;
                 let view = lease.view();
                 let scope = lease.scope.clone();
                 // Audit after the mutable lease borrow ends, via the cloned scope.
-                views.push((scope, view));
+                views.push((scope, view, human_disconnected));
             }
         }
         views
             .into_iter()
-            .map(|(scope, view)| {
-                push_audit(inner, &scope, now, "expire", "expired");
+            .map(|(scope, view, human_disconnected)| {
+                if human_disconnected {
+                    push_audit(inner, &scope, now, "disconnect", "human_disconnected");
+                } else {
+                    push_audit(inner, &scope, now, "expire", "expired");
+                }
                 view
             })
             .collect()
+    }
+
+    /// Record that the controller connection dropped without release: the lease stays
+    /// `human_active` for `disconnect_grace`, then fails `human_disconnected` unless a resume
+    /// ticket reconnects. Returns the lease snapshot when the grace started (idempotent).
+    pub fn note_disconnected(&self, challenge_id: &str, conn_id: &str) -> Option<LeaseView> {
+        self.note_disconnected_at_ms(challenge_id, conn_id, unix_now_ms())
+    }
+
+    /// [`Self::note_disconnected`] with an injected millisecond clock (tests).
+    pub fn note_disconnected_at_ms(
+        &self,
+        challenge_id: &str,
+        conn_id: &str,
+        now_ms: u64,
+    ) -> Option<LeaseView> {
+        let view = {
+            let mut inner = self.inner.lock().unwrap();
+            let lease = inner.leases.get_mut(challenge_id)?;
+            if lease.state != LeaseState::HumanActive
+                || lease.controller.as_deref() != Some(conn_id)
+                || lease.disconnected_at_ms.is_some()
+            {
+                return None;
+            }
+            lease.disconnected_at_ms = Some(now_ms);
+            let scope = lease.scope.clone();
+            let view = lease.view();
+            push_audit(
+                &mut inner,
+                &scope,
+                now_ms / 1000,
+                "disconnect",
+                "grace_started",
+            );
+            view
+        };
+        self.fire("handoff.reconnecting", &view, now_ms / 1000);
+        Some(view)
+    }
+
+    /// Is `conn_id` the connection allowed to drive this lease right now?
+    pub fn is_controller(&self, challenge_id: &str, conn_id: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .leases
+            .get(challenge_id)
+            .is_some_and(|l| !l.state.is_terminal() && l.controller.as_deref() == Some(conn_id))
+    }
+
+    pub fn is_human_active(&self, challenge_id: &str) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .leases
+            .get(challenge_id)
+            .is_some_and(|l| l.state == LeaseState::HumanActive)
     }
 
     pub fn state(&self, challenge_id: &str) -> Result<LeaseView> {
@@ -637,6 +847,20 @@ impl HumanControl {
             at_unix: now,
             outcome: view.outcome.clone(),
         });
+    }
+
+    /// Fire-and-forget notification: spawned on the current runtime, never awaited by the lease.
+    fn fire(&self, event: &str, view: &LeaseView, now: u64) {
+        let notifier = self.notifier.lock().unwrap().clone();
+        let Some(notifier) = notifier else {
+            return;
+        };
+        let payload = HandoffEvent::new(event, view, now);
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let _ = notifier.notify(&payload).await;
+            });
+        }
     }
 }
 

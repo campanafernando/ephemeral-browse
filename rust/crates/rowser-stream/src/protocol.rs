@@ -136,6 +136,49 @@ pub fn looks_like_jpeg(bytes: &[u8]) -> bool {
         && bytes[bytes.len() - 1] == 0xD9
 }
 
+/// Machine-readable v1 contract: message kinds, frame layout, states and error codes.
+/// Metadata only — never a token, text or frame.
+pub fn contract_json() -> serde_json::Value {
+    let states: Vec<&str> = crate::state::LeaseState::all()
+        .iter()
+        .map(|state| state.as_str())
+        .collect();
+    serde_json::json!({
+        "protocol": PROTOCOL_VERSION,
+        "contract": "v1",
+        "transport": "loopback websocket ws://127.0.0.1:<port>/",
+        "auth": {
+            "first_message": ["auth", "resume"],
+            "fields": ["protocol", "type", "token",
+                       "raptor_id?", "tab_id?", "origin?", "challenge_id?"],
+            "reconnect": "resume ticket (single-use, rotated on every use); a second auth while another connection controls is refused busy",
+        },
+        "client_messages": ["auth", "resume", "ack", "pointer", "key", "text", "ime", "touch", "focus", "release", "ping"],
+        "pointer_phases": ["down", "move", "up", "cancel", "wheel"],
+        "server_messages": ["auth_ok", "error", "status", "pong"],
+        "frame": {
+            "encoding": "[u32 BE header_len][header JSON][jpeg]",
+            "header_fields": ["protocol", "type", "seq", "at_unix_ms", "viewport_width",
+                              "viewport_height", "device_width?", "device_height?",
+                              "device_pixel_ratio", "crop", "fallback"],
+            "ack": "{\"protocol\":1,\"type\":\"ack\",\"seq\":N} (window of 8, drop-not-block)",
+        },
+        "status_event": ["protocol", "type", "challenge_id", "raptor_id", "tab_id",
+                          "origin", "state", "at_unix", "outcome?"],
+        "states": states,
+        "error_codes": ["auth_failed", "rate_limited", "busy", "expired", "revoked",
+                         "invalid_transition", "not_found", "bad_request", "paused_for_human",
+                         "internal"],
+        "limits": {
+            "auth_timeout_s": 5,
+            "token_ttl_s": [1, 300],
+            "resume_ttl_default_s": crate::state::DEFAULT_RESUME_TTL.as_secs(),
+            "pause_timeout_default_s": crate::state::DEFAULT_PAUSE_TIMEOUT.as_secs(),
+            "disconnect_grace_default_s": crate::state::DEFAULT_DISCONNECT_GRACE.as_secs(),
+        },
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -180,5 +223,25 @@ mod tests {
         assert_eq!(canonical.button.as_deref(), Some("left"));
         assert_eq!(canonical.click_count, Some(1));
         let _ = msg;
+    }
+
+    #[test]
+    fn contract_is_versioned_and_metadata_only() {
+        let contract = contract_json();
+        assert_eq!(contract["protocol"], 1);
+        assert_eq!(contract["contract"], "v1");
+        let states = contract["states"].as_array().expect("states");
+        assert!(states.iter().any(|state| state == "human_active"));
+        assert!(states.iter().any(|state| state == "expired"));
+        let messages = contract["client_messages"].as_array().expect("messages");
+        for expected in ["auth", "resume", "pointer", "release", "ack"] {
+            assert!(messages.iter().any(|message| message == expected));
+        }
+        let errors = contract["error_codes"].as_array().expect("errors");
+        assert!(errors.iter().any(|code| code == "busy"));
+        // No credential or content value ever reaches the contract.
+        let text = contract.to_string();
+        assert!(!text.contains("SENTINEL"));
+        assert!(!text.contains("rstr1."));
     }
 }

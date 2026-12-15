@@ -79,7 +79,7 @@ document.addEventListener('pointerup', e=>{
 });
 </script></body></html>"##;
 
-async fn serve_slider() -> String {
+async fn serve_html(page: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("fixture binds");
@@ -93,8 +93,8 @@ async fn serve_slider() -> String {
                 let mut request = [0u8; 4096];
                 let _ = socket.read(&mut request).await;
                 let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{SLIDER_PAGE}",
-                    SLIDER_PAGE.len()
+                    "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
+                    page.len()
                 );
                 let _ = socket.write_all(response.as_bytes()).await;
                 let _ = socket.shutdown().await;
@@ -102,6 +102,41 @@ async fn serve_slider() -> String {
         }
     });
     format!("http://{addr}/")
+}
+
+async fn serve_slider() -> String {
+    serve_html(SLIDER_PAGE).await
+}
+
+/// Width/height from the first JPEG SOF marker (baseline/progressive/etc).
+fn jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut index = 2;
+    while index + 4 <= bytes.len() {
+        if bytes[index] != 0xFF {
+            index += 1;
+            continue;
+        }
+        let marker = bytes[index + 1];
+        index += 2;
+        if marker == 0xD8 || marker == 0xD9 || (0xD0..=0xD7).contains(&marker) {
+            continue;
+        }
+        let length = u16::from_be_bytes([bytes[index], bytes[index + 1]]) as usize;
+        let is_sof = (0xC0..=0xCF).contains(&marker) && !matches!(marker, 0xC4 | 0xC8 | 0xCC);
+        if is_sof {
+            if index + 7 > bytes.len() {
+                return None;
+            }
+            let height = u16::from_be_bytes([bytes[index + 3], bytes[index + 4]]) as u32;
+            let width = u16::from_be_bytes([bytes[index + 5], bytes[index + 6]]) as u32;
+            return Some((width, height));
+        }
+        index += length;
+    }
+    None
 }
 
 async fn open_tab(driver: &dyn BrowserDriver, url: &str) -> (TargetId, Arc<dyn TabDriver>) {
@@ -488,7 +523,8 @@ async fn e2e_slider_takeover_drag_release_two_raptors() {
         json!("verified")
     );
 
-    // Drag B now; both eventually verified, latencies reported (target p95 <= 250ms locally).
+    // Drag B now; both eventually verified. Local p95 (moves + pointerup) must meet the
+    // product target; three consecutive local runs measured 54-71ms before this assert.
     let samples_b = drag_slider(&mut ws_b, tab_b.as_ref(), &frame_b, crop_b).await;
     assert_eq!(
         eval(tab_b.as_ref(), &frame_b, "window.__verified").await,
@@ -498,9 +534,12 @@ async fn e2e_slider_takeover_drag_release_two_raptors() {
     all.extend(samples_b.iter().copied());
     let p95 = p95_ms(&all);
     eprintln!(
-        "e2e: input latency samples(A)={samples_a:?} samples(B)={samples_b:?} p95_ms={p95:.1} (target <=250ms, reported not asserted)"
+        "e2e: input latency samples(A)={samples_a:?} samples(B)={samples_b:?} p95_ms={p95:.1} (target <=250ms)"
     );
-    assert!(p95 < 5000.0, "sanity bound only; measured p95 {p95}ms");
+    assert!(
+        p95 <= 250.0,
+        "local input p95 {p95:.1}ms exceeds the 250ms target"
+    );
 
     assert_eq!(
         control.release(&begin_b.challenge_id).unwrap().state,
@@ -512,4 +551,130 @@ async fn e2e_slider_takeover_drag_release_two_raptors() {
     server.shutdown().await;
     driver_a.shutdown().await;
     driver_b.shutdown().await;
+}
+
+const QUADRANTS_PAGE: &str = r##"<!doctype html><html><head><title>quadrants</title>
+<style>body{margin:0}div{position:absolute;width:300px;height:200px}</style></head><body>
+<div style="left:0;top:0;background:#c00"></div>
+<div style="left:300px;top:0;background:#0c0"></div>
+<div style="left:0;top:200px;background:#00c"></div>
+<div style="left:300px;top:200px;background:#cc0"></div>
+<script>
+window.__last=null;
+for (const type of ['pointermove','pointerdown']) {
+  document.addEventListener(type, e => { window.__last=[e.clientX,e.clientY]; });
+}
+</script></body></html>"##;
+
+async fn wait_for_pointer(tab: &dyn TabDriver, frame: &FrameId) -> Vec<f64> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let value = eval_opt(tab, frame, "window.__last").await;
+        if let Some(points) = value.as_ref().and_then(Value::as_array) {
+            return points.iter().filter_map(Value::as_f64).collect();
+        }
+        assert!(Instant::now() < deadline, "page never saw a pointer event");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// P1 #4: server-side regional capture (`captureScreenshot` + clip) yields frames of the crop's
+/// size while input mapping still goes client (crop display) -> page CSS.
+#[tokio::test]
+async fn e2e_crop_capture_region_and_input_mapping() {
+    let Some(executable) = chrome() else {
+        eprintln!("skipping: no Chromium/Chrome found (set OPENCODE_BROWSER_CHROME)");
+        return;
+    };
+    let url = serve_html(QUADRANTS_PAGE).await;
+    let origin = url.trim_end_matches('/').to_string();
+    let flank = FlankConfig {
+        executable: Some(executable),
+        viewport: Some((800, 600)),
+        ..Default::default()
+    };
+    let driver = launch_raptor(flank).await.expect("Raptor launches");
+    let (target, tab) = open_tab(driver.as_ref(), &url).await;
+    let frame = wait_for_load(tab.as_ref(), &url).await;
+
+    let crop = Crop {
+        x: 300.0,
+        y: 0.0,
+        width: 300.0,
+        height: 200.0,
+    };
+    let control = Arc::new(HumanControl::new(Arc::new(TokenService::new(Arc::new(
+        StreamKey::from_bytes([31u8; 32]),
+    )))));
+    let server = Arc::new(StreamServer::new(control.clone()));
+    let begin = control
+        .begin_challenge("raptor-crop", target.as_str(), &origin, "captcha")
+        .expect("begin");
+    server.register_tab_cropped(
+        &begin.challenge_id,
+        tab.clone(),
+        ViewMapping::new(crop, 800.0, 600.0),
+        70,
+        10,
+    );
+    let take = control
+        .take_over(&begin.challenge_id, Duration::from_secs(120))
+        .expect("takeover");
+    let addr = server.bind().await.expect("server binds loopback");
+    let (mut ws, auth) = ws_auth(
+        addr,
+        json!({ "protocol": 1, "type": "auth", "token": take.token.token() }),
+    )
+    .await;
+    assert_eq!(auth["type"], "auth_ok", "{auth}");
+
+    let (header, jpeg) = ws_recv_frame(&mut ws, "crop frame").await;
+    assert_eq!(header.crop, crop, "frame header reports the lease crop");
+    assert_eq!(header.viewport_width, 800.0);
+    assert_eq!(header.viewport_height, 600.0);
+    assert!(!header.fallback, "captureScreenshot path, not a fallback");
+    assert_eq!(header.device_width, Some(crop.width));
+    let (width, height) = jpeg_dimensions(&jpeg).expect("JPEG SOF dimensions");
+    assert!(
+        (width as f64 - crop.width).abs() <= 2.0,
+        "frame width {width} vs crop {}",
+        crop.width
+    );
+    assert!(
+        (height as f64 - crop.height).abs() <= 2.0,
+        "frame height {height} vs crop {}",
+        crop.height
+    );
+    ws_send_json(
+        &mut ws,
+        json!({ "protocol": 1, "type": "ack", "seq": header.seq }),
+    )
+    .await;
+
+    // Input still maps the client display onto the crop: its centre is (450, 100) in CSS.
+    ws_send_json(
+        &mut ws,
+        pointer_msg(
+            "move",
+            crop.width / 2.0,
+            crop.height / 2.0,
+            crop.width,
+            crop.height,
+        ),
+    )
+    .await;
+    let last = wait_for_pointer(tab.as_ref(), &frame).await;
+    assert_eq!(last.len(), 2, "page recorded a pointer position: {last:?}");
+    assert!(
+        (last[0] - (crop.x + crop.width / 2.0)).abs() <= 1.0,
+        "client_to_css x: {last:?}"
+    );
+    assert!(
+        (last[1] - (crop.y + crop.height / 2.0)).abs() <= 1.0,
+        "client_to_css y: {last:?}"
+    );
+
+    drop(ws);
+    server.shutdown().await;
+    driver.shutdown().await;
 }
