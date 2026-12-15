@@ -1,0 +1,307 @@
+{
+  "corpus": "ax_corpus",
+  "fetched_at": "2026-12-15",
+  "note": "HTML publico estatico fixado; assets externos nao incluidos. Teste serve via loopback com CSP default-src 'none'. Sem login/cookie/credencial; scan emails=0.",
+  "pages": [
+    {
+      "slug": "wikipedia-web-scraping",
+      "file": "wikipedia-web-scraping.html",
+      "url": "https://en.wikipedia.org/wiki/Web_scraping",
+      "fetched_at": "2026-12-15",
+      "title": "Web scraping - Wikipedia",
+      "bytes": 249156,
+      "sha256": "8b8c49929c045bcd7ced11b6bae4d58fbf25a253ef6246da26bed1470087d39c",
+      "category": "artigo/wiki",
+      "license_note": "Wikipedia; CC BY-SA 4.0 conforme fonte",
+      "tokens": {
+        "html": {
+          "chars4": 62162,
+          "o200k_base": 75355,
+          "cl100k_base": 74879,
+          "hf_gpt2": 92742
+        },
+        "ax": {
+          "chars4": 2175,
+          "o200k_base": 3899,
+          "cl100k_base": 3896,
+          "hf_gpt2": 3786
+        }
+      }
+    },
+    {
+      "slug": "wikipedia-http-status-codes",
+      "file": "wikipedia-http-status-codes.html",
+      "url": "https://en.wikipedia.org/wiki/List_of_HTTP_status_codes",
+      "fetched_at": "2026-12-15",
+      "title": "List of HTTP status codes - Wikipedia",
+      "bytes": 419504,
+      "sha256": "14ebacf4722844908d4d8d9fd7a612d3b13f40cb4e922288a1b6c31f6e88fd99",
+      "category": "tabela/lista",
+      "license_note": "Wikipedia; CC BY-SA 4.0 conforme fonte",
+      "tokens": {
+        "html": {
+          "chars4": 104562,
+          "o200k_base": 132117,
+          "cl100k_base": 130753,
+          "hf_gpt2": 162091
+        },
+        "ax": {
+          "chars4": 2188,
+          "o200k_base": 3869,
+          "cl100k_base": 3866,
+          "hf_gpt2": 3839
+        }
+      }
+    },
+    {
+      "slug": "mdn-input-element",
+      "file": "mdn-input-element.html",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/input",
+      "fetched_at": "2026-12-15",
+      "title": "<input> HTML input element - HTML | MDN",
+      "bytes": 310040,
+      "sha256": "93b8f6f3a36d908fb0c6fadf801cfdc13b04be926421590bc4dfb2aae77300c8",
+      "category": "docs/form",
+      "license_note": "MDN; CC BY-SA 4.0 conforme fonte",
+      "tokens": {
+        "html": {
+          "chars4": 77478,
+          "o200k_base": 83767,
+          "cl100k_base": 83269,
+          "hf_gpt2": 136033
+        },
+        "ax": {
+          "chars4": 2170,
+          "o200k_base": 3817,
+          "cl100k_base": 3820,
+          "hf_gpt2": 3714
+        }
+      }
+    },
+    {
+      "slug": "mdn-your-first-form",
+      "file": "mdn-your-first-form.html",
+      "url": "https://developer.mozilla.org/en-US/docs/Learn_web_development/Extensions/Forms/Your_first_form",
+      "fetched_at": "2026-12-15",
+      "title": "Your first form - Learn web development | MDN",
+      "bytes": 208019,
+      "sha256": "537683e1a391e964d0a8e942e6bee6939ba5678feb9be9f7dc3e01f318dde001",
+      "category": "docs/form",
+      "license_note": "MDN; CC BY-SA 4.0 conforme fonte",
+      "tokens": {
+        "html": {
+          "chars4": 51971,
+          "o200k_base": 55523,
+          "cl100k_base": 55109,
+          "hf_gpt2": 98489
+        },
+        "ax": {
+          "chars4": 2077,
+          "o200k_base": 3738,
+          "cl100k_base": 3736,
+          "hf_gpt2": 3594
+        }
+      }
+    },
+    {
+      "slug": "python-json-docs",
+      "file": "python-json-docs.html",
+      "url": "https://docs.python.org/3/library/json.html",
+      "fetched_at": "2026-12-15",
+      "title": "json — JSON encoder and decoder — Python 3.15.3 documentation",
+      "bytes": 116296,
+      "sha256": "abf4f52b2432256becb2308e16f669f1e99b7095a06b38a057ca19486a536bdd",
+      "category": "docs",
+      "license_note": "Documentacao Python; PSF License conforme fonte",
+      "tokens": {
+        "html": {
+          "chars4": 29037,
+          "o200k_base": 32977,
+          "cl100k_base": 32905,
+          "hf_gpt2": 39325
+        },
+        "ax": {
+          "chars4": 2072,
+          "o200k_base": 3556,
+          "cl100k_base": 3532,
+          "hf_gpt2": 3492
+        }
+      }
+    },
+    {
+      "slug": "books-to-scrape-index",
+      "file": "books-to-scrape-index.html",
+      "url": "https://books.toscrape.com/index.html",
+      "fetched_at": "2026-12-15",
+      "title": "All products | Books to Scrape - Sandbox",
+      "bytes": 51294,
+      "sha256": "9fdd63da34161ebd13408d7a85105f83ec3c9f351c5d77cd0aa578790e121c1e",
+      "category": "produto/loja-lista",
+      "license_note": "Books to Scrape; site publico de pratica de scraping",
+      "tokens": {
+        "html": {
+          "chars4": 12819,
+          "o200k_base": 9939,
+          "cl100k_base": 9929,
+          "hf_gpt2": 34370
+        },
+        "ax": {
+          "chars4": 2049,
+          "o200k_base": 3795,
+          "cl100k_base": 3782,
+          "hf_gpt2": 3689
+        }
+      }
+    },
+    {
+      "slug": "rust-lang-home",
+      "file": "rust-lang-home.html",
+      "url": "https://www.rust-lang.org/",
+      "fetched_at": "2026-12-15",
+      "title": "Rust Programming Language",
+      "bytes": 18595,
+      "sha256": "d3066c4717b48ef1b86c7e8c691607f015ee571db08928d5ec14e4d83dc60eba",
+      "category": "produto/links",
+      "license_note": "rust-lang.org; site publico da linguagem Rust",
+      "tokens": {
+        "html": {
+          "chars4": 4614,
+          "o200k_base": 5071,
+          "cl100k_base": 5112,
+          "hf_gpt2": 8205
+        },
+        "ax": {
+          "chars4": 2158,
+          "o200k_base": 3638,
+          "cl100k_base": 3648,
+          "hf_gpt2": 3549
+        }
+      }
+    },
+    {
+      "slug": "python-org-about",
+      "file": "python-org-about.html",
+      "url": "https://www.python.org/about/",
+      "fetched_at": "2026-12-15",
+      "title": "About Python™ | Python.org",
+      "bytes": 41293,
+      "sha256": "6d180a9b812c68269f2fa9a155529b340008b122767dbbc3f0e3335655c690f9",
+      "category": "artigo/institucional",
+      "license_note": "python.org; PSF/site conforme fonte",
+      "tokens": {
+        "html": {
+          "chars4": 10323,
+          "o200k_base": 10379,
+          "cl100k_base": 10368,
+          "hf_gpt2": 19390
+        },
+        "ax": {
+          "chars4": 1861,
+          "o200k_base": 3100,
+          "cl100k_base": 3064,
+          "hf_gpt2": 3144
+        }
+      }
+    },
+    {
+      "slug": "gnu-make-manual-index",
+      "file": "gnu-make-manual-index.html",
+      "url": "https://www.gnu.org/software/make/manual/html_node/index.html",
+      "fetched_at": "2026-12-15",
+      "title": "Top (GNU make)",
+      "bytes": 29664,
+      "sha256": "e2acc6a3a5baa5c85608bad2dc9009429a5c664a87b043837920f93e13ff3556",
+      "category": "docs/lista-links",
+      "license_note": "GNU Make manual; FSF, ver pagina fonte",
+      "tokens": {
+        "html": {
+          "chars4": 7416,
+          "o200k_base": 9441,
+          "cl100k_base": 9423,
+          "hf_gpt2": 11183
+        },
+        "ax": {
+          "chars4": 2013,
+          "o200k_base": 3387,
+          "cl100k_base": 3343,
+          "hf_gpt2": 3339
+        }
+      }
+    },
+    {
+      "slug": "wikipedia-html-form",
+      "file": "wikipedia-html-form.html",
+      "url": "https://en.wikipedia.org/wiki/Form_(HTML)",
+      "fetched_at": "2026-12-15",
+      "title": "HTML form - Wikipedia",
+      "bytes": 154228,
+      "sha256": "4c938c86c677428e2d17de5eda2babd73fb801569a20d008bb9153712746804e",
+      "category": "form/wiki",
+      "license_note": "Wikipedia; CC BY-SA 4.0 conforme fonte",
+      "tokens": {
+        "html": {
+          "chars4": 38467,
+          "o200k_base": 45838,
+          "cl100k_base": 45690,
+          "hf_gpt2": 58419
+        },
+        "ax": {
+          "chars4": 2176,
+          "o200k_base": 3898,
+          "cl100k_base": 3895,
+          "hf_gpt2": 3797
+        }
+      }
+    },
+    {
+      "slug": "mdn-button-element",
+      "file": "mdn-button-element.html",
+      "url": "https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Elements/button",
+      "fetched_at": "2026-12-15",
+      "title": "<button> HTML button element - HTML | MDN",
+      "bytes": 224224,
+      "sha256": "0262aee92a68013f41d78942f1fe6228e65e006117990087fca2d0a29d5e1bea",
+      "category": "docs/form",
+      "license_note": "MDN; CC BY-SA 4.0 conforme fonte",
+      "tokens": {
+        "html": {
+          "chars4": 56014,
+          "o200k_base": 60766,
+          "cl100k_base": 60327,
+          "hf_gpt2": 106504
+        },
+        "ax": {
+          "chars4": 2151,
+          "o200k_base": 3748,
+          "cl100k_base": 3749,
+          "hf_gpt2": 3618
+        }
+      }
+    },
+    {
+      "slug": "python-org-downloads",
+      "file": "python-org-downloads.html",
+      "url": "https://www.python.org/downloads/",
+      "fetched_at": "2026-12-15",
+      "title": "Download Python | Python.org",
+      "bytes": 225328,
+      "sha256": "9a4e95d936377f9d3fe7e5c75d047ad989fdc1ab5be82a09f93454cd03b22114",
+      "category": "produto/downloads",
+      "license_note": "python.org; PSF/site conforme fonte",
+      "tokens": {
+        "html": {
+          "chars4": 56331,
+          "o200k_base": 52099,
+          "cl100k_base": 51379,
+          "hf_gpt2": 115421
+        },
+        "ax": {
+          "chars4": 2106,
+          "o200k_base": 3595,
+          "cl100k_base": 3581,
+          "hf_gpt2": 3526
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,373 @@
+{
+  "method": {
+    "target_model_reference": "GPT-4o o200k_base (provisorio); DeepSeek V4.1 Flash 1214 sem tokenizer publico - nenhum numero DeepSeek alegado",
+    "counters": [
+      "chars4=ceil(chars/4)",
+      "tiktoken o200k_base encode_ordinary",
+      "tiktoken cl100k_base encode_ordinary",
+      "HF tokenizers gpt2 tokenizer.json add_special_tokens=False"
+    ],
+    "reduction": "1 - ax_tokens/html_tokens por contador; mediana = mediana estatistica (media dos 2 centrais se n par); p95 = nearest-rank ceil(0.95*n)",
+    "ax_source": "ax_snapshot compact default (maxItems=200, maxTokens=2000, includeBounds=true) via teste Rust token_budget; dump TOKEN_BUDGET_DUMP",
+    "versions": {
+      "tiktoken": "0.14.0",
+      "tokenizers": "0.23.3"
+    },
+    "hf_tokenizer": {
+      "url": "https://huggingface.co/Xenova/gpt2/resolve/main/tokenizer.json",
+      "commit": "bf2c7f02e0b826c60d03af341171bde20893da66",
+      "status": "loaded",
+      "file_bytes": 2107653,
+      "sha256": "cda20b8ca044949aa07ac4078420c80d1a57139d5f9f33700e46fb2d891e7c66",
+      "vocab_size": 50257
+    }
+  },
+  "pages": [
+    {
+      "slug": "wikipedia-web-scraping",
+      "title": "Web scraping - Wikipedia",
+      "bytes": 249156,
+      "sha256": "8b8c49929c045bcd7ced11b6bae4d58fbf25a253ef6246da26bed1470087d39c",
+      "html": {
+        "chars4": 62162,
+        "o200k_base": 75355,
+        "cl100k_base": 74879,
+        "hf_gpt2": 92742
+      },
+      "ax": {
+        "chars4": 2175,
+        "o200k_base": 3899,
+        "cl100k_base": 3896,
+        "hf_gpt2": 3786
+      },
+      "ax_chars": 8699,
+      "reduction": {
+        "chars4": 0.9650107782889868,
+        "o200k_base": 0.9482582443102647,
+        "cl100k_base": 0.9479693906168619,
+        "hf_gpt2": 0.9591770718768196
+      }
+    },
+    {
+      "slug": "wikipedia-http-status-codes",
+      "title": "List of HTTP status codes - Wikipedia",
+      "bytes": 419504,
+      "sha256": "14ebacf4722844908d4d8d9fd7a612d3b13f40cb4e922288a1b6c31f6e88fd99",
+      "html": {
+        "chars4": 104562,
+        "o200k_base": 132117,
+        "cl100k_base": 130753,
+        "hf_gpt2": 162091
+      },
+      "ax": {
+        "chars4": 2188,
+        "o200k_base": 3869,
+        "cl100k_base": 3866,
+        "hf_gpt2": 3839
+      },
+      "ax_chars": 8749,
+      "reduction": {
+        "chars4": 0.9790746160172912,
+        "o200k_base": 0.9707153507875595,
+        "cl100k_base": 0.9704328007770376,
+        "hf_gpt2": 0.9763157732384895
+      }
+    },
+    {
+      "slug": "mdn-input-element",
+      "title": "<input> HTML input element - HTML | MDN",
+      "bytes": 310040,
+      "sha256": "93b8f6f3a36d908fb0c6fadf801cfdc13b04be926421590bc4dfb2aae77300c8",
+      "html": {
+        "chars4": 77478,
+        "o200k_base": 83767,
+        "cl100k_base": 83269,
+        "hf_gpt2": 136033
+      },
+      "ax": {
+        "chars4": 2170,
+        "o200k_base": 3817,
+        "cl100k_base": 3820,
+        "hf_gpt2": 3714
+      },
+      "ax_chars": 8679,
+      "reduction": {
+        "chars4": 0.9719920493559462,
+        "o200k_base": 0.9544331299915241,
+        "cl100k_base": 0.9541245841789862,
+        "hf_gpt2": 0.9726978012688098
+      }
+    },
+    {
+      "slug": "mdn-your-first-form",
+      "title": "Your first form - Learn web development | MDN",
+      "bytes": 208019,
+      "sha256": "537683e1a391e964d0a8e942e6bee6939ba5678feb9be9f7dc3e01f318dde001",
+      "html": {
+        "chars4": 51971,
+        "o200k_base": 55523,
+        "cl100k_base": 55109,
+        "hf_gpt2": 98489
+      },
+      "ax": {
+        "chars4": 2077,
+        "o200k_base": 3738,
+        "cl100k_base": 3736,
+        "hf_gpt2": 3594
+      },
+      "ax_chars": 8306,
+      "reduction": {
+        "chars4": 0.9600354043601239,
+        "o200k_base": 0.932676548457396,
+        "cl100k_base": 0.9322070805131648,
+        "hf_gpt2": 0.9635086151752987
+      }
+    },
+    {
+      "slug": "python-json-docs",
+      "title": "json — JSON encoder and decoder — Python 3.15.3 documentation",
+      "bytes": 116296,
+      "sha256": "abf4f52b2432256becb2308e16f669f1e99b7095a06b38a057ca19486a536bdd",
+      "html": {
+        "chars4": 29037,
+        "o200k_base": 32977,
+        "cl100k_base": 32905,
+        "hf_gpt2": 39325
+      },
+      "ax": {
+        "chars4": 2072,
+        "o200k_base": 3556,
+        "cl100k_base": 3532,
+        "hf_gpt2": 3492
+      },
+      "ax_chars": 8286,
+      "reduction": {
+        "chars4": 0.9286427661259772,
+        "o200k_base": 0.8921672680959456,
+        "cl100k_base": 0.8926606898647622,
+        "hf_gpt2": 0.9112015257469803
+      }
+    },
+    {
+      "slug": "books-to-scrape-index",
+      "title": "All products | Books to Scrape - Sandbox",
+      "bytes": 51294,
+      "sha256": "9fdd63da34161ebd13408d7a85105f83ec3c9f351c5d77cd0aa578790e121c1e",
+      "html": {
+        "chars4": 12819,
+        "o200k_base": 9939,
+        "cl100k_base": 9929,
+        "hf_gpt2": 34370
+      },
+      "ax": {
+        "chars4": 2049,
+        "o200k_base": 3795,
+        "cl100k_base": 3782,
+        "hf_gpt2": 3689
+      },
+      "ax_chars": 8193,
+      "reduction": {
+        "chars4": 0.8401591387783758,
+        "o200k_base": 0.618170842137036,
+        "cl100k_base": 0.6190955786081176,
+        "hf_gpt2": 0.8926680244399186
+      }
+    },
+    {
+      "slug": "rust-lang-home",
+      "title": "Rust Programming Language",
+      "bytes": 18595,
+      "sha256": "d3066c4717b48ef1b86c7e8c691607f015ee571db08928d5ec14e4d83dc60eba",
+      "html": {
+        "chars4": 4614,
+        "o200k_base": 5071,
+        "cl100k_base": 5112,
+        "hf_gpt2": 8205
+      },
+      "ax": {
+        "chars4": 2158,
+        "o200k_base": 3638,
+        "cl100k_base": 3648,
+        "hf_gpt2": 3549
+      },
+      "ax_chars": 8630,
+      "reduction": {
+        "chars4": 0.5322930212397052,
+        "o200k_base": 0.28258726089528696,
+        "cl100k_base": 0.2863849765258216,
+        "hf_gpt2": 0.5674588665447897
+      }
+    },
+    {
+      "slug": "python-org-about",
+      "title": "About Python™ | Python.org",
+      "bytes": 41293,
+      "sha256": "6d180a9b812c68269f2fa9a155529b340008b122767dbbc3f0e3335655c690f9",
+      "html": {
+        "chars4": 10323,
+        "o200k_base": 10379,
+        "cl100k_base": 10368,
+        "hf_gpt2": 19390
+      },
+      "ax": {
+        "chars4": 1861,
+        "o200k_base": 3100,
+        "cl100k_base": 3064,
+        "hf_gpt2": 3144
+      },
+      "ax_chars": 7444,
+      "reduction": {
+        "chars4": 0.8197229487552068,
+        "o200k_base": 0.7013199730224492,
+        "cl100k_base": 0.7044753086419753,
+        "hf_gpt2": 0.8378545642083548
+      }
+    },
+    {
+      "slug": "gnu-make-manual-index",
+      "title": "Top (GNU make)",
+      "bytes": 29664,
+      "sha256": "e2acc6a3a5baa5c85608bad2dc9009429a5c664a87b043837920f93e13ff3556",
+      "html": {
+        "chars4": 7416,
+        "o200k_base": 9441,
+        "cl100k_base": 9423,
+        "hf_gpt2": 11183
+      },
+      "ax": {
+        "chars4": 2013,
+        "o200k_base": 3387,
+        "cl100k_base": 3343,
+        "hf_gpt2": 3339
+      },
+      "ax_chars": 8052,
+      "reduction": {
+        "chars4": 0.7285598705501618,
+        "o200k_base": 0.6412456307594534,
+        "cl100k_base": 0.645229756977608,
+        "hf_gpt2": 0.7014218009478673
+      }
+    },
+    {
+      "slug": "wikipedia-html-form",
+      "title": "HTML form - Wikipedia",
+      "bytes": 154228,
+      "sha256": "4c938c86c677428e2d17de5eda2babd73fb801569a20d008bb9153712746804e",
+      "html": {
+        "chars4": 38467,
+        "o200k_base": 45838,
+        "cl100k_base": 45690,
+        "hf_gpt2": 58419
+      },
+      "ax": {
+        "chars4": 2176,
+        "o200k_base": 3898,
+        "cl100k_base": 3895,
+        "hf_gpt2": 3797
+      },
+      "ax_chars": 8704,
+      "reduction": {
+        "chars4": 0.9434320326513636,
+        "o200k_base": 0.9149613857498146,
+        "cl100k_base": 0.9147515867804772,
+        "hf_gpt2": 0.9350040226638594
+      }
+    },
+    {
+      "slug": "mdn-button-element",
+      "title": "<button> HTML button element - HTML | MDN",
+      "bytes": 224224,
+      "sha256": "0262aee92a68013f41d78942f1fe6228e65e006117990087fca2d0a29d5e1bea",
+      "html": {
+        "chars4": 56014,
+        "o200k_base": 60766,
+        "cl100k_base": 60327,
+        "hf_gpt2": 106504
+      },
+      "ax": {
+        "chars4": 2151,
+        "o200k_base": 3748,
+        "cl100k_base": 3749,
+        "hf_gpt2": 3618
+      },
+      "ax_chars": 8603,
+      "reduction": {
+        "chars4": 0.9615988859927875,
+        "o200k_base": 0.9383207714840536,
+        "cl100k_base": 0.9378553549820147,
+        "hf_gpt2": 0.9660294449034778
+      }
+    },
+    {
+      "slug": "python-org-downloads",
+      "title": "Download Python | Python.org",
+      "bytes": 225328,
+      "sha256": "9a4e95d936377f9d3fe7e5c75d047ad989fdc1ab5be82a09f93454cd03b22114",
+      "html": {
+        "chars4": 56331,
+        "o200k_base": 52099,
+        "cl100k_base": 51379,
+        "hf_gpt2": 115421
+      },
+      "ax": {
+        "chars4": 2106,
+        "o200k_base": 3595,
+        "cl100k_base": 3581,
+        "hf_gpt2": 3526
+      },
+      "ax_chars": 8424,
+      "reduction": {
+        "chars4": 0.9626138360760504,
+        "o200k_base": 0.9309967561757423,
+        "cl100k_base": 0.9303022635707195,
+        "hf_gpt2": 0.969450966461909
+      }
+    }
+  ],
+  "summary": {
+    "reduction_by_counter": {
+      "chars4": {
+        "n": 12,
+        "median_reduction": 0.9517337185057437,
+        "min_reduction": 0.5322930212397052,
+        "max_reduction": 0.9790746160172912,
+        "p95_reduction": 0.9790746160172912
+      },
+      "o200k_base": {
+        "n": 12,
+        "median_reduction": 0.9229790709627784,
+        "min_reduction": 0.28258726089528696,
+        "max_reduction": 0.9707153507875595,
+        "p95_reduction": 0.9707153507875595
+      },
+      "cl100k_base": {
+        "n": 12,
+        "median_reduction": 0.9225269251755983,
+        "min_reduction": 0.2863849765258216,
+        "max_reduction": 0.9704328007770376,
+        "p95_reduction": 0.9704328007770376
+      },
+      "hf_gpt2": {
+        "n": 12,
+        "median_reduction": 0.9470905472703395,
+        "min_reduction": 0.5674588665447897,
+        "max_reduction": 0.9763157732384895,
+        "p95_reduction": 0.9763157732384895
+      }
+    },
+    "chars4_error_vs_o200k": {
+      "html": {
+        "n": 12,
+        "median_abs_err_pct": 10.479875162270314,
+        "p95_abs_err_pct": 28.976758225173562,
+        "max_abs_err_pct": 28.976758225173562
+      },
+      "ax": {
+        "n": 12,
+        "median_abs_err_pct": 42.87923081289149,
+        "p95_abs_err_pct": 46.00790513833992,
+        "max_abs_err_pct": 46.00790513833992
+      }
+    }
+  }
+}
