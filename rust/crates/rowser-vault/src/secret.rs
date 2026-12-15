@@ -45,6 +45,12 @@ impl SecretValue {
     pub(crate) fn expose_secret(&self) -> &[u8] {
         &self.0
     }
+
+    /// Overwrites the backing buffer with zeros in place (same wipe `Drop`
+    /// performs), for registries that must wipe before dropping the entry.
+    pub(crate) fn zeroize(&mut self) {
+        self.0.zeroize();
+    }
 }
 
 impl From<&str> for SecretValue {
@@ -114,6 +120,13 @@ mod tests {
         assert_eq!(SecretValue::from("pä").chars(), 2);
         assert_eq!(SecretValue::from("pä").len(), 3);
         assert_eq!(SecretValue::from_bytes(vec![0xff, 0xfe]).chars(), 2);
+    }
+
+    #[test]
+    fn explicit_zeroize_wipes_the_buffer() {
+        let mut secret = SecretValue::from(SECRET);
+        secret.zeroize();
+        assert!(secret.expose_secret().iter().all(|byte| *byte == 0));
     }
 
     #[test]

@@ -49,6 +49,19 @@ pub fn relay_log(event: &str, fields: &[(&str, Value)]) {
     })();
 }
 
+/// P5-10: one closed-field vault audit line (`vault_audit event=… raptor_id=…`).
+///
+/// The record's field set is closed in `rowser_vault::VaultAuditRecord`
+/// (Swarm ids, tab/jti truncated hashes, closed reason codes): no secret
+/// value, TOTP code, text, cookie or token can reach this line through the
+/// type. Values are validated log-safe tokens or hex hashes, so they render
+/// bare like every other `relay_log` string field.
+pub fn relay_audit(record: &rowser_vault::VaultAuditRecord) {
+    let pairs = record.field_pairs();
+    let fields: Vec<(&str, Value)> = pairs.iter().map(|(key, value)| (*key, Value::String(value.clone()))).collect();
+    relay_log("vault_audit", &fields);
+}
+
 #[macro_export]
 macro_rules! rlog {
     ($event:expr $(, $key:ident = $value:expr)* $(,)?) => {
