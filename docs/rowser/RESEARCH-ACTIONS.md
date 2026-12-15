@@ -57,6 +57,20 @@
 >   segue pendente — `maxTokens*4` continua. RA-STREAM-05 segue **parcial** e RA-STREAM-07
 >   **aplicado** (conferido nos docs atuais @ `4269f50`/`6610597`; manter — não promover o 05 a
 >   aplicado sem fechar `browse-bidi/src/capture.rs`).
+> - **Fase 3 mediu LA-P0-03 (2026-12-15, lane `p3-corpus` @ `2a20502`):** corpus de 12 páginas HTML
+>   públicas reais (offline, hashes no manifest), 4 contadores. **Modelo-alvo provisório: GPT-4o
+>   `o200k_base`** (DeepSeek V4.1 Flash 1214 não expõe tokenizer público; decisão final do
+>   operador/cliente). Redução AX vs HTML: mediana **92,30%** (`o200k`; chars4 95,17%, cl100k
+>   92,25%, hf_gpt2 94,71%). `chars/4` vs `o200k` no AX: erro mediano **42,88%** (p95 46,01%) →
+>   **gatilho LA-P1-03 DISPARADO** (>15%). Budget de produção **não** mudou: `maxTokens*4`
+>   continua heurística declarada. Doc: [`PERCEPTION-TOKENS.md`](PERCEPTION-TOKENS.md).
+> - **PF-P0-01 baseline medido / PF-P0-02 bloqueado (`4556f9c`):** 5 hotspots com p50/p95/p99
+>   em release e N registrado ([`PF-P0-BASELINE.md`](PF-P0-BASELINE.md)); `dhat` não está no
+>   cache offline e não há valgrind/heaptrack/perf no container → só proxy rotulado, **nunca**
+>   chamado de dhat. Nada de PF-P1 aplicado.
+> - **Caps AX wired (`a269f65`):** `MAX_AX_NODES=20_000`/`MAX_AX_BYTES=2_000_000` com
+>   `ResourceExhausted` antes de serializar (testes fake 20.001 nós / role 2 MB), fechando o
+>   aceite de `RA-PERF-05`/`PF-P1-08` (sem reserva RAII nova).
 
 ## 1. P0 — stream/backpressure hardening (caminho CDP)
 
@@ -100,7 +114,7 @@ Feito e **não** re-trabalhar: edition 2024, `rust-toolchain.toml` (pin 1.99.1),
 | RA-PERF-02 | `bytes::Bytes`/`BytesMut` no frame path (só se RA-PERF-01 aprovar) | `rowse-stream/protocol.rs` (encode_frame), depois `CdpEvent` se provado | ≥1 cópia por frame eliminada; zero regressão de latência p95; `Arc<Vec<u8>>` mantido onde payload é imutável sem fatiamento | bench `frame_encode` antes/depois na mesma máquina; teste de frame do stream verde | M | `Bytes` por inércia sem fatiamento — gate é a cópia eliminada, não a troca | P1 | F4 |
 | RA-PERF-03 | Pool Rayon dedicado (só com bench ≥1,3×) | novo pool em crate de percepção/stream; `spawn_blocking` como fronteira | ganho >1,3× mediana sem p95 pior em RA-PERF-01; pool dedicado (núcleos físicos), `max_cpu_jobs` no `PackLimits`, sem `par_iter` na worker | bench antes/depois; teste de cancelamento/timeout do job CPU | M | saturar blocking pool / competir com I/O — pool separado é requisito, não opcional | P1 | F3/F4 |
 | RA-PERF-04 | `crossbeam`/`flume` | — (só com caso concreto) | ADR curto com caso MPMC ou ponte blocking↔async real; sem caso, tarefa fecha como “não fazer” | revisão do ADR na lane | S | lib por entusiasmo — gatilho em RESEARCH-SYNTHESIS §3 | P1 | transversal |
-| RA-PERF-05 | Caps AX (`MAX_AX_BYTES`/`MAX_AX_NODES`) | `browse-relay/src/rowse.rs` (cache AX), snapshot/act | estouro vira erro tipado (não OOM nem truncamento silencioso de nó acionável); cap por snapshot e por aba | teste estourando cap com fixture grande; snapshot normal sem regressão | S | cap baixo demais corta página legítima — valor calibrado com corpus P3 | P1 | F3 |
+| RA-PERF-05 | Caps AX (`MAX_AX_BYTES`/`MAX_AX_NODES`) — **APLICADO @ `a269f65`** | `browse-relay/src/rowse.rs` (`MAX_AX_NODES:645`, `MAX_AX_BYTES:649`, `collect_ax:836`) | estouro vira erro tipado `ResourceExhausted` (não OOM nem truncamento silencioso de nó acionável); cap por snapshot (não há cache AX persistente por aba; só refs) | testes fake 20.001 nós / role 2 MB; fixture 5k normal sem regressão ([`PERCEPTION.md`](PERCEPTION.md) §3.5) | S | cap baixo demais corta página legítima — calibrado com corpus P3 | P1 | F3 |
 | RA-PERF-06 | Pool de memória RAII por Hunt/Raptor | `rowser-pack` (`PackLimits`), reservas em imprint/AX/buffers | reserva libera no drop (teste); estouro = `ResourceExhausted` tipado; RSS do Chromium continua fora do pool (processo separado, contado como reserva fixa se medido) | teste de estouro + soak curto flat; fds/tasks baseline | L | pool virar contabilidade fake — só reservar o que a lane aloca de fato | P1 | F1 |
 
 ## 4. P1 — engines: spikes S1–S6, P6-01 e caminho para P6-02
@@ -120,7 +134,7 @@ HumanControl, **e** RSS −50% **ou** >100 Raptors/host).
 | RA-ENG-04 (S4) | Servo embedder mínimo | servoshell/WebView em VM/worktree | carrega corpus; AX via AccessKit registrado (sem iframe/ação hoje); teste Cloudflare explícito | tabela vs corpus; só avança se condições Servo de RUST-ENGINES §4-P1.3 forem satisfeitas | M | MPL-2.0 + API volátil — revisão jurídica é parte do aceite | P1 | F6-prep |
 | RA-ENG-05 (S5) | Ladybird alpha headless/BiDi | VM descartável | sem crash no corpus; BiDi básico; processo-por-origem desligável; qualquer crash recorrente = no-go | soak curto do corpus; log de crashes anexado | M | alpha early-adopter — no-go é resultado válido | P1 | F6-prep |
 | RA-ENG-06 (S6) | Clientes CDP chromiumoxide×chromey mínimo | spike atrás de trait, sem trocar `browse-cdp` | tempo de build dos tipos, taxa de comandos, handler/backpressure comparados; decisão só fallback | mesmo Chromium pinado; features além do mínimo desligadas | S | supply surface (cache/firewall/fetcher) — mínimo primeiro | P1 | F1/F6-prep |
-| RA-ENG-07 (P6-01) | **Baseline aplicado; medição formal pendente** | `browse-cdp/tests/headless_tells.rs` + `P6-01-HEADLESS-TELLS.md` (`e87932d`) → corpus formal | % de sessões bloqueadas por tells e Raptors/host no orçamento, com corpus ≥200 sessões (risco do ROADMAP P6-01) — **baseline atual é 1 host Chrome 159, não satisfaz o corpus** | relatório medido; sem corpus, não abrir número | M | amostra pequena/fixture demais — declarar corpus no relatório | P1 | F6-prep |
+| RA-ENG-07 (P6-01) | **Baseline aplicado; medição formal pendente** (re-medido @ `07b2f3c`: 1 passed 0,92 s, `4556f9c`) | `browse-cdp/tests/headless_tells.rs` + `P6-01-HEADLESS-TELLS.md` (`e87932d`) → corpus formal | % de sessões bloqueadas por tells e Raptors/host no orçamento, com corpus ≥200 sessões (risco do ROADMAP P6-01) — **baseline atual é 1 host Chrome 159, não satisfaz o corpus** | relatório medido; sem corpus, não abrir número | M | amostra pequena/fixture demais — declarar corpus no relatório | P1 | F6-prep |
 | RA-ENG-08 (P6-02) | Comparativo CEF × `//content` × alternativas | documento tipo `ENGINE-EVAL` (só com gatilho 2 medido) | custo build/CI/FTE/binário/licença dos caminhos; CEF obrigatoriamente no comparativo; request contexts/CDP/sandbox medidos na versão pinada | revisão doc com números dos spikes RA-ENG-01..07 | M | abrir sem gatilho 2 = furar o desenho da fase 6; P6-03 continua decisão do operador | P1 | F6-prep |
 
 ## 5. P2 — watchlist, confiança e reavaliação
@@ -136,9 +150,12 @@ HumanControl, **e** RSS −50% **ou** >100 Raptors/host).
 
 ## 6. P0/P1/P2 — perf/low-level (pesquisa 5: `RUST-PERF-LOWLEVEL.md`)
 
-> **Status: nada aplicado.** IDs `PF-*` nascem da leitura do código @ `6610597` e das
-> fontes externas da nota (acesso 2026-12-15); nenhum bench/dhat foi rodado nesta
-> consolidação. Gargalo medido é Chrome/compositor (capture p50 ~46 ms, input p50
+> **Status @ `4556f9c` (2026-12-15, lane `research-pf`):** **PF-P0-01 medido** (baseline release
+> dos 5 hotspots com p50/p95/p99/p999, N e fixture; [`PF-P0-BASELINE.md`](PF-P0-BASELINE.md)) e
+> **PF-P0-02 bloqueado** (`dhat` fora do cache offline; sem valgrind/heaptrack/perf no container;
+> proxy de bytes retidos rotulado + contagem analítica [C] — nunca chamado de dhat). **Nada de
+> PF-P1/P2 aplicado.** IDs `PF-*` nascem da leitura do código @ `6610597` e das
+> fontes externas da nota (acesso 2026-12-15). Gargalo medido é Chrome/compositor (capture p50 ~46 ms, input p50
 > 16,64 ms) [E/C], não nanossegundos de JSON/Rust — por isso baseline/alocação (P0)
 > precedem qualquer troca. Release já tem LTO fat + codegen-units 1 + panic abort +
 > strip; workspace em `opt-level="z"` é experimento P1, não certeza. `rowse-part`
@@ -150,8 +167,8 @@ HumanControl, **e** RSS −50% **ou** >100 Raptors/host).
 
 | ID | Atividade/lane | Escopo/arquivos | Aceite verificável | Teste/medição | E | Risco/gatilho | Pri | Dono/fase |
 |---|---|---|---|---|---|---|---|---|
-| PF-P0-01 | Baseline criterion dos 5 hotspots + histograma p99 input/frame | `benches/` aditivo: `browse-cdp`, `rowse-stream`, AX, imprint; hdrhistogram ou buckets próprios (criterion não dá p99) | benches rodam na lane/CI; baseline reproduzível (mediana ±5% em 2 runs ou iai); commit/data/máquina/`cpu.stat`/N registrados | `cargo bench` E0 da nota §7; p50/p95/p99/p999 com N≥1000 p/ p99 | M | nenhum (aditivo); container ruidoso/throttling — coordenar janela | P0 | F1/F3/F4 |
-| PF-P0-02 | Profile de alocação dhat: 1 frame screencast + 1 drag + 1 AX snapshot | harness dhat-rs (`dhat 0.3.3` [E]) nos 3 cenários | bytes/op e blocos/op por site (top 10); identifica quem domina malloc/cópia | relatório dhat anexado (esperado [P]: base64 `String`/`Value` + `encode_frame`) | S | nenhum | P0 | F1/F4 |
+| PF-P0-01 | **MEDIDO @ `4556f9c`** — baseline criterion dos 5 hotspots + histograma p99 input/frame | `benches/` aditivo: `browse-cdp`, `rowse-stream`, AX, imprint; hdrhistogram ou buckets próprios (criterion não dá p99) | benches rodam na lane/CI; baseline reproduzível (mediana ±5% em 2 runs ou iai); commit/data/máquina/`cpu.stat`/N registrados | `cargo bench` E0 da nota §7; p50/p95/p99/p999 com N≥1000 p/ p99 | M | nenhum (aditivo); container ruidoso/throttling — coordenar janela | P0 | F1/F3/F4 |
+| PF-P0-02 | **BLOQUEADO @ `4556f9c`** — profile de alocação dhat: 1 frame screencast + 1 drag + 1 AX snapshot | harness dhat-rs (`dhat 0.3.3` [E]) nos 3 cenários | bytes/op e blocos/op por site (top 10); identifica quem domina malloc/cópia | relatório dhat anexado (esperado [P]: base64 `String`/`Value` + `encode_frame`) | S | nenhum | P0 | F1/F4 |
 
 ### PF-P1 — cortes baratos, cada um com go/no-go medido
 
@@ -164,7 +181,7 @@ HumanControl, **e** RSS −50% **ou** >100 Raptors/host).
 | PF-P1-05 | `opt-level=3` por pacote quente; medir binário | `[profile.release.package.*]` p/ `browse-cdp`, `rowser-stream`, `browse-core` (workspace `"z"` hoje; deps quentes já em 3) | ≥1,1× mediana nos benches nomeados, p95 não pior, binário ≤+10%; senão no-go documentado | E2 da nota §7 (build × PF-P0-01) | S | binário maior; `"z"` pode custar runtime [E] — medir, não presumir | P1 | F1/F4 |
 | PF-P1-06 | Experimento alocador global (mimalloc → tikv-jemalloc) | binário de bench primeiro (`#[global_allocator]`), produto só com go | p99 −10% **ou** RSS −10% com throughput igual; senão manter glibc | E3: PF-P0-01 + RSS por processo (Rust ≠ RSS Chrome) | M | RSS pode subir (jemalloc purga/THP [E]); nunca esperar queda do RSS do Chrome | P1 | F1 |
 | PF-P1-07 | `AxNode.bounds: Option<Rect>`; `FrameHeader.kind` sem `String` | `rowse.rs:527-535` (`Option<Value>` mapa hoje); `protocol.rs:91-106` (`kind: String="frame"`) | menos alloc/AX e/frame; bench `ax_prune` bytes/nó sem regressão de formato | bench ax_prune + testes snapshot/stream | S | baixo; serializar `Rect` só na saída | P1 | F3/F4 |
-| PF-P1-08 | `MAX_AX_BYTES`/`MAX_AX_NODES` por aba/snapshot + reserva RAII | cache AX `rowse.rs`; reserva no estilo `PackLimits` | estouro = erro tipado (sem OOM/truncamento silencioso de nó acionável); RSS flat no soak (fecha RA-PERF-05) | teste estouro fixture grande + snapshot normal sem regressão | S | cap calibrado com corpus P3, não por chute | P1 | F3 |
+| PF-P1-08 | `MAX_AX_BYTES`/`MAX_AX_NODES` por snapshot + reserva RAII — **caps APLICADOS @ `a269f65`** (fecha RA-PERF-05); reserva RAII **não feita** | `rowse.rs` (`collect_ax`); reserva no estilo `PackLimits` se medida | estouro = erro tipado (sem OOM/truncamento silencioso de nó acionável); RSS flat no soak | teste estouro fixture grande + snapshot normal sem regressão | S | cap calibrado com corpus P3, não por chute | P1 | F3 |
 
 ### PF-P2 — só com perfil/gatilho (fechar como “não fazer” é sucesso)
 
@@ -188,7 +205,8 @@ pequeno; shm entre Raptors/Chrome sem gate; FFI/CEF/`//content` antes de P6-03;
 
 ## 7. P0/P1/P2 — LLM/agents/MCP (pesquisa 6: `RUST-LLM-AGENTS.md`)
 
-> **Status @ `eee9661`: LA-P0-01/02/04/05 aplicados/auditados; LA-P0-03 pendente.**
+> **Status @ `803902f` (2026-12-15): LA-P0-01/02/04/05 aplicados/auditados/medidos; LA-P0-03 medido
+> (corpus 12 páginas, alvo provisório `o200k`; `chars/4` erra 42,88% no AX → LA-P1-03 disparado).**
 > Server MCP próprio já stdio 2 eras (`2025-11-25`…`2024-11-05` + `2026-07-28`
 > discover/_meta) + skills SEP-2640 via instalador opencode/Claude/Codex/etc.; sem
 > HTTP/OAuth. Contagens default 35/36 e flag ON 46/47 **medidas via `tools/list` real**
@@ -202,7 +220,7 @@ pequeno; shm entre Raptors/Chrome sem gate; FFI/CEF/`//content` antes de P6-03;
 |---|---|---|---|---|---|---|---|---|
 | LA-P0-01 | **APLICADO @ `c00ac0f`** — completar `outputSchema` faltantes (`ax_snapshot`/`vault_fill`/`human_control`) | `browse-core` helper `output_schema`/`schema_mismatch` (`lib.rs:548-562,810-825`); `ax_snapshot` `rowse.rs:837`, `vault_fill` `:3085`, `human_control` `human_control.rs:399` (hoje `None`; `act`/`hunt` já têm) | `structuredContent` validado no subset (type/properties/required); erro de forma = `isError:true` genérico, nunca panic; default 35/flag OFF intactos | teste schema por tool (`schema_mismatch`) + suíte relay existente | M | schema estrito demais rejeitar chave extra legítima — manter semântica loose (“may carry more keys”) | P0 | F3/F4/F5 |
 | LA-P0-02 | **AUDITADO sem mudança @ `c00ac0f`** — já separado: toda falha de tool vira resultado `isError:true`; só parse/método/URI viram erro JSON-RPC; teste MCP cobre tool desconhecida vs protocol errors — separar erro tool-level ≠ protocol-level | `browse-core` `ToolOutput`/`isError` (`lib.rs:791-808`) + dispatch `browse/src/mcp.rs` (referência `rmcp` [E]) | request inválido ≠ tool que rodou e falhou: um vira erro de protocolo opaco, outro `isError:true` visível ao usuário | unit: request malformado vs tool com erro; sem regressão nos clientes atuais | M | cliente que hoje lê todo erro como tool pode mudar leitura — teste por surface | P0 | F1 |
-| LA-P0-03 | **PENDENTE** — declarar modelo-alvo de tokens + bench S3 (tokenizer real ainda sem aplicação; `maxTokens*4` continua) | decisão operador/cliente registrada; corpus AX ≥10 págs versionado (P3-09); comparar `chars/4` vs `tiktoken-rs` vs HF `tokenizers` | erro % mediana/p95 vs usage do provedor, latência p95/snapshot, RSS vocab; `chars/4` segue declarado heurística até decisão | bench S3 da nota LLM §5 (mesmo corpus, 3 contadores) | M | modelo-alvo multi-modelo/troca invalida bench — registrar modelo+tokenizer+data | P0 | F3 (P3-09) |
+| LA-P0-03 | **MEDIDO @ `2a20502`** (2026-12-15) — modelo-alvo **provisório** `o200k_base`/GPT-4o + bench S3 no corpus P3-09; decisão final do alvo = operador/cliente; `maxTokens*4` continua até lá | decisão operador/cliente registrada; corpus AX 12 págs versionado (P3-09); comparar `chars/4` vs `tiktoken-rs` vs HF `tokenizers` | erro % mediana/p95: AX `chars/4` 42,88%/46,01% vs o200k; HTML 10,48%; mediana de redução 92,30% — [`PERCEPTION-TOKENS.md`](PERCEPTION-TOKENS.md) | bench S3 da nota LLM §5 (mesmo corpus, 3 contadores) | M | modelo-alvo multi-modelo/troca invalida bench — registrar modelo+tokenizer+data | P0 | F3 (P3-09) |
 | LA-P0-04 | **MEDIDO @ `c00ac0f`** — conformance S7 + contagens reais via `tools/list` (stdio `--tools all`: OFF 35/36, ON 46/47, Labs off/on; bate com docs; `plain` tem menos, não medida) | suíte fixa: eras `initialize` + `2026-07-28` discover/_meta, skills SEP-2640, surfaces `plain`/`execute`/`all` | casos verdes; **35/36 OFF e 47/46 ON conferidos via listagem real** (hoje derivado [C]); pré-requisito de LA-P1-01/02 | suíte S7 antes/depois de qualquer troca de SDK | M | sem isto, troca de SDK não tem paridade mensurável | P0 | F1 |
 | LA-P0-05 | **MANTIDO @ `c00ac0f`** — manter server próprio como contrato público (guarda de decisão); nenhum SDK promovido | nenhum SDK agente/MCP novo no workspace (`rmcp`/`rust-mcp-sdk`/Rig/Swarms/`llm` só em spike LA-P1-*) | nenhuma dep promovida sem spike+paridade; 35 default/protocolo v3/flag OFF intactos; libs terceiros nunca no nome da tool | review de diff + LA-P0-04 verde | S | troca por estética reescreve relay/skills/surfaces já funcionais | P0 | transversal |
 
@@ -212,7 +230,7 @@ pequeno; shm entre Raptors/Chrome sem gate; FFI/CEF/`//content` antes de P6-03;
 |---|---|---|---|---|---|---|---|---|
 | LA-P1-01 | Spike `rmcp` 3.14.0 (S1) | worktree/`/tmp` isolado: structs serde+`schemars` p/ `act`+`hunt`; stdio mínimo + Streamable HTTP local (Apache-2.0, MSRV 1.88 [E]) | schema publicado byte-comparável ao atual; `initialize`+`server/discover`; paridade erro tool/protocol; latência p95 `tools/list` sem regressão vs server próprio | harness S1/S7 (LA-P0-04) | M | custo de reescrever mantendo relay/skills; promover só com paridade medida | P1 | F1 |
 | LA-P1-02 | Spike `rust-mcp-sdk` 2.1.1 (S2) | mesmo harness S1, Axum (MIT, MSRV 1.89 [E-declarado]; 2.x só `2026-07-28` stateless, 1.x LTS `2025-11-25`) | idem S1 + handshake OAuth local rejeitando token de outra audiência/jaula (`aud`/`iss`); decisão: escolher **0 ou 1** SDK, nunca os dois | harness S1/S2/S7 | M | API rápida (0.8→2.1 em 2026); claims “Tier1/100% conformance” são do fornecedor, não medidos [E-declarado] | P1 | F1 |
-| LA-P1-03 | Tokenizer real **só se** erro > limiar (S3→promoção) | HF `tokenizers` do modelo-alvo (preferir) ou `tiktoken-rs` 0.5.9 se OpenAI; cache 1 tokenizer por vez, fora do caminho quente de frame; nunca rede em `collect_ax` | go só se erro mediano >15% no corpus AX **e** p95 <~1% do snapshot (limiar [P] da nota); RSS do `tokenizer.json` versionado medido | resultado LA-P0-03 anexado | M | artefato externo/versionamento; contagem final do prompt continua do cliente | P1 | F3 |
+| LA-P1-03 | Tokenizer real **GATILHO DISPARADO** (erro AX 42,88% >15%, `2a20502`) — **não iniciado**; só com decisão do modelo-alvo (S3→promoção) | HF `tokenizers` do modelo-alvo (preferir) ou `tiktoken-rs` 0.5.9 se OpenAI; cache 1 tokenizer por vez, fora do caminho quente de frame; nunca rede em `collect_ax` | go só se erro mediano >15% no corpus AX **e** p95 <~1% do snapshot (limiar [P] da nota); RSS do `tokenizer.json` versionado medido | resultado LA-P0-03 anexado | M | artefato externo/versionamento; contagem final do prompt continua do cliente | P1 | F3 |
 | LA-P1-04 | `rstructor` só harness derive-only (S4) | extração/classificação de texto de agente em fixture (sem página real); build `default-features=false, features=["derive"]` primeiro (MIT 0.6.0 [E]) | % válido 1ª tentativa e após retry com teto explícito; custo tokens do re-ask; no-go se retry virar loop | harness S4 offline/mock | S | crate 1 autor/downloads pequenos; suporte structured-output varia por provedor — medir por provedor; nunca parser de página/comando | P1 | transversal (harness) |
 | LA-P1-05 | Gateway LLM **só** multi-provider + redação (S6) | candidato fora do opencode; fixture PII/segredo em prompt+resposta; revisão de licença do componente usado | gatilho: ≥2 provedores fora do opencode **e** 0 ocorrências em trace/log persistido; cache semântico desligado com dado de página; licença aprovada (atenção ELv2≠OSI) | teste S6 da nota LLM §5 | M | LangDB→vLLora: ELv2 no principal [E]; redação do relay (`SECURITY.md` §2) já existe na camada certa — gateway não substitui `rowser-vault` | P1 | transversal |
 | LA-P1-06 | Fuzz prompt-injection (S5) | páginas-fixture com instruções em AX/texto contra `act`/`hunt`/`execute` guardado | 0 comandos derivados de texto de página (sem `backendNodeId` válido/recheck); qualquer execução = no-go/correção antes de promover schema novo | fixture + suítes `act`/`hunt_tool`/`execute_secret_guard` | M | página é dado não confiável — delimitar dado×instrução no cliente | P1 | F1/F3 |

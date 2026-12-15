@@ -12,6 +12,14 @@
 > Marcadores: **[E]** medido/lido nesta lane · **[C]** código/doc local ·
 > **[P]** proposta/julgamento (não é fato nem medição).
 > Sem PII, sem segredo, sem handle real — só placeholders.
+>
+> **Atualização pós-`p4-relay` (2026-12-15, @ `8304a9c`/`716a331`):** o gate `protocol_send` no
+> dispatch do relay e o B10 no stream **foram fechados no relay** ([`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md)
+> §8; [`SECURITY.md`](SECURITY.md) §8.4). O corpo abaixo preserva o estado em que a pesquisa foi
+> escrita; onde ele diz "B10 não wired"/"gate cru pendente", ler **fechado no dispatch em
+> `8304a9c`**, com as ressalvas restantes: `execute` aninhado ainda alcança page tools fora do
+> dispatch e o `GuardedTabDriver::protocol_send` do `browse-core` segue delegando. WebRTC/QUIC,
+> TTL token×pausa, chave/replay em memória e journal single-host continuam abertos.
 
 ## 1. Decisão preservada (research note do operador)
 
@@ -241,7 +249,12 @@ qualquer "no-go" mantém o desenho atual (motor + `human_control` sem UI):
       token OOB com painel sem vazar para output/log; `busy`/`substituted` preservados.
 - [ ] **Gate cru fechado**: `protocol_send` (e tools de escrita do relay) recusados
       durante o lease — fechar H7-09 parcial antes de prometer "agente pausado".
-- [ ] **B10 wired no stream**: nenhuma captura com campo revelado; teste com senha visível.
+      > Pós-`p4-relay` (`8304a9c`): fechado **no dispatch** (`GatedTab::protocol_send`,
+      > `protocol_driver`, allowlist mínima; teste `protocol_send_gate`). Restam `execute`
+      > aninhado e o `GuardedTabDriver::protocol_send` do `browse-core` → item segue parcial.
+- [x] **B10 wired no stream**: nenhuma captura com campo revelado; teste com senha visível
+      (feito na lane `p4-relay`, `8304a9c`: `FrameGate` + `stream_b10` em Chrome real; a
+      composição interna do Chrome não é impedida, só a publicação do frame).
 - [ ] **Observabilidade mínima**: `wait_ms`/aging/profundidade derivados de
       `LeaseView`+`AuditRecord` (sem campo novo sensível); limiares da §7.2 aceitos
       ou explicitamente adiados pelo operador.
@@ -269,6 +282,8 @@ qualquer "no-go" mantém o desenho atual (motor + `human_control` sem UI):
   degrada o canal de intervenção que devia ser pontual.
 - **Agente não-sandbox total durante o lease** (gate cru pendente) — risco de
   escrita concorrente enquanto o humano dirige, até o item da §8 ser fechado.
+  > Pós-`p4-relay` (`8304a9c`): o dispatch recusa as tools de página durante o lease;
+  > o risco residual é `execute` aninhado + `GuardedTabDriver` (core).
 - **Restart perde leases/replay-cache/audit em memória**; fila persistente sem
   desenho vaza risco de persistir o que nunca pode ser persistido (token/valor).
 - **Crates citadas não verificadas upstream nesta lane** (licença, manutenção,

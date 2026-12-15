@@ -45,11 +45,11 @@ Convenções gerais:
 | `destroy_raptor` | Novo, implementado atrás de flag | Não estava nas 9; encerra abas + processo por `raptor_id` ou `tab` |
 | `hunt` | Implementado atrás de flag (P1-09, `26b1b09`; `supervise` `dd41727`) | V1 mínimo **sem `steps`/`eval`/JS**: valida antes de spawnar; task só spawna Raptor isolado, abre `url`, reporta url/title e destrói o Raptor; `collectAll`/`failFast`/`barrier`/timeout com cleanup; arg opcional `supervise` (default `true`, só `CollectAll`, repõe ≤1× `driver_lost` com deadline restante — `hunt_kill_supervisor`) (ver §2, “Implementação atual”) |
 | `navigate` | Existente, sem mudança | Opera na aba Raptor como tool de página comum |
-| `ax_snapshot` | Implementado atrás de flag | Modos `compact`/`aria`/`ax`; **sem `value`** (nunca emitido, nem descendentes textuais de valor); `within`/`diff` não implementados |
-| `act` | Implementado atrás de flag (P3-07) | Por `ref` AX/`backendNodeId` (sem CSS de nome/id, sem JS, sem `secret_ref`); recheck `DOM.describeNode` anti-TOCTOU; texto nunca ecoado; lease gate inclui `act` |
+| `ax_snapshot` | Implementado atrás de flag | Modos `compact`/`aria`/`ax`; **sem `value`** (nunca emitido, nem descendentes textuais de valor); caps `MAX_AX_NODES=20_000`/`MAX_AX_BYTES=2_000_000` com `ResourceExhausted`; `within`/`diff` não implementados; OOPIF limitação medida; p95 5k 375 ms O2/613 ms debug (`a269f65`) |
+| `act` | Implementado atrás de flag (P3-07) | Por `ref` AX/`backendNodeId` (sem CSS de nome/id, sem JS, sem `secret_ref`); recheck `DOM.describeNode` anti-TOCTOU; texto nunca ecoado; lease gate inclui `act`; round-trip 58/58=100% medido (`67d0eb5`) |
 | `vault_fill` | Implementado atrás de flag, parcial | **Alias que delega a `fill_secret`** (valor cru; TOTP não passa por ele) |
 | `vault_totp` | Implementado atrás de flag (tool adicional) | Mesmos args/guardas de `fill_secret`; preenche código TOTP RFC 6238 (6/30/SHA-1) de seed base32; saída `[hidden: 6 characters]`; seed/código nunca no output |
-| `request_flare` | Implementado atrás de flag, parcial | Via `handoff` atual + token interno `rowser-flare` (nunca exposto); retorno só `{outcome}`, sem `resolvedAt` |
+| `request_flare` | Implementado atrás de flag, parcial | Aba Raptor: lease `HumanControl` via `FlareActor` (`8304a9c`), audit integrado; token out-of-band nunca exposto; aba não-Raptor: `handoff` legado; retorno só `{outcome}`, sem `resolvedAt` |
 | `human_control` | Novo, implementado atrás de flag | Takeover nativo (`rowser-stream`) em aba Raptor: lease pausado, WS loopback, metadata/audit; token só out-of-band, nunca no output; `StreamMetrics` (RA-STREAM-07) expõe drop/coalesce counters no status JSON aditivo |
 | `imprint_save` | Implementado atrás de flag, parcial | ChaCha20-Poly1305; crate `rowser-imprint`; store em disco 0600 **só com** `OPENCODE_BROWSER_IMPRINT_KEY` (senão memória); **IndexedDB não capturado** → `PartialCapture` explícito (`partial:true`) |
 | `imprint_clone` | Implementado atrás de flag, parcial | Cookies antes de navegar + storage após load (isolated world, escopo/caps `ResourceExhausted`); ≥2 clones isolados e fonte imutável provados; verificação pós-clone best-effort; profile-copy P2-10 existe no crate mas **não wired** |
@@ -339,12 +339,33 @@ contrato: **nunca emite `value`** — nem redactado, o valor nem é coletado
 (names truncados a 100 chars); bounds `DOM.getBoxModel` com fallback
 `DOM.getContentQuads` (`includeBounds` default `true`); budgets `maxItems`
 (default 200, clamp 1..1000) e `maxTokens` (default 2000, clamp 100..20000,
-heurística `maxTokens*4` chars — tokenizer real/modelo-alvo LA-P0-03 pendente) com
+heurística `maxTokens*4` chars — tokenizer real/modelo-alvo: LA-P0-03 medido (`o200k` provisório; erro 42,88% no AX → LA-P1-03), `maxTokens*4` continua) com
 `truncated`; `output_schema` declarado (LA-P0-01, `c00ac0f`): descreve o objeto JSON de
 `mode:"ax"`; `compact`/`aria` seguem texto puro sem `structuredContent` (nunca viram
 `schema_mismatch`/erro); **`within`/`diff` não implementados** e
 fora do schema atual. Conteúdo OOPIF pode ficar fora (sessão principal; ver
 [`INTEGRATION.md`](INTEGRATION.md)).
+
+**Limites medidos (P3-11, `a269f65`; bench de poda `e49b9fb`) — detalhe em
+[`PERCEPTION.md`](PERCEPTION.md):**
+- Caps fail-closed: `MAX_AX_NODES = 20_000` sobre a árvore crua antes de processar e
+  `MAX_AX_BYTES = 2_000_000` sobre a saída projetada **antes de serializar**; estouro →
+  `ResourceExhausted:` + nome do cap, nunca nó/valor. Fixture de 5k = 5007 nós; saída default
+  medida 186 nós/7.959 bytes; testes fake de 20.001 nós e role de 2 MB.
+- Poda `prune_ax_nodes`: focused nunca podado; role acionável com backend id nunca podado
+  (mesmo `ignored`); `ignored` fora disso descartado; descendentes textuais de role com valor
+  descartados. Nome ≤100 chars. Proptest determinístico: 2 testes/300 árvores (`ax_props`).
+- Bounds: `DOM.getBoxModel` por nó, fallback `DOM.getContentQuads`, janela de 16 chamadas
+  concorrentes; `includeBounds` default `true`.
+- p95 5k nós loopback: **375 ms** (O2, n=30, default compact+bounds) / 613 ms debug; budget do
+  gate 500 ms O2, 1000 ms debug. Bench isolado da poda em release: p50 2,87 ms/p95 9,37 ms.
+- `mode:"aria"` é **byte-idêntico** ao `snapshot` atual (Chrome real, canários; `snapshot`
+  intocado).
+- OOPIF: `ax_oopif_limitation` mediu iframe same-origin **fora** do AX principal
+  (`snapshot`/`aria` alcançam) → limitação documentada; não prometer cobertura OOPIF.
+- Tokens: corpus de 12 páginas reais, mediana de redução **92,30%** em `o200k_base`
+  (alvo provisório); `maxTokens` continua heurística `chars/4` (erro medido 42,88% no AX →
+  LA-P1-03 disparado). Ver [`PERCEPTION-TOKENS.md`](PERCEPTION-TOKENS.md).
 
 ---
 
@@ -411,6 +432,30 @@ contagens) e nada entra no secret registry da aba. `act` está no lease de escri
 junto de `vault_fill`/`vault_totp`. Limitações: frame principal (OOPIF pode falhar),
 refs `aria` não resolvem, sem hit-test, sem upload/drag/dialog. Evidência:
 `rowse_tools` 18 + `rowse_act_e2e` 1 (Chrome real).
+**Round-trip medido (P3-10, `67d0eb5`):** `ax_roundtrip` **58/58 = 100%** ≥95% em 16 roles
+(button/link/textbox/searchbox/spinbutton/slider/checkbox/radio/combobox/switch/tab/menuitem/
+menuitemcheckbox/menuitemradio/option/listbox), denominador fixado pelo 1º snapshot com 9
+`<option>` de select fechado excluídos por `no_box` e contados; probe inicial 91,23%. É fixture
+loopback benigna (sem SPA/re-render/navegação) — não promete a mesma taxa na web real.
+
+---
+
+## 5a. `screenshot{som:true}` (opção adicional, P3-08)
+
+**Mapeamento:** não é tool nova; é um param booleano `som` (default `false`) da tool
+`screenshot` existente. Contagem intacta: `browse-capture::tools()` = 11; relay 35/36 OFF e
+46/47 ON inalterados.
+
+- Só **viewport PNG**: recusa `format` jpeg/webp, `fullPage`, `clip`, `ref`/`selector`;
+  incompatível com `labels`; `scale`/`path` valem.
+- Saída: PNG com overlay numerado + `som: [{n, backend_node_id, role, name, bounds}]`
+  (1..N, ordem de leitura, cap 80, nome ≤80 chars, bounds viewport CSS).
+- **B10 primeiro:** senha revelada recusa antes de capturar/ler AX (sem imagem e sem mapa);
+  re-mascarado volta a funcionar.
+- Não é percepção primária (`snapshot`/`ax_snapshot` seguem o caminho principal).
+- Limites: main frame/OOPIF, cap fixo 80, tags podem sobrepor, até 80 bounds sequenciais sem
+  p95 medido. Evidência: 6 testes `som` (5 Chrome) + 72 lib + 91 regressão. Detalhe em
+  [`SOM.md`](SOM.md).
 
 ---
 
@@ -524,15 +569,15 @@ estrito do `rowser-vault`: maiúsculas, sem espaços internos.
 request_flare({ tab: 12, message: "Faça login/2FA no site e clique em Continue" })
 ```
 
-**Implementação atual:** implementado atrás de flag usando o **`handoff` atual**
-do relay (card por aba; irmãos não param) — não um túnel novo. Mapeamento:
-`continued→resumed`, `timeout→timeout`, `closed|cancelled→cancelled`;
-retorno só `{outcome}` (**sem `resolvedAt`** do exemplo original). Cada chamada
-cunha um token interno single-use da `rowser-flare` (bind raptor/tab/origin, TTL
-curto clampado a 300 s, chave process-local), verifica na hora e **nunca o
-retorna nem o loga** (best-effort: falha de mint não derruba a chamada). O ator
-de pausa `PausedForHuman` e o transporte WebRTC/QUIC da fase 4 **não** estão
-wired; validação de `timeoutSeconds` 1..3600 (default 600).
+**Implementação atual (`8304a9c`, p4-relay):** implementado atrás de flag. Em aba
+**Raptor** usa o lease nativo `HumanControl` via `FlareActor` (`run_flare`): cria
+lease, audita `opened`/`paused`, mostra o card in-tab e resolve uma vez
+(`continued→resumed`, `timeout→timeout`, `cancelled/closed/released/revoked→cancelled`);
+o token fica out-of-band e é descartado no fim, **nunca** no resultado/erro/audit.
+Aba não-Raptor/extensão usa o `handoff` legado (adapter explícito), e sem relay cai
+em `ctx.browser.handoff`. Retorno só `{outcome}` (**sem `resolvedAt`** do exemplo
+original); `timeoutSeconds` 1..3600 (default 600). O transporte WebRTC/QUIC da
+fase 4 **não** foi iniciado. Detalhe em [`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8.3.
 
 ---
 
@@ -611,9 +656,11 @@ loopback `127.0.0.1:0`, pause/resume do lease, crop pixel por `register_tab_crop
 quando `region` é dada). O token **nunca** está no output/audit/erro: entrega
 out-of-band via `take_pending_token` (gancho interno de painel/teste, uso único)
 ou `WebhookNotifier` (só metadados). Limites honestos: o gate `GatedTab` cobre a
-superfície semântica, mas `protocol_send` cru e as demais tools do relay **não** são
-bloqueadas pelo lease no dispatch atual; estado em memória; WS/JPEG sem TLS;
-B10 não wired no stream. Ver [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md).
+superfície semântica e, **desde `8304a9c` (p4-relay)**, `protocol_send` checa o lease, o
+dispatch recusa tools de página durante a pausa (allowlist mínima) e o B10 está no
+stream (`FrameGate`); restam `execute` aninhado e `GuardedTabDriver` do `browse-core`,
+estado em memória, WS/JPEG sem TLS e TTL token×pausa. Ver
+[`HUMAN-CONTROL.md`](HUMAN-CONTROL.md) e [`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8.
 
 ---
 
