@@ -51,8 +51,8 @@ Convenções gerais:
 | `vault_totp` | Implementado atrás de flag (tool adicional) | Mesmos args/guardas de `fill_secret`; preenche código TOTP RFC 6238 (6/30/SHA-1) de seed base32; saída `[hidden: 6 characters]`; seed/código nunca no output |
 | `request_flare` | Implementado atrás de flag, parcial | Via `handoff` atual + token interno `rowser-flare` (nunca exposto); retorno só `{outcome}`, sem `resolvedAt` |
 | `human_control` | Novo, implementado atrás de flag | Takeover nativo (`rowser-stream`) em aba Raptor: lease pausado, WS loopback, metadata/audit; token só out-of-band, nunca no output; `StreamMetrics` (RA-STREAM-07) expõe drop/coalesce counters no status JSON aditivo |
-| `imprint_save` | Implementado atrás de flag, parcial | ChaCha20-Poly1305 (não age); store **em memória**, sem disco; **sem IndexedDB** |
-| `imprint_clone` | Implementado atrás de flag, parcial | Cookies antes de navegar + storage após load; verificação best-effort |
+| `imprint_save` | Implementado atrás de flag, parcial | ChaCha20-Poly1305; crate `rowser-imprint`; store em disco 0600 **só com** `OPENCODE_BROWSER_IMPRINT_KEY` (senão memória); **IndexedDB não capturado** → `PartialCapture` explícito (`partial:true`) |
+| `imprint_clone` | Implementado atrás de flag, parcial | Cookies antes de navegar + storage após load (isolated world, escopo/caps `ResourceExhausted`); ≥2 clones isolados e fonte imutável provados; verificação pós-clone best-effort; profile-copy P2-10 existe no crate mas **não wired** |
 
 ---
 

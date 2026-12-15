@@ -1,10 +1,13 @@
-# Rowser — Imprint cifrado: crate `rowser-imprint`, relay (P2-02/03/06/07/08) e limite IndexedDB (P2-04)
+# Rowser — Imprint cifrado: crate `rowser-imprint`, relay (P2-02/03/06/07/08), IndexedDB parcial (P2-04), profile-copy (P2-10) e soak (P2-09)
 
-> Estado: lane p2-relay-core sobre `rowser-integration` @ `bb495ee` (crate `rowser-imprint`
-> mergeado da lane p2-crate; sem commit). Só `imprint_save`/`imprint_clone` atrás da flag
-> `OPENCODE_BROWSER_ROWSER_TOOLS` (default OFF); relay vivo `:19988`, perfil/Chrome do operador e
-> OpenBao intocados. Código: `rust/crates/rowser-imprint/` (núcleo puro) e
-> `rust/crates/browse-relay/src/rowse.rs` §Imprints (driver + tools). Testes:
+> Estado: integração `rowser-integration` @ `3e09994` (2026-12-15) com as lanes da Fase 2
+> mergeadas: crate `rowser-imprint` (`ad8a562`, P2-01..06), wiring/CHIPS/isolated world/caps/clone
+> (`f0508b3`, P2-02/03/07/08), profile-copy (`8092ccb`, P2-10) e soak 100 clones (`b6fc519`,
+> P2-09). Gate final da fase: **F 0, G1 0, G2 1171 passed / 0 failed / 2 ignored** (§6.2).
+> Só `imprint_save`/`imprint_clone` atrás da flag `OPENCODE_BROWSER_ROWSER_TOOLS` (default OFF);
+> relay vivo `:19988`, perfil/Chrome do operador e OpenBao intocados. Código:
+> `rust/crates/rowser-imprint/` (núcleo puro) e `rust/crates/browse-relay/src/rowse.rs`
+> §Imprints (driver + tools). Testes: `rust/crates/rowser-imprint/tests/*.rs`,
 > `rust/crates/browse-relay/tests/imprint_*.rs`, `rowse_tools.rs`, `rowse_e2e.rs`,
 > `rust/crates/browse/tests/mcp_protocol.rs`.
 
@@ -171,7 +174,9 @@ simétrico — esforço L do roadmap, com superfície de corrupção silenciosa
 grande. **Decisão: `PartialCapture` explícito** (acima), nunca cópia
 silenciosamente parcial. Trilha para IDB completo depois: serializador tipado
 com testes de restore por origem + caps (P2-04 resto) ou a cópia de perfil com
-browser parado (P2-10), que cobre IDB sem entender o formato.
+browser parado (P2-10), que cobre IDB sem entender o formato — implementada como
+crate em [`IMPRINT-PROFILE-COPY.md`](IMPRINT-PROFILE-COPY.md) e ainda **não
+wired** no relay.
 
 Nota de guarda: no driver Raptor direto esses métodos CDP não passam pelo
 `GuardedTabDriver`; pelo caminho guardado do relay, `IndexedDB.*` fora de
@@ -222,17 +227,21 @@ A fonte é imutável: capturar/clonar só lê o envelope/snapshot.
 - Caps retornam erro com prefixo `ResourceExhausted:` e a substring do cap,
   como resultado `isError:true` (sem panic, sem dump de estado).
 
-## 6. Evidência medida (lane p2-relay-core)
+## 6. Evidência medida (lanes da Fase 2 + gate final @ `3e09994`)
+
+### 6.1 Por lane
 
 Ambiente: `CARGO_TARGET_DIR=/tmp/opencode/target-p2`, `CARGO_BUILD_JOBS=2`,
-Chrome `/tmp/opencode/chrome/chrome-linux64/chrome`. Crate `rowser-imprint`:
-36 testes (report da lane p2-crate, merge `ad8a562`).
+Chrome `/tmp/opencode/chrome/chrome-linux64/chrome`.
 
 | Gate | Comando | Resultado |
 |---|---|---|
-| crate + store + IDB | `cargo test -p browse-relay --test imprint_store --locked -- --test-threads=1` | 10 passed, 0 failed |
-| hardening novo | `cargo test -p browse-relay --test imprint_clone_hardening --locked -- --test-threads=1` | 5 passed, 0 failed |
-| Chrome real novo | `cargo test -p browse-relay --test imprint_capture_e2e --locked -- --test-threads=1` | 2 passed, 0 failed |
+| crate `rowser-imprint` (p2-crate, `ad8a562`) | `cargo test -p rowser-imprint --locked -- --test-threads=1` | 36 passed, 0 failed (cookies 4, crypto 7, envelope 6, idb 5, store 10, web_storage 4) |
+| crate + profile-copy (p2-profile-copy, `8092ccb`) | idem | **45 passed** (36 + profile_copy 9) |
+| store + IDB | `cargo test -p browse-relay --test imprint_store --locked -- --test-threads=1` | 10 passed, 0 failed |
+| hardening | `cargo test -p browse-relay --test imprint_clone_hardening --locked -- --test-threads=1` | 5 passed, 0 failed |
+| CHIPS/isolated Chrome | `cargo test -p browse-relay --test imprint_capture_e2e --locked -- --test-threads=1` | 2 passed, 0 failed |
+| soak 100 clones (p2-soak, `b6fc519`) | `cargo test -p browse-relay --test imprint_clone_soak --locked -- --test-threads=1` | 1 passed, 0 failed (gate exato 67,0 s) |
 | tools fake | `cargo test -p browse-relay --test rowse_tools --locked -- --test-threads=1` | 20 passed, 0 failed |
 | E2E relay+Chrome | `cargo test -p browse-relay --test rowse_e2e --locked -- --test-threads=1` | 1 passed, 0 failed |
 | MCP | `cargo test -p rowser --test mcp_protocol --locked -- --test-threads=1` | 10 passed, 0 failed |
@@ -240,7 +249,40 @@ Chrome `/tmp/opencode/chrome/chrome-linux64/chrome`. Crate `rowser-imprint`:
 | clippy | `cargo clippy -p browse-relay -p rowser --all-targets --locked -- -D warnings` | ok |
 | fmt | `cargo fmt --all -- --check` | ok |
 
-Medições de comportamento:
+### 6.2 Gate final da fase (`final-gate`, 2026-12-15 12:27–12:41Z)
+
+Worktree `/tmp/opencode/final-gate` @ `3e0999404190187e600b0e2d21825d57f4a912e1` (= integração,
+pré-condição: nenhuma lane Chrome em paralelo; G2 rodou isolado, 1ª corrida). Logs com o SHA
+completo no cabeçalho em `/tmp/opencode/final-gate/logs/`.
+
+| Gate | Comando | Exit | Mediado |
+|---|---|---|---|
+| F fmt | `cargo fmt --all -- --check` | **0** | 1 s |
+| G1 clippy | `cargo clippy --workspace --all-targets --locked -- -D warnings` | **0** | 0 warnings, 40,12 s |
+| G2 test | `BROWSE_TEST_CHROME=… cargo test --workspace --locked -- --test-threads=1` | **0** | **89 blocos, 1171 passed / 0 failed / 2 ignored**, ~11,5 min |
+| doc | `cargo doc --workspace --no-deps --locked` | **0** | 11 warnings **pré-existentes** fora das crates novas (`rowser-stream`, `browse-relay`, bins, `rowser-vault`) |
+| scan | regex segredo/PII nas 5874 linhas added do diff `b7080cd..3e09994` | — | **0 hits reais** (canários/fixtures sintéticas de teste classificadas) |
+
+Delta vs gate da Fase 1 @ `9bef366` (1094/0/2 em 73 blocos): **+77 passed, +16 blocos**, ignored
+igual (2, pré-existentes: `screencast::tests::measure_base64_decode` e
+`tests::memory_after_big_results`). Nenhum `no Chromium found`.
+
+### 6.3 §12-2 × evidência do gate final
+
+| # | Critério (`ROADMAP.md:301`) | Evidência | Resultado |
+|---|---|---|---|
+| 1 | só ciphertext+sha256, 0 plaintext | `crypto.rs:41` `roundtrip_and_plaintext_never_in_envelope`; `store.rs:66` `canary_never_touches_disk`; store 0600/0700 `store.rs:82`; soak `scan_clean` | PASS |
+| 2 | chave/AAD errados falham | `crypto.rs:55` `wrong_key_fails_closed`; `:62` `tamper_matrix_fails_closed`; `store.rs:95` tamper/id-swap; AAD `{imprint_id}\|{origin}\|1` | PASS |
+| 3 | CHIPS preservado, expirado descartado | `cookies.rs:17` golden jar; `:44` expiry boundary; `imprint_clone_hardening.rs:206,259`; Chrome real `imprint_capture_e2e.rs:103` | PASS (loopback http; HTTPS produção não medido) |
+| 4 | IDB completo **ou** `PartialCapture` explícito | `idb.rs:7` default = partial explícito; `:48` legacy→partial; `imprint_store` spike IDB metadata funciona mas dump é lossy | PASS pela **cláusula alternativa** (`partial:true`) — IDB real não é capturado (por desenho) |
+| 5 | clone ≥2 Raptors logados/isolados, fonte imutável | `rowse_e2e`: 2 clones restauram cookie+local/sessionStorage, mutar A não afeta B/fonte, outra origem recusada sem spawn; hardening fake-driver `imprint_clone_hardening.rs:206,237,245,259,318`; `imprint_capture_e2e.rs:103,160` isolated-world/main-world poison | PASS (real Chrome + fake-driver) |
+| 6 | `MAX_IMPRINT_BYTES` enforçado | `envelope.rs:83` caps→`ResourceExhausted`; `web_storage.rs:35`; `store.rs:131`; `imprint_clone_hardening.rs:245,318` (entries, sem tocar browser); `rowse.rs:2445` no tool | PASS (bytes + entries) |
+| 7 | 100 clones RSS ±5%, sem fd leak | `imprint_clone_soak.rs:436`; run2 `--nocapture`: RSS **29976→30320 kB (+344, +1,1%)**, banda ±1498, **fds 15→15**, warmup 75, 100 clones verificados, 64,1 s; gate exato PASS 67,0 s; no gate final 1p em 69,51 s | PASS (`--nocapture` off → números da lane; assert ±5% interno vale) |
+
+P2-10 (fallback, fora do texto §12-2): `profile_copy.rs` (287 l) + 9 testes incluindo Chrome real
+`tests/profile_copy.rs:410` — PASS no gate (9p). **O relay não consome** (sem tool/flag) — ver §7.
+
+### 6.4 Comportamento medido
 
 - **CHIPS (Chrome real, loopback http):** `Storage.setCookies` aceitou cookie
   particionado (`secure:true`, `sameSite:"None"`, `partitionKey.topLevelSite`
@@ -265,12 +307,29 @@ Medições de comportamento:
   key, porque edition 2024 não tem `set_var` seguro).
 - **Plaintext no disco:** varredura canário no diretório inteiro do store = 0
   hits (teste do crate/`imprint_store`).
+- **Soak 100 clones:** 9 runs históricas (report p2-soak): sem arena única as
+  runs 1–3 falhavam a banda (+5,6% a +10,5%) por retenção de arenas glibc por
+  thread; com `GLIBC_TUNABLES=arena_max=1:trim_threshold=65536` via re-exec do
+  teste (sem `unsafe`), RSS fica plano (+1,1–1,7%) e fds estáveis. Leitura:
+  cache/pool limitado enchendo, não leak linear (slope desacelera em todas as
+  runs) — n=100 não distingue os dois (§7).
+
+### 6.5 Profile-copy (P2-10)
+
+Doc próprio: [`IMPRINT-PROFILE-COPY.md`](IMPRINT-PROFILE-COPY.md). Resumo medido:
+9 testes no crate + Chrome real roundtrip 2× (cópia 138 arq/76 dirs/2 403 216 B
+e 137/76/1 492 532 B; relançado no destino, cookie + localStorage presentes);
+`BROWSE_TEST_CHROME` ausente → **FAILED como exigido** (env definido nunca vira
+skip). Gatilho de uso: chamador vê `partial:true` e a sessão depende de
+IndexedDB/Cache/SW; restore = relançar Chrome no diretório copiado. Nunca default.
 
 ## 7. Limites honestos restantes
 
 - IndexedDB (e Cache Storage/service workers) **não** são capturados nem
   restaurados; `partial:true` é o contrato. Sessões que dependem deles pedem
-  P2-10 ou um futuro dump tipado.
+  P2-10 ou um futuro dump tipado. §12 fecha pela cláusula alternativa explícita
+  (`PartialCapture`), **não** por captura completa de IDB — quem ler “IndexedDB
+  completo” isolado superestima a cobertura.
 - Só o main frame: storage de iframes não entra na captura.
 - Filtro `origins` precisa incluir a origem exata da aba: filtro só de host é
   recusado antes da leitura de storage (mensagem diz para passar a origem completa).
@@ -287,6 +346,7 @@ Medições de comportamento:
   com ela, o envelope em disco só é legível com a **mesma** chave. A chave vive
   no ambiente do relay (custódia do operador): quem lê o ambiente lê a chave; o
   store não adiciona criptografia de chave-em-repouso além de 0700/0600.
+  Rotação da chave torna envelopes antigos ilegíveis (apagar o store ao rotacionar).
 - O cap de contagem do store é conferido antes da escrita; sob corrida de saves
   distintos ele é aproximado na margem (o rename atômico é a garantia dura).
 - Symlink plantado dentro do store por quem já escreve no diretório 0700 do
@@ -294,11 +354,33 @@ Medições de comportamento:
 - Cookie de sessão (sem `expires`/`-1`) é restaurado sem expiração; quotas e
   regras de domínio do Chrome podem ainda recusar um cookie no restore, e aí o
   erro de `Storage.setCookies` aparece ao chamador.
+- **Soak (P2-09):** mede o processo do relay de teste, **não** o RSS do Chrome
+  (cada clone lança um Chrome headless de centenas de MB, transitório, fora do
+  `VmRSS`); count=1 sequencial não prova N clones simultâneos; n=100 não
+  distingue cache limitado de leak lento; build debug ≠ binário release; o PASS
+  depende de tunables glibc (`arena_max=1`+trim via re-exec) — em musl/outra
+  libc volta ao comportamento das runs 1–3 (±5% pode falhar); sem tuning o relay
+  real pode reter +1,7–3 MB nas primeiras centenas de clones (decisão de produto
+  pendente: aceitar ou tunar arena no binário); flake sob load (timeout de
+  navegação 30 s) é infra, com cleanup verificado.
+- **Profile-copy (P2-10):** snapshot ≠ live (fonte escrevendo durante a cópia =
+  mistura de instantes; “browser parado” é premissa do chamador, lock é
+  heurístico com janela TOCTOU); WAL/journal de crash não medido; portabilidade
+  Windows/macOS e cross-máquina/usuário não medidas (cookies podem não decifrar
+  fora do keyring original); symlink interno em perfil envelhecido ⇒ recusa
+  total; cap = bytes de payload (`None` não protege disco). **O relay não
+  expõe tool/flag de profile-copy** (wiring = lane futura; decisão da lane).
+- `expect` novo em produção fora desta crate: `rowser-flare/src/audit.rs:177`
+  (§ ROADMAP/FLARE-AUDIT-TUNNEL) — panic path de serialização de struct própria.
 
 ## 8. Próximo passo
 
-- Rodada futura de stress/produto: soak de 100 clones com RSS/fds (lane
-  p2-soak), cópia de perfil com browser parado (P2-10) para cobrir IDB/serviços,
-  dump tipado de IDB com caps, CHIPS em HTTPS real e restore multi-origem.
+- Rodada de stress/produto: soak ≥1000 clones no binário release como processo
+  separado (RSS do relay real + PSS do Chrome por clone), decisão de tuning de
+  arena no relay; CHIPS em HTTPS real; restore multi-origem; dump tipado de IDB
+  com caps.
+- Decidir o wiring de profile-copy (tool dedicada × flag × parâmetro) com o
+  browser parado confirmado antes de copiar; medir recusa por symlink em perfil
+  real, restore pós-crash (WAL) e cross-machine.
 - Antes de release: decidir a custódia da chave de produção (chave estável +
-  state dir) e documentar a janela de memória para o usuário final.
+  state dir + rotação) e documentar a janela de memória para o usuário final.

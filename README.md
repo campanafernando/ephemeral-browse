@@ -138,6 +138,15 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
   1094/0/2), kill+supervisor em teste único (`hunt supervise`), RA-STREAM-05 parcial /
   RA-STREAM-07 aplicado (`StreamMetrics`); §12 Fase 1 atendido tecnicamente (ROADMAP).
 - [`docs/rowser/ROADMAP.md`](docs/rowser/ROADMAP.md) — status real das fases 0–7 e próximos passos.
+- [`docs/rowser/IMPRINT.md`](docs/rowser/IMPRINT.md) — Imprint cifrado: crate `rowser-imprint`,
+  relay (CHIPS/isolated world/escopo/caps/clone), `PartialCapture` explícito de IndexedDB, soak
+  100 clones e gate final da Fase 2 (@ `3e09994`).
+- [`docs/rowser/IMPRINT-PROFILE-COPY.md`](docs/rowser/IMPRINT-PROFILE-COPY.md) — profile-copy
+  (P2-10) como fallback para IndexedDB/Cache/service workers; decisão, limites e por que ainda
+  **não** está wired no relay.
+- [`docs/rowser/FLARE-AUDIT-TUNNEL.md`](docs/rowser/FLARE-AUDIT-TUNNEL.md) — P4-03/06/07 no crate
+  `rowser-flare` (túnel RAII/registry, auditoria de campos fechados, concorrência/TTL) e gaps de
+  integração com o relay.
 - [`docs/rowser/RESEARCH-REUSE.md`](docs/rowser/RESEARCH-REUSE.md) — adendo de
   reaproveitamento das 6 pesquisas nas próximas fases (Fase 1 residual/Fase 2/3+,
   gatilhos e “não fazer”); handoff primário da próxima sessão em
