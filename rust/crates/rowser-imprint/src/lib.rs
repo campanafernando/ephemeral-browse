@@ -12,6 +12,8 @@
 //!   ciphertext, plaintext zeroed on decrypt.
 //! - [`store`]: [`ImprintFileStore`] (atomic 0600 files in a 0700 dir) and the persistence
 //!   decision (env key ⇒ disk, otherwise memory-only).
+//! - [`profile_copy`]: stopped-browser profile-directory copy (P2-10 fallback for sessions the
+//!   partial imprint cannot cover: IndexedDB / Cache Storage / service workers).
 //!
 //! Cap failures are fail-closed and carry a stable `ResourceExhausted:` prefix plus the
 //! historical `MAX_IMPRINT_BYTES` / `MAX_IMPRINT_ENTRIES` substrings, so the relay tool layer
@@ -26,6 +28,7 @@ pub mod cookies;
 pub mod crypto;
 pub mod envelope;
 pub mod idb;
+pub mod profile_copy;
 pub mod store;
 pub mod web_storage;
 
@@ -36,6 +39,7 @@ pub use crypto::{
 };
 pub use envelope::{ImprintEnvelope, ImprintSnapshot, MAX_IMPRINT_BYTES, MAX_IMPRINT_ENTRIES, MAX_STORED_IMPRINTS};
 pub use idb::{CaptureInfo, IndexedDbCapture, PartialCapture};
+pub use profile_copy::{DEFAULT_MAX_PROFILE_BYTES, PROFILE_LOCK_NAMES, ProfileCopyReport, copy_profile_dir, copy_profile_dir_limited, profile_has_lock};
 pub use store::{
     ImprintFileStore, default_imprint_dir, imprint_dir_from_env, imprint_persistence_enabled, max_imprint_file_bytes, persistent_imprint_store,
     persistent_store_decision, resolve_imprint_dir, validate_imprint_id,
