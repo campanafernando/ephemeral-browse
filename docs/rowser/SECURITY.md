@@ -111,17 +111,22 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
 | Screenshot/recording/HITL crops guardam só senha revelada, não campo `type=text` preenchido | pixels não são redigidos por design. |
 | `demonstrate` redige só `type=password` | usar só quando não há segredo em outros campos. |
 | Updater: sem `OPENCODE_BROWSER_RELEASE_SERVICE`, nenhuma rede/instalação (Fase 0) | implementado e testado. |
-| Imprints só em memória do processo + **sem IndexedDB** (chave process-local sem env) | integração atrás de flag; restart perde envelopes/chave — persistência é pendência (ver §7). |
+| Imprints: persistência 0600 **só com env key estável**; sem ela, só memória do processo (restart perde) + **sem IndexedDB real** (`PartialCapture` explícito) | P2-06/P2-04 mergeados (`c7cd575`); sem env key o comportamento é memória — não afirmar persistência sem a chave (ver §7). |
 | Proxy do Flank sem auth 407/PAC/`proxyRef` no driver (só `--proxy-server`); `geolocation` do Flank concede permissão browser-level **só no processo dedicado** do Raptor (`grantPermissions`); processo confirmado loopback/`0700` | driver integrado não implementa; `flank_hardening.rs` (5 testes Chrome real) provou 407 HTTP/HTTPS CONNECT+TLS, SOCKS5, bypass e egress isolado no Chrome, não na tool. |
 | `vault_totp` só atrás da flag Rowser; base32 estrito (maiúsculas, sem espaços) e sem skew/reuso além da janela de 30 s | implementado em `browse-page`; seed e código nunca no output, código registrado no registry (§7). |
 | Flare: token interno best-effort por chamada; sem WebRTC/QUIC; ator da crate não wired | pausa visível é o `handoff` atual por aba (§7). |
+| `human_control`: token só out-of-band; gate `GatedTab` **não** fecha `protocol_send` cru no dispatch do relay | token nunca no output/audit/erro/log (`take_pending_token`/webhook, §8); fechar o caminho cru no relay segue pendente (H7-09 parcial). |
+| Backpressure (RA-STREAM): aplicado no CDP bounded/stats; `network`/`console` seguem `unbounded_channel` | RA-STREAM-01/02/03/04/06 em `f4312f1`; RA-STREAM-05 **pendente** — não afirmar “sem unbounded de produção”. |
+| P6-01 tells medidos, **mitigação não aplicada** | Baseline 1 host Chrome 159 (`e87932d`): `navigator.webdriver=true`, UA `HeadlessChrome`, `screen` 800×600, WebGL indisponível são tells; Flank mitiga só parte (UA/TZ/locale). Nenhum override/flag de mitigação foi aplicado — ver [`P6-01-HEADLESS-TELLS.md`](P6-01-HEADLESS-TELLS.md). |
 
 ## 7. Tools Rowser opt-in (atrás de flag)
 
 Detalhes em [`INTEGRATION.md`](INTEGRATION.md). Nada aqui muda o default:
 sem `OPENCODE_BROWSER_ROWSER_TOOLS=1` / `ROWSER_TOOLS=1` nenhuma tool nova é
-registrada (6 tools do relay; 35 MCP com Labs off / 36 registradas; flag ON: 9 tools
-Rowser — 8 do relay + `vault_totp` — total derivado 45/44).
+registrada (6 tools do relay; 35 MCP com Labs off / 36 registradas; flag ON: 11 tools
+Rowser — 10 do relay, incluindo `hunt` e `human_control`, + `vault_totp` da página —
+total derivado 47 registradas / 46 com Labs off, conferido por leitura de
+`rowse_tools()`/`local_tools()`).
 Registry anti-egresso (§2), capability (§1) e lease seguem **default off /
 como estavam** — as tools novas não ligam nada disso por conta própria. O E2E
 real (`browse-relay/tests/rowse_e2e.rs`) roda a cadeia via relay com Chrome
@@ -140,11 +145,13 @@ headless próprio do teste (nunca o Chrome do operador) e não cobre MCP stdio.
   aleatório por save, AAD `{imprint_id}|{origin}|1`, `sha256` do ciphertext
   verificado antes de decifrar (chave errada ou adulteração de
   ciphertext/nonce/sha256/AAD falha fechado). Chave de 32 bytes via env
-  `OPENCODE_BROWSER_IMPRINT_KEY` ou process-local; envelope só em memória
-  (sem disco), plaintext zerado após cifrar/decifrar, retorno só com
-  contagens/hash. Captura exige aba direct Raptor — aba de extensão/perfil do
-  operador é recusada. **Limites:** restart perde envelopes (e a chave quando
-  process-local); **IndexedDB não capturado**.
+  `OPENCODE_BROWSER_IMPRINT_KEY` (estável) ou process-local; com env key, o store
+  persiste **atômico 0600 só-cifrado** (temp+rename, caps; P2-06) e sobrevive a
+  restart com a mesma chave+dir; sem env key, só memória (`persisted:false`).
+  Plaintext zerado após cifrar/decifrar; retorno só com contagens/hash.
+  Captura exige aba direct Raptor — aba de extensão/perfil do operador é recusada.
+  **Limites:** sem env key restart perde envelopes/chave; **IndexedDB não capturado**
+  — `PartialCapture` explícito declara a parcialidade (P2-04).
 - **`vault_fill` delega `fill_secret`:** mesmos args/contexto/saída, mesma
   resolução cega e guardas da tool registrada — não é um caminho novo de
   segredo. `rowser-vault` (`SecretValue`/TOTP) entra como lib; o
@@ -177,17 +184,19 @@ headless próprio do teste (nunca o Chrome do operador) e não cobre MCP stdio.
 - **Telemetria do Pack sem segredo por construção (P1-13):** `rowser-pack` emite só
   ids Swarm (`hunt/raptor/browser_context/target/task`), outcome e duração — nenhum
   campo de texto livre; mensagem de executor/valor de página não tem como vazar
-  (teste canário). Crates `rowser-raptor`/`rowser-pack` são biblioteca; a tool `hunt`
-  (P1-09) ainda não está registrada.
+  (teste canário). A tool `hunt` (P1-09) está registrada atrás da flag: valida tudo
+  antes de spawnar, **sem `eval`/`steps`/JS nem campo de segredo** (task só tem
+  `id`/`url`/`flank`; URL com `vault://`/credencial recusada) e destrói os Raptors
+  da chamada no cleanup.
 - **P0 do `execute` fechado com qualificação (P0-R3):** ver §2/§6 — a guarda cobre os
   caminhos de avaliação do chamador de script; `execute` segue **não** sendo
   superfície segura para segredo preenchido na aba (afirmar apenas "aberto" ou
   "seguro" sem qualificar está desatualizado).
 
-## 8. HumanControl / Flare Handoff (protótipo P0/P1)
+## 8. HumanControl / Flare Handoff (mergeado atrás de flag @ `3cc43c1`)
 
-> Fonte: crate `rust/crates/rowser-stream` (branch `rowser-stream` @ `03eec3a`; P1
-> `86833c0` sobre o P0 `1abf27f`, base `c523906`) e a tool `human_control` do relay
+> Fonte: crate `rust/crates/rowser-stream` **mergeada na integração @ `3cc43c1`**
+> (P1 `86833c0` sobre o P0 `1abf27f`, base `c523906`; wire do relay `659309c`) e a tool `human_control` do relay
 > (`browse-relay/src/human_control.rs`, atrás da flag Rowser). **Sem deploy**; a
 > superfície default (35 tools, protocolo v3) não muda com a flag OFF. Contrato de
 > produto: [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md); decisão: ADDENDUM §7.2.
@@ -236,7 +245,7 @@ headless próprio do teste (nunca o Chrome do operador) e não cobre MCP stdio.
   (pixel não é redigido).
 - O buffer de composição de IME nunca é ecoado em evento/log.
 
-### 8.4 Limites do protótipo (honestos)
+### 8.4 Limites honestos (crate mergeada; produto pendente)
 
 | Limite | Efeito | P1 |
 |---|---|---|
@@ -244,7 +253,7 @@ headless próprio do teste (nunca o Chrome do operador) e não cobre MCP stdio.
 | 2ª conexão de operador | `auth` com controlador ativo → `busy` **sem gastar** o token; `resume` (ticket rotativo) substitui explicitamente o controlador, a conexão antiga recebe `substituted` e é fechada | política/UX por operador e auditoria de quem assumiu (H7-04) |
 | Humano desconecta | graça default 5 s: resume dentro dela continua `human_active`; sem resume → `failed` com outcome **`human_disconnected`**, credenciais revogadas e notifier | teste de caos de rede + retomada de `seq`/credit (H7-03) |
 | Expiração | timer real no servidor é autoritativo; checagens preguiçosas de clock (segundos) podem atrasar ~1 s | deadline único em ms, sem race |
-| `GatedTab` | cobre a superfície semântica `TabDriver` (provado nos testes do crate); as tools do relay usam o driver cru/`GuardedTabDriver`, então `protocol_send` e tools de escrita **não** são recusadas pelo lease nesta entrega | fechar o caminho cru no dispatch do relay (H7-09, pendente) |
+| `GatedTab` | cobre a superfície semântica `TabDriver` (provado nos testes do crate); as tools do relay usam o driver cru/`GuardedTabDriver`, então `protocol_send` e tools de escrita **não** são recusadas pelo lease nesta entrega | tool `human_control` wired no relay @ `3cc43c1`, mas fechar o caminho cru (`protocol_send`) no dispatch segue **pendente** (H7-09 parcial) |
 | Transporte | WS loopback/JPEG, sem TLS; sem WebRTC/QUIC | ingress autenticado/WebRTC só com gatilho |
 | Captura | full screencast por default; `register_tab_cropped` usa `Page.captureScreenshot` com `clip` (piso do compositor ~46 ms, não é vídeo contínuo) | pipelining/medição de fps do crop (H7-02) |
 | `rowser-flare` | não usada (bind sem `challenge_id`); `HumanControl` tem token próprio | unificar token/ator (H7-14) |

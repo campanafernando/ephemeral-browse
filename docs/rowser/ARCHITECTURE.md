@@ -17,10 +17,10 @@
 > verdade dessa integração: [`INTEGRATION.md`](INTEGRATION.md). Relay vivo, `opencode.json`,
 > OpenBao e painel intocados.
 >
-> **Atualização HumanControl (2026-12-15):** o controle humano virou **ator nativo**
+> **Atualização HumanControl (2026-12-15, merge final `3cc43c1`):** o controle humano virou **ator nativo**
 > do motor, por decisão do operador (`ADDENDUM-browser-x-brand.md` §7.2). O protótipo
-> vive no crate `rust/crates/rowser-stream` na branch `rowser-stream` @ `03eec3a`
-> (`86833c0` P1 sobre o P0 `1abf27f`, base `c523906`): `HumanControl`/`SessionLease`,
+> vive no crate `rust/crates/rowser-stream` mergeado na integração @ `3cc43c1`
+> (`659309c`; era `86833c0` P1 sobre o P0 `1abf27f`, base `c523906`): `HumanControl`/`SessionLease`,
 > `GatedTab`, WS v1, input CDP completo, token `rstr1`, E2E com 2 Raptors, pump de input
 > coalescido com **p95 assertado ≤250 ms** (medido 54–71 ms), graça de desconexão
 > (`human_disconnected`), arbitragem multi-operador (`busy`; resume substitui),
@@ -29,6 +29,20 @@
 > Rowser (`browse-relay/src/human_control.rs`) e o default OFF preserva 35 tools/protocolo v3.
 > Contrato de produto/UX em [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md), pesquisa/ADRs em
 > [`STREAM-RESEARCH.md`](STREAM-RESEARCH.md) e fase 7 em [`ROADMAP.md`](ROADMAP.md).
+
+> **Pesquisa consolidada (2026-12-15):** [`RUST-ENGINES.md`](RUST-ENGINES.md) ·
+> [`RUST-STYLE-STREAMING.md`](RUST-STYLE-STREAMING.md) ·
+> [`RESEARCH-SYNTHESIS.md`](RESEARCH-SYNTHESIS.md) ·
+> [`RESEARCH-ACTIONS.md`](RESEARCH-ACTIONS.md). Decisão mantida: Chromium
+> processo-por-Raptor até o gate P6-03; engines Rust só em spikes isolados.
+> **Backpressure do caminho CDP aplicado** (`f4312f1`): writer WS bounded
+> (`OUTBOUND_QUEUE_CAPACITY=64`, timeout tipado), `WS_MAX_MESSAGE_SIZE=128 MiB`,
+> screencast latest-only com fila bounded 2 + ack em task única (fila 64),
+> broadcast 512/256, base64 >128 KiB via `spawn_blocking`, `StreamStats`
+> (drops/Lagged contados). Pendentes: RA-STREAM-05 (network/console unbounded) e
+> RA-STREAM-07 (drop silencioso no `rowser-stream`, não verificado).
+> **P6-01 baseline aplicado** (`e87932d`, [`P6-01-HEADLESS-TELLS.md`](P6-01-HEADLESS-TELLS.md)):
+> tells medidos em 1 host Chrome 159; mitigação não aplicada; corpus formal pendente.
 
 ## 1. O que existe hoje (não inventar beyond código)
 
@@ -48,8 +62,8 @@ dirige navegadores:
 | `rowser-vault` | Lib offline: `SecretValue` (zeroize/redigido) + TOTP RFC 6238/4226 injetável; dependência do relay/página, usada por `vault_totp` atrás da flag. |
 | `rowser-flare` | Lib: token HMAC single-use + ator de pausa por Raptor; token interno usado no `request_flare`, ator/transporte não wired. |
 | `rowser-raptor` | Lib (P1-06): ator por Raptor — estados, `mpsc` limitado + `oneshot`, token de cancelamento pai→filho próprio, sem `Mutex`, pause/resume e `Failed`→reposicao via `attach`. Executor injetável; adaptador de driver real é P1-07/P1-08. |
-| `rowser-pack` | Lib (P1-07/P1-13/P1-12): `PackLimits` + semáforos RAII, scheduler `JoinSet`, `Hunt` validate/barrier/`CollectAll`/`FailFast`/timeout/drain, telemetria metadata-only (só ids Swarm), failpoints/supervisor atrás da feature `fail`. Sem tool MCP própria (P1-09 pendente). |
-| `rowser-stream` | **Protótipo P0/P1**: `HumanControl`/`SessionLease` nativo, token `rstr1` single-use, WS binário JPEG com ack, input CDP completo, `GatedTab`, pixel-crop, `WebhookNotifier` e audit só de metadados. Branch `rowser-stream` @ `03eec3a`; tool `human_control` no relay atrás da flag Rowser. |
+| `rowser-pack` | Lib (P1-07/P1-13/P1-12): `PackLimits` + semáforos RAII, scheduler `JoinSet`, `Hunt` validate/barrier/`CollectAll`/`FailFast`/timeout/drain, telemetria metadata-only (só ids Swarm), failpoints/supervisor atrás da feature `fail`. A tool `hunt` (P1-09) está registrada atrás da flag sobre esta crate. |
+| `rowser-stream` | **Mergeado na integração @ `3cc43c1`** (era protótipo P0 `1abf27f` + evolução P1 `86833c0`): `HumanControl`/`SessionLease` nativo, token `rstr1` single-use, WS binário JPEG com ack, input CDP completo, `GatedTab`, pixel-crop, `WebhookNotifier` e audit só de metadados. Tool `human_control` no relay atrás da flag Rowser (`659309c`). |
 | `browse` (pacote `rowser`) | Binário CLI/MCP `rowser` (alias `ephemeral-browse`), setup, update, `mcp serve`/`serve`. |
 
 Topologia atual:
@@ -67,16 +81,17 @@ agent (MCP stdio) ──► rowser mcp (stdio) ──HTTP──► rowser serve 
 - A extensão viva (0.3.1 no Chromium remoto) fala protocolo v3; pairing
   `opencode-browser-pairing-v3`, env `OPENCODE_BROWSER_*`, portas `19988` + fallback
   `19990–19997` e diretórios de estado permanecem intactos na Fase 0.
-- **Não existe** `//rowser` C++, `cxx::bridge`, pool multi-contexto de Chromium, tool MCP
-  `hunt` de produção, snapshot de IndexedDB, proxy auth/SOCKS no driver
+- **Não existe** `//rowser` C++, `cxx::bridge`, pool multi-contexto de Chromium,
+  snapshot real de IndexedDB, proxy auth/SOCKS no driver
   (hardening só em teste), transporte WebRTC/QUIC, Chromium build, K8s/Terraform. **Existe
   parcial, atrás de flag (default OFF):** Raptor = processo Chromium headless próprio via
   `browse-cdp::browser::launch_raptor` (driver `driver:cdp:<raptor_id>` no relay, abas
-  direct), tools `spawn_raptor`/`destroy_raptor`/`ax_snapshot`/`act`/`imprint_save`/
-  `imprint_clone`/`request_flare`/`vault_fill` + `vault_totp` (página), imprint cifrado em
-  memória (cookies + local/sessionStorage, sem IndexedDB), token interno `rowser-flare`
-  no flare e as libs `rowser-raptor`/`rowser-pack` (ator + scheduler/Hunt com executores
-  fake nos testes; a tool `hunt` é o P1-09 pendente). A taxonomia Swarm continua
+  direct), 11 tools Rowser (10 do relay: `spawn_raptor`/`destroy_raptor`/`ax_snapshot`/`act`/
+  `imprint_save`/`imprint_clone`/`request_flare`/`vault_fill`/`hunt`/`human_control`, +
+  `vault_totp` da página), imprint cifrado (store atômico 0600 só com env key estável;
+  cookies + local/sessionStorage, `PartialCapture` sem IndexedDB), token interno
+  `rowser-flare` no flare e as libs `rowser-raptor`/`rowser-pack` (ator + scheduler/Hunt;
+  `hunt` v1 registrada sem `steps`/JS). A taxonomia Swarm continua
   alvo/camada semântica fora dessas crates.
 - Segurança cega já existe e é preservada: `fill_secret` com capability HMAC v1, bind
   `ref/origin/tab/fh`, replay cache, lease opt-in, guardas de egresso e guarda de senha revelada
@@ -268,7 +283,7 @@ Fonte de verdade: [`INTEGRATION.md`](INTEGRATION.md). Resumo do estado real:
 | Peça | Estado |
 |---|---|
 | Fase 0 | Feita: CLI/pacote `rowser`, updater isolado, docs; superfície default intacta (35 Labs off / 36 registradas) |
-| Fase 1 (protótipo + integração) | Protótipo `browser_context.rs` provou isolamento/proxy/407; **integrado = processo-por-Raptor** (`launch_raptor` tipado `isolated_context_not_available`, endpoint loopback, perfil `0700`), sem pool `createBrowserContext` (P1-11 mediu `Not allowed` pela extensão — [`CDP-LIMITS.md`](CDP-LIMITS.md)); crates `rowser-raptor` (ator) e `rowser-pack` (scheduler/Hunt/telemetria, executores fake) entregues, tool `hunt` pendente (P1-09); Flank hardening + geo por Raptor provados em Chrome real; soak curto 3 s flat (1 h manual não rodado, P1-12) |
+| Fase 1 (protótipo + integração) | Protótipo `browser_context.rs` provou isolamento/proxy/407; **integrado = processo-por-Raptor** (`launch_raptor` tipado `isolated_context_not_available`, endpoint loopback, perfil `0700`), sem pool `createBrowserContext` (P1-11 mediu `Not allowed` pela extensão — [`CDP-LIMITS.md`](CDP-LIMITS.md)); crates `rowser-raptor` (ator) e `rowser-pack` (scheduler/Hunt/telemetria) entregues e tool `hunt` P1-09 registrada atrás da flag (v1 sem `steps`/JS); Flank hardening + geo por Raptor provados em Chrome real; soak curto 3 s flat (1 h manual não rodado, P1-12) |
 | Fase 2 (protótipo + integração) | Envelope ChaCha20-Poly1305/AAD/sha256 provado em protótipo; **integrado em memória**, cookies + local/sessionStorage, **sem IndexedDB** |
 | Fase 3 (protótipo + integração) | AXTree provada em protótipo (−90% na fixture); **`ax_snapshot` integrado** (`compact`/`aria`/`ax`, sem `value` nem descendentes textuais de valor) e **`act` integrado** por `ref`/`backendNodeId` com recheck `DOM.describeNode` (sem CSS de nome/id, sem JS/`secret_ref`, texto nunca ecoado); OOPIF fora da sessão principal; E2E real cobre canário e ação |
 | Fase 4 (protótipo + integração) | Crate `rowser-flare` provada (token + pausa 3-Raptors); **integrado = `handoff` atual por aba + token interno**; WebRTC/QUIC e ator não wired |
@@ -282,18 +297,20 @@ Evidência: `browse-cdp/tests/raptor.rs` (6 testes, Chrome real, nível driver) 
 testes das crates `rowser-vault`/`rowser-flare`/`rowser-raptor`/`rowser-pack`
 (comandos e limites em [`INTEGRATION.md`](INTEGRATION.md) §7–§8) e do
 `browse-script --test execute_secret_guard` (P0-R3). Pendências que seguem abertas:
-tool `hunt` (P1-09) sobre a crate `rowser-pack`, pool multi-contexto (descartado
-pela medição P1-11), IndexedDB e persistência de imprint, proxy auth/SOCKS no
-driver, OOPIF no Flank/AX, transporte de Flare e o soak de 1 h (manual, P1-12).
+pool multi-contexto (descartado pela medição P1-11), IndexedDB real (hoje
+`PartialCapture`), persistência de imprint **sem** env key, proxy auth/SOCKS no
+driver, OOPIF no Flank/AX, transporte de Flare (WebRTC/QUIC), o soak de 1 h
+(manual, P1-12), RA-STREAM-05 (network/console unbounded), gate `protocol_send`
+do `human_control` no dispatch do relay e corpus formal P6-01.
 O gap **P0 do `execute` está fechado com qualificação** (P0-R3:
 `eval`/`page.evaluate`/`locator.evaluate`/`query`/`$$eval`/`evaluateAll` recusados
 em aba com segredo, antes do attach; ver [`SECURITY.md`](SECURITY.md)).
 
-### HumanControl nativo — protótipo P0/P1 (branch `rowser-stream` @ `03eec3a`)
+### HumanControl nativo — mergeado na integração @ `3cc43c1` (era protótipo P0/P1)
 
 Implementa a decisão do operador (ADDENDUM §7.2): o controle humano é um ator
 da **mesma** sessão/Raptor, não um canal paralelo. Crate `rust/crates/rowser-stream`
-(≈5.1k linhas src+tests; P1 `86833c0` sobre o P0 `1abf27f`, base `c523906`) e a
+(≈5.1k linhas src+tests; P1 `86833c0` sobre o P0 `1abf27f`, base `c523906`; merge na integração `659309c`/`3cc43c1`) e a
 tool `human_control` no relay (`browse-relay/src/human_control.rs`), atrás da flag
 Rowser; com a flag OFF, 35 tools/protocolo v3 intactos. Contrato de produto:
 [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md); pesquisa/ADRs:
@@ -395,9 +412,9 @@ Raptor (TabDriver, Flank, lease)
 - Resolver CAPTCHA é apenas um caso de uso de “controle humano nativo”.
 - O `captcha-drag` atual (mirror-forwarder + pointer events) é **ponte temporária** até a
   engine nativa estar pronta.
-- Estado: branch `rowser-stream` **em construção** (research no handoff da sessão e
-  protótipo mínimo da crate `rowse-stream` em andamento), sem tocar browser vivo/relay.
-  Sem entregas prometidas aqui.
+- Estado: crate `rowser-stream` **mergeada @ `3cc43c1`** e tool `human_control` no relay
+  atrás da flag (`659309c`); sem deploy, sem tocar browser vivo/relay do operador.
+  Limites honestos em [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md) §13.
 
 ### 7.2 Human Relay é produto (§7.1 do addendum)
 

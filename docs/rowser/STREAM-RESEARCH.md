@@ -382,3 +382,9 @@ relação ao plano, com evidência:
   momento da research). O estado medido em 2026-12-15 registra o deploy do `browser-stream`
   (`19f46ab6`) e do `opencode-thin-api` (`67f56310`) como **ponte temporária**; a engine nativa
   segue sem deploy.
+- **Supersedido (merge final @ `3cc43c1`):** a evolução P1 (`86833c0`) e a integração
+  (`659309c`) fecharam o p95 (assert ≤250 ms, medido 54–71 ms), o pixel-crop server-side,
+  a graça de desconexão/multi-operador, o webhook/CLI e a tool `human_control` atrás da
+  flag no relay. Permanecem fora: WebRTC/QUIC (só com gatilho), gravação/replay,
+  UI/mobile/a11y completa, B10 wired, gate `protocol_send` no dispatch do relay e
+  durabilidade de token/lease. O texto acima fica como retrato datado do P0.

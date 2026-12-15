@@ -2,7 +2,11 @@
 
 > Derivado de: `ARCHITECTURE.md`, `MCP.md`, `SECURITY.md`, `TOOLS.md`, handoff
 > `rowser-20261215` (contrato/decisões), `phase1-subagent-report.md`, `rust-research-report.md`,
-> `SPEC-GEMINI.md`. Nada aqui foi inventado: cada tarefa tem origem num doc ou numa evidência medida.
+> `SPEC-GEMINI.md`, pesquisa consolidada [`RUST-ENGINES.md`](RUST-ENGINES.md) /
+> [`RUST-STYLE-STREAMING.md`](RUST-STYLE-STREAMING.md) /
+> [`RESEARCH-SYNTHESIS.md`](RESEARCH-SYNTHESIS.md) / [`RESEARCH-ACTIONS.md`](RESEARCH-ACTIONS.md)
+> (status aplicado medido) e baseline [`P6-01-HEADLESS-TELLS.md`](P6-01-HEADLESS-TELLS.md).
+> Nada aqui foi inventado: cada tarefa tem origem num doc ou numa evidência medida.
 > PT-BR; identificadores, paths e código em inglês. Sem segredo/PII. Sem commit.
 
 ## Status por fase
@@ -10,13 +14,13 @@
 | Fase | Entrega | Status real | Evidência |
 |---|---|---|---|
 | 0 | CLI/pacote `rowser`, alias, marca/docs, updater isolado, contrato das 9 tools | **Feita** | Superfície default intacta: 35 tools MCP com Labs off / 36 registradas |
-| 1 | Raptor isolado + Flank | **Protótipo provado + integração parcial (Fase 1 em andamento)** | Protótipo: `Target.createBrowserContext` isolou cookies/storage e resolveu 407 via `Fetch` em teste (Chrome 159). Integrado: **processo Chromium por Raptor** (`launch_raptor` tipado), sem pool multi-contexto (P1-11 mediu `Not allowed` pela extensão). Crates `rowser-raptor`/`rowser-pack` entregues (ator/Hunt fake), tool `hunt` pendente (P1-09). Flank hardening (5 testes) + geo por Raptor em Chrome real; soak curto 3 s flat, 1 h manual não rodado |
-| 2 | Imprint cifrado + clone | **Protótipo provado + integração parcial** | Envelope ChaCha20-Poly1305/AAD/sha256 com canário ausente provado; integrado **em memória** (cookies + local/sessionStorage), **sem IndexedDB**, sem persistência em disco |
+| 1 | Raptor isolado + Flank | **Feita atrás de flag (P1-06/07/08/09/10/11/12/13), com ressalvas honestas — fase não declarada fechada (ver §12)** | **Processo Chromium por Raptor** (`launch_raptor` tipado `isolated_context_not_available`; pool `createBrowserContext` recusado pela extensão — P1-11). Crates `rowser-raptor`/`rowser-pack` + tool `hunt` P1-09 (`26b1b09`) atrás da flag. Flank hardening (5 testes) + geo por Raptor em Chrome real; soak curto 3 s flat, **1 h não rodado**; 100 targets ≠ `createBrowserContext`; kill+supervisor em metades separadas; egress público/WebRTC/DNS leak **não medidos** |
+| 2 | Imprint cifrado + clone | **Parcial atrás de flag: P2-04/P2-06 feitos; IDB real e soak de clones pendentes** | Envelope ChaCha20-Poly1305/AAD/sha256; store **atômico 0600 só-cifrado** quando há env key (`c7cd575`), senão memória; **sem IndexedDB real** — `PartialCapture` explícito; clone cookies+storage provado |
 | 3 | Percepção AX | **Protótipo provado + integrada (em andamento)** | Fixture: 290 nós → 30 (−90% vs HTML cru na projeção). Integrado: `ax_snapshot` `compact`/`aria`/`ax` sem emitir `value` (nem descendentes textuais de valor) e `act` por `ref`/`backendNodeId` com recheck anti-TOCTOU; OOPIF fora da sessão principal; E2Es reais cobrem canário e ação (P3-07) |
-| 4 | Flare HITL por Raptor | **Protótipo provado + integração parcial** | Crate `rowser-flare`: token single-use + teste 3 Raptors (irmãos seguem). Integrado: `request_flare` via `handoff` atual + token interno; ator/WebRTC/QUIC **não wired** |
-| 5 | Vault + TOTP | **Protótipo provado + integração parcial** | `rowser-vault`: vetores RFC 6238 validados, `SecretValue` zeroizado. Integrado: `vault_fill` delega a `fill_secret` e `vault_totp` preenche código TOTP (6/30/SHA-1) atrás da flag; sem OTP IMAP/webhook |
-| 6 | Engine `//content` | **Não iniciada** | Gatilhos de [`ARCHITECTURE.md`](ARCHITECTURE.md) inalterados (exigência de produção impossível via CDP + impacto medido + equipe C++ aprovada) |
-| 7 | HumanControl / Flare Handoff (produto) | **P0 + evolução P1 no protótipo; tool `human_control` no relay atrás da flag** | Crate `rowser-stream` @ `03eec3a` (branch `rowser-stream`): estados/token/WS/input/`GatedTab`/crop/webhook, E2E com Raptors reais, clippy 0; p95 assertado ≤250 ms (medido 54–71 ms); `human_control` em `browse-relay/src/human_control.rs`; sem deploy, 35 tools default intactas |
+| 4 | Flare HITL por Raptor | **Parcial atrás de flag** | Crate `rowser-flare`: token single-use + teste 3 Raptors (irmãos seguem). Integrado: `request_flare` via `handoff` atual + token interno; **`human_control` nativo mergeado @ `3cc43c1`** (lease pausado/resume, token out-of-band); ator de pausa da crate `rowser-flare` e WebRTC/QUIC **não wired** |
+| 5 | Vault + TOTP | **Parcial atrás de flag: P5-02/04/05 feitos; OTP IMAP/webhook pendente** | `rowser-vault`: OpenBao KV2 + capability/lease/replay + fill cego (`2b6cc8f`) e vetores RFC 6238. Integrado: `vault_fill` delega a `fill_secret`; `vault_totp` preenche código TOTP (6/30/SHA-1, `27b14f6`) atrás da flag; `proxyRef`/OTP IMAP/webhook **não entregues** |
+| 6 | Engine `//content` | **Não iniciada — gate P6-03 intocado** | Gatilhos de [`ARCHITECTURE.md`](ARCHITECTURE.md) inalterados. Preparação permitida feita: **P6-01 baseline aplicado** (`e87932d`, 1 host Chrome 159; corpus formal ≥200 sessões **pendente** — [`P6-01-HEADLESS-TELLS.md`](P6-01-HEADLESS-TELLS.md)). P6-02 só com gatilho 2 medido; P6-03 é decisão do operador |
+| 7 | HumanControl / Flare Handoff (produto) | **Mergeado @ `3cc43c1` atrás de flag (P0+P1+integração); camada de produto pendente** | Crate `rowser-stream` mergeada (`659309c`): estados/token/WS/input/`GatedTab`/crop/webhook, E2E com Raptors reais, clippy 0; p95 assertado ≤250 ms (medido 54–71 ms); desconexão→`human_disconnected`/resume; `human_control` em `browse-relay/src/human_control.rs` atrás da flag; sem deploy, 35 tools default intactas; limitações em §14.1 |
 
 > **Integração atual (2026-12-15):** branch `rowser-integration` @ `82efabb` (base destes docs).
 > E2E real `rowse_e2e` executado e verde (6 runs; 1 falha sob carga quando o watchdog matou o
@@ -24,14 +28,17 @@
 > `vault_totp` atrás da flag. Detalhes e limites em [`INTEGRATION.md`](INTEGRATION.md). A §1
 > abaixo é o retrato dos protótipos e não é reescrita.
 
-> **Atualização datada 2026-12-15 (Fase 1 medida @ `82efabb`):** fecha-se o **P0-R3**
-> (`8c63bdb`) e avançam **P1-06/07/08/10/11/12/13** e **P3-07** (tabela abaixo, com
-> SHA/evidência). **Seguem em andamento, sem afirmação de fechamento:** P0-R4 (edition 2024/lints),
-> P1-09 (tool `hunt`), toda a Fase 2, a Fase 5 além do já integrado atrás de flag e o stream/
-> HumanControl nativo. O backlog §3–§9 e o §1 são preservados como histórico; o estado corrente
-> das tarefas é esta nota + a tabela seguinte.
+> **Atualização datada 2026-12-15 (estado final da Fase 1 @ `3cc43c1`):** **P0-R3 e
+> P0-R4 (core) feitos**; **P1-06/07/08/09/10/11/12/13 feitos** atrás de flag (com as
+> ressalvas honestas da tabela); **P3-07 (`act`) feito**; **P2-04/P2-06 feitos**;
+> **P5-02/04/05 feitos** (+ `vault_totp`); **`rowser-stream` mergeado @ `3cc43c1`** com
+> `human_control` atrás de flag; RA-STREAM-01/02/03/04/06 aplicados (`f4312f1`) e
+> baseline P6-01 (`e87932d`). **Seguem abertos (não declarar fechado):** P0-R1
+> (PR/main) e P0-R2 (org) — gates do operador; soak de 1 h; egresso público/WebRTC/DNS;
+> IndexedDB real; corpus formal P6-01; restante RA-STYLE/RA-PERF/RA-ENG. O backlog
+> §3–§9 e o §1 são preservados como histórico; o estado corrente é esta nota + a tabela.
 
-## Status das tarefas (medido @ `82efabb`, 2026-12-15)
+## Status das tarefas (medido @ `3cc43c1`, 2026-12-15)
 
 | ID | Status | SHA | Evidência / limite honesto |
 |---|---|---|---|
@@ -39,13 +46,20 @@
 | P1-06 | Feito (crate) | `571385d` | `rowser-raptor`: ator/estados/cancel token pai→filho/sem `Mutex`; 5 unit + 16 integração. Sem adaptador de driver real (fica P1-07/P1-08) |
 | P1-07 | Feito (crate) | `1cce7ff` | `rowser-pack`: `PackLimits`, scheduler, Hunt validate/barrier/`CollectAll`/`FailFast`/timeout/drain; 15 unit + 12 integração; p95 barrier 8 ~0,9–1,2 ms <50 ms (fake, sem Chrome) |
 | P1-08 | Feito atrás de flag | `38f9559` | `launch_raptor` erro tipado `isolated_context_not_available`, sem fallback p/ perfil do usuário, cleanup/perfil `0700`, endpoint loopback; `spawn_raptor`/`destroy_raptor` com 2 Raptors reais; flag OFF 6 / ON 13+1 (relay) |
-| P1-09 | **Pendente** | — | Tool MCP `hunt` não registrada; o scheduler existe na crate `rowser-pack` |
+| P1-09 | Feito atrás de flag | `26b1b09` (merge `606c540`) | Tool `hunt` registrada: tasks 1..8, validação completa antes de spawnar, sem `eval`/JS/`steps`; `collectAll`/`failFast`/`barrier`/timeout com cleanup dos Raptors da chamada (ver `INTEGRATION.md`) |
 | P1-10 | Feito atrás de flag | `38f9559` | Flank `geolocation` por Raptor + TZ/locale/UA/viewport/geo testados (`raptor_flank`, `spawn_raptor`, `rowse_e2e`); `grantPermissions` é browser-level no processo dedicado; OOPIF/worker fora |
 | P1-11 | Feito (decisão medida) | `a145376` | [`CDP-LIMITS.md`](CDP-LIMITS.md): relay/extensão Chrome 159 recusa `Target.createBrowserContext`/browser-level `Not allowed`, TZ/locale só trusted clients; mantém processo-por-Raptor |
 | P1-12 | Feito parcial honesto | `84c6133` | Soak curto default 3 s flat (RSS 5520→5544 kB, fds 10→10, threads 6→6, zumbis 0, permits 0); `SOAK_FULL=1` 1 h manual **não rodado**; failpoints/supervisor `driver_lost`→Failed→novo Raptor (`CollectAll`), `FailFast` sem reposição; 100 targets create/dispose `getTargets` 3→3, fds 13→13; kill Chrome real → falha sem zumbi + relaunch. Kill e supervisor provados em metades separadas; 100 targets ≠ `createBrowserContext` |
 | P1-13 | Feito (crate) | `1cce7ff` | Telemetria metadata-only: ids Swarm/outcome/duração, sem texto livre/segredo (canário ausente provado) |
 | P3-07 | Feito atrás de flag | `0704832` (+`48805e8`) | Tool `act` por `ref`/`backendNodeId` com recheck `DOM.describeNode`; sem CSS de nome/id, sem `secret_ref`/JS, texto não ecoado; lease gate inclui `act`/`vault_fill`/`vault_totp`; `rowse_tools` 18, `rowse_act_e2e` 1. Limites: frame principal, refs `aria` fora, sem hit-test/upload/drag/dialog |
-| P0-R4, P2-*, P5-* (além do integrado), stream | Em andamento | — | Não fechados; não afirmar conclusão sem evidência nova (ver `PHASE-HANDOFF.md`) |
+| P0-R4 | Feito (core) | `8d88f86` (merge `0e3ce14`) | Edition 2024, toolchain pinada 1.99.1, rustfmt 160/Max, lints core deny/warn. **Pendente:** MSRV/`rust-version`, `pedantic`/`missing_docs`/`unreachable_pub`/`allow_attributes` por onda, `#[non_exhaustive]`, `# Errors` (RA-STYLE-01..08) |
+| P2-04 | Feito (decisão explícita) | `c7cd575` (merge `467b61a`) | Spike IDB medido → `PartialCapture` explícito (`partial:true`); IndexedDB real **não** capturado |
+| P2-06 | Feito atrás de flag | `c7cd575` (merge `467b61a`) | Store atômico 0600 só-cifrado quando há env key estável (`persisted:true`); sem env key, memória (`persisted:false`) |
+| P5-02/04/05 | Feitos (crate) | `2b6cc8f` (merge `9584d49`) | `rowser-vault`: cliente OpenBao KV2, capability+lease+replay, fill cego no Raptor. `vault_fill`/`vault_totp` atrás da flag |
+| RA-STREAM-01/02/03/04/06 | Aplicados | `f4312f1` (merge `6ffbb2e`) | WS bounded 64/128 MiB, screencast latest-only fila 2 + ack single task, base64 `spawn_blocking` >128 KiB, broadcast 512/256, `StreamStats`. **Limites:** RA-STREAM-05 (network/console unbounded) pendente; soak RSS 2 min sem consumidor **não feito**; RA-STREAM-07 (drop no `rowser-stream`) **não verificado/aplicado** |
+| P6-01 (RA-ENG-07) | Baseline aplicado | `e87932d` (merge `4026300`) | [`P6-01-HEADLESS-TELLS.md`](P6-01-HEADLESS-TELLS.md): 1 host Chrome 159 (webdriver/UA/screen/WebGL etc.); corpus formal ≥200 sessões **pendente**; mitigação não aplicada |
+| stream/`human_control` | Mergeado atrás de flag | `659309c` (merge final `3cc43c1`) | Crate `rowser-stream` + tool relay atrás da flag; token out-of-band; limitações honestas no §14.1 e em `HUMAN-CONTROL.md` |
+| P0-R1 / P0-R2 / P6-03 | **Gates do operador** | — | PR/merge p/ `main`, decisão de org/visibilidade e go/no-go da fase 6 **não são** tarefas de lane; fase 6 não inicia sem P6-03 |
 
 ## 1. Estado medido (2026-12-15)
 
@@ -228,6 +242,20 @@ Checklist mínimo (todas as caixas antes de pedir review):
 | **5** | `vault_fill` cego continua (capability/replay/lease provados); TOTP passa vetores RFC 6238 e não reutiliza código; OTP resolve antes do Flare; `SecretValue` zeroiza no drop; zero segredo em log/panic/`Debug`/resposta MCP; OpenBao fora → `VaultUnavailable` com backoff |
 | **6** | 3 gatilhos do `ARCHITECTURE.md` §4 satisfeitos e assinados; CEF avaliado e preterido com números; bridge mínima compila; `ContentEngine` com paridade de conformidade; rollback para `CdpEngine` provado |
 
+### Avaliação honesta @ `3cc43c1` (critérios acima × medido)
+
+Nenhuma fase 0–6 é declarada fechada sem todos os itens medidos:
+
+| Fase | Avaliação honesta |
+|---|---|
+| **0** | **Não pronta:** P0-R3 fechado e superfície intacta medidos, mas o critério exige PR mergeado (P0-R1) e gate de org (P0-R2) — ambos **gate do operador, pendentes**. |
+| **1** | **Não fechada:** `spawn_raptor`/`hunt` registradas, isolamento por processo, barra de 8 (fake, <50 ms), 100 create/dispose voltando ao baseline e kill Chrome sem zumbi medidos. **Faltam:** soak 1 h (não rodado); egresso público distinto + 407 via tool (hardening provou o Chrome, loopback descartável); WebRTC/DNS leak não medidos; kill+supervisor provados em metades separadas; 100 targets ≠ `createBrowserContext`. |
+| **2** | **Não fechada:** ciphertext-only 0600 + `PartialCapture` explícito medidos. **Faltam:** IndexedDB real completo; CHIPS/expiry e budget exercitados fim-a-fim; soak de 100 clones com RSS flat. |
+| **3** | **Não fechada:** `ax_snapshot`/`act` integrados sem `value`/segredo. **Faltam:** corpus ≥10 páginas com tokenizer do modelo, round-trip ≥95%, bench p95 <500 ms/5k nós, SoM sob demanda; OOPIF segue limitação documentada. |
+| **4** | **Não fechada:** pausa por aba/Raptor e irmãos seguindo provados (3 Raptors + `human_control`); token da crate e lease do stream com replay/revogação. **Faltam:** gate `protocol_send` fechado no dispatch do relay (hoje só superfície semântica do crate), ator `rowser-flare` unificado, auditoria completa do caminho integrado, B10 wired no stream. |
+| **5** | **Não fechada:** fill cego/capability/replay/lease e TOTP sobre integração atrás de flag. **Faltam:** OTP IMAP/webhook antes do Flare (P5-07), `proxyRef`, registry por Raptor/restart endurecido, auditoria com ids Swarm completa; OpenBao fora→`VaultUnavailable` com backoff não exercitado ponta-a-ponta neste ciclo. |
+| **6** | **Não iniciada:** P6-03 intocado. Baseline P6-01 (1 host) **não** satisfaz gatilho 2 (corpus formal pendente; nenhum tell virou % de sessões bloqueadas nem Raptors/host medidos). |
+
 ## 13. Riscos transversais e gatilhos de parada
 
 | Risco | Sinal | Ação |
@@ -253,7 +281,7 @@ Checklist mínimo (todas as caixas antes de pedir review):
 
 | Peça | Status | Evidência |
 |---|---|---|
-| Crate `rowser-stream` (P0 + P1) | **Feito em protótipo** | branch `rowser-stream` @ `03eec3a` (P1 `86833c0` sobre P0 `1abf27f`, base `c523906`); ~5.1k linhas src+tests; sem deploy |
+| Crate `rowser-stream` (P0 + P1) | **Mergeado @ `3cc43c1`** | merge `659309c` (P1 `86833c0` sobre P0 `1abf27f`, base `c523906`); ~5.1k linhas src+tests; sem deploy |
 | Estados/lease nativo | Feito | `HumanControl`/`SessionLease`; um lease por `(raptor,tab,origin)`; irmãos seguem; timer real de expiração |
 | Token/capability | Feito | `rstr1` HMAC single-use, TTL 1–300 s, bind raptor/tab/origin/challenge, replay, revoke, rate-limit |
 | WS v1 + frames/ack | Feito | binário `[len][header][JPEG]`, `seq`, ack window 8, hub latest-only, drop-not-block; `contract_json` |
@@ -271,10 +299,12 @@ Checklist mínimo (todas as caixas antes de pedir review):
 Convenções de teste/esforço: as mesmas do §2. `H7-*` depende de `P4-04` (transporte atual) e da
 integração do motor; nenhum item toca o relay vivo sem a flag e o gate.
 
-> **Estado 2026-12-15:** a parte de crate/relay de H7-01 (p95 ≤250 ms), H7-02 (crop medido),
-> H7-03 (graça/reconexão), H7-04 (`busy`/resume), H7-05 (webhook/CLI/`contract_json`) e H7-09
-> (`human_control` atrás da flag) está no protótipo `rowser-stream` @ `03eec3a`; o que resta é a
-> camada de produto (UI/SDK/notificação completa), B10, durabilidade, OOPIF, a11y e os gates
+> **Estado 2026-12-15 (final @ `3cc43c1`):** a parte de crate/relay de H7-01 (p95 ≤250 ms),
+> H7-02 (crop medido), H7-03 (graça/reconexão), H7-04 (`busy`/resume), H7-05
+> (webhook/CLI/`contract_json`) e H7-09 (`human_control` atrás da flag) está **mergeada**
+> na integração (`659309c`/`3cc43c1`); o que resta é a camada de produto
+> (UI/SDK/notificação completa/painel p/ `take_pending_token`), o gate
+> `protocol_send` no dispatch do relay, B10, durabilidade, OOPIF, a11y e os gates
 > humanos H7-15.
 
 | ID | Tarefa | Escopo (arquivos prováveis) | Deps | Aceite verificável | Teste | E | Risco/gatilho |
