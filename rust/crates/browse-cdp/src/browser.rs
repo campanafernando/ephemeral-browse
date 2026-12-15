@@ -116,6 +116,15 @@ impl std::error::Error for IsolatedContextUnavailable {}
 /// the user's browser/profile or loads its extension; when any step fails the process/profile are torn down and
 /// the error is a typed [`IsolatedContextUnavailable`].
 pub async fn launch_raptor(flank: FlankConfig) -> Result<Arc<dyn BrowserDriver>, IsolatedContextUnavailable> {
+    let driver: Arc<dyn BrowserDriver> = launch_raptor_typed(flank).await?;
+    Ok(driver)
+}
+
+/// Like [`launch_raptor`], but returns the concrete driver so callers
+/// (tests, supervisors) can inspect the child process, its profile
+/// directory, and the browser-level target list. Additive: existing
+/// `launch_raptor` callers are unaffected.
+pub async fn launch_raptor_typed(flank: FlankConfig) -> Result<Arc<RaptorDriver>, IsolatedContextUnavailable> {
     let executable = resolve_executable(&flank).map_err(|error| unavailable(&flank, error))?;
     let profile = unique_profile_dir().map_err(|error| unavailable(&flank, format!("creating the Raptor profile: {error}")))?;
     let (width, height) = flank.viewport.unwrap_or(DEFAULT_VIEWPORT);
@@ -495,7 +504,7 @@ impl WsConnection {
 }
 
 /// A launched Raptor: the browser-level connection plus the Chromium process behind it.
-struct RaptorDriver {
+pub struct RaptorDriver {
     info: DriverInfo,
     ws: Arc<WsConnection>,
     events: broadcast::Sender<BrowserEvent>,
@@ -507,7 +516,7 @@ struct RaptorDriver {
 }
 
 impl RaptorDriver {
-    async fn start(ws: Arc<WsConnection>, child: Child, profile: PathBuf, flank: FlankConfig) -> anyhow::Result<Arc<dyn BrowserDriver>> {
+    async fn start(ws: Arc<WsConnection>, child: Child, profile: PathBuf, flank: FlankConfig) -> anyhow::Result<Arc<RaptorDriver>> {
         let mut guard = RaptorGuard { child: Some(child), profile: Some(profile) };
         let version = ws.send("Browser.getVersion", json!({}), None).await?;
         let product = version.get("product").and_then(Value::as_str).unwrap_or_default();
@@ -552,6 +561,37 @@ impl RaptorDriver {
             profile: Mutex::new(Some(profile)),
             pump: pump.abort_handle(),
         }))
+    }
+
+    /// PID of the Chromium browser process, while it is still owned
+    /// (supervisors/tests use it to watch for crashes and zombies).
+    #[must_use]
+    pub fn process_id(&self) -> Option<u32> {
+        self.process.lock().unwrap().as_ref().and_then(Child::id)
+    }
+
+    /// The still-owned `--user-data-dir` profile path, if tmp cleanup
+    /// has not taken it yet.
+    #[must_use]
+    pub fn profile_dir(&self) -> Option<PathBuf> {
+        self.profile.lock().unwrap().clone()
+    }
+
+    /// Browser-level `Target.getTargets`: every live target id the
+    /// browser knows (pages, background pages, service workers…).
+    pub async fn get_targets(&self) -> Result<Vec<String>, CdpError> {
+        let result = self.ws.send("Target.getTargets", json!({}), None).await?;
+        let targets = result
+            .get("targetInfos")
+            .and_then(Value::as_array)
+            .map(|infos| {
+                infos
+                    .iter()
+                    .filter_map(|info| info.get("targetId").and_then(Value::as_str).map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Ok(targets)
     }
 
     /// Ends the session and the browser: idempotent, and safe to call after the process already went away.
