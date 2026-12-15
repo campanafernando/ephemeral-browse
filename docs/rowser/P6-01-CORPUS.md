@@ -8,6 +8,13 @@
 >
 > Marcadores: **[E]** medido nesta execução · **[C]** lido no código/docs local · **[P]** leitura,
 > proposta ou estimativa (não é fato nem medição).
+>
+> **Atualização `p6-docs` (2026-12-15):** o **P6-03 foi registrado** pela diretiva
+> do operador de ~21:25 UTC (go para executar a Fase 6), sem alterar a leitura
+> do §7 — atribuição do bloqueio a tells **não provada** (egresso único) e
+> >100 Raptors/host não demonstrado (cgroup de pids) ⇒ gatilho 2 **indefinido**,
+> não satisfeito; aceite formal continua do operador. Consolidação em
+> [`P6-ENGINE.md`](P6-ENGINE.md) §2/§7.
 
 ## 1. Objetivo e gate
 

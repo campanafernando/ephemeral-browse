@@ -31,6 +31,14 @@
 > **Flag default OFF: a superfície padrão não muda.** Relay vivo,
 > `opencode.json`, OpenBao e painel não foram tocados por esta integração. E2E real
 > executado: ver §7.
+>
+> **Atualização Fase 6 (2026-12-15, Wave 1 @ `b6398f3`):** nenhuma tool nova e
+> nenhuma mudança nesta integração — `rowser-engine` é crate de fronteira
+> (`trait Engine` + `CdpEngine`) **não ligado** ao relay nem às tools (default
+> `Cdp`, fases 1–5 sem `cxx`); o scaffold `engine/**` é standalone. Contagens
+> **35/36 OFF e 46/47 ON intactas** por construção (re-medição é do gate final
+> da fase). P6-03 registrado por diretiva do operador; §12-6 não fechado —
+> consolidação em [`P6-ENGINE.md`](P6-ENGINE.md).
 
 ## 1. Como habilitar
 
@@ -542,3 +550,12 @@ pressão de memória.
     `captureScreenshot` (piso ~46 ms), não vídeo contínuo.
   - OOPIF/captcha em iframe cross-origin, IME real do SO e touch/pinch em
     device real não foram exercitados.
+- **Fase 6 (Engine) não muda esta integração (Wave 1 @ `b6398f3`):** o crate
+  `rowser-engine` (P6-05, `e3f16ad`) expõe `trait Engine`/`CdpEngine` como
+  fronteira de biblioteca, sem registro de tool, sem flag (`OPENCODE_BROWSER_ROWSER_TOOLS`
+  segue controlando só as 11 tools Rowser) e sem acoplar fases 1–5 ao `cxx`;
+  `ContentEngine` é seam fail-closed (`linked_backend=None`). O scaffold
+  `engine/**` (P6-04) é standalone (bridge hello-world 5/5, sem build
+  Chromium). Superfície/paridade de produção seguem no caminho CDP atual;
+  contagens 35/36 OFF e 46/47 ON intactas (gate final re-mede). Detalhe e
+  ressalvas em [`P6-ENGINE.md`](P6-ENGINE.md).

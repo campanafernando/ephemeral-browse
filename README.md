@@ -127,6 +127,15 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
   P5-10 audit de campos fechados (wiring vivo `0c1df3b`; residuais G1/G2 documentados).
 - [`docs/rowser/PF-P0-BASELINE.md`](docs/rowser/PF-P0-BASELINE.md) — baseline PF-P0-01/PF-P0-02
   (dhat bloqueado) + estado P6-01.
+- [`docs/rowser/P6-ENGINE.md`](docs/rowser/P6-ENGINE.md) — **Fase 6 (Engine) consolidada
+  (Wave 1 @ `b6398f3`)**: P6-03 registrado por diretiva do operador (2026-12-15; não é
+  aceite formal), P6-01 corpus de 216 sessões (40,1% bloqueado, atribuição a tells não
+  provada), P6-02 CEF prebuilt medido e recomendado (não preterido, sem runtime),
+  P6-04 scaffold `cxx` hello-world 5/5 sem build Chromium, P6-05 `trait Engine` +
+  `CdpEngine` (17 testes); **§12-6 não fechado** e `p6-05b` pendente.
+- [`docs/rowser/P6-01-CORPUS.md`](docs/rowser/P6-01-CORPUS.md) ·
+  [`docs/rowser/ENGINE-EVAL.md`](docs/rowser/ENGINE-EVAL.md) — evidência primária de
+  P6-01 (corpus/capacidade) e P6-02 (CEF vs `//content`).
 - [`docs/rowser/PRODUCT-VISUAL.md`](docs/rowser/PRODUCT-VISUAL.md) — conceito visual e intenção
   de produto (Intent Launch → Parallel Swarm → Automated Packs; §8 desktop/web com C9–C15;
   wireframes em `docs/rowser/assets/product-visual-wireframe.svg` e
@@ -148,7 +157,8 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
   [`RESEARCH-ACTIONS.md`](docs/rowser/RESEARCH-ACTIONS.md) (backlog RA-*/PF-*/LA-* com status aplicado;
   LA-P0-01/02/04/05 aplicados @ `eee9661`, LA-P0-03 medido @ `2a20502`, PF-P0-01 medido e
   PF-P0-02 bloqueado @ `4556f9c`, PF-P1/PF-P2 nada aplicado)
-  e [`P6-01-HEADLESS-TELLS.md`](docs/rowser/P6-01-HEADLESS-TELLS.md) (baseline de tells; corpus ≥200 pendente).
+  e [`P6-01-HEADLESS-TELLS.md`](docs/rowser/P6-01-HEADLESS-TELLS.md) (baseline de tells de 1 host;
+  corpus de 216 sessões medido na Fase 6 — [`P6-01-CORPUS.md`](docs/rowser/P6-01-CORPUS.md)).
 - [`docs/rowser/CDP-LIMITS.md`](docs/rowser/CDP-LIMITS.md) — limites medidos do relay/extensão
   (`chrome.debugger`) e a decisão processo-por-Raptor (P1-11); 100 browser-contexts
   browser-level dentro do processo do Raptor medidos (`browser_context_lifecycle`, `ace2d10`).

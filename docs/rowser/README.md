@@ -1,11 +1,14 @@
 # Rowser docs — índice
 
 > Índice curto de `docs/rowser/`. PT-BR; ids EN. Sem segredo/PII.
-> Estado medido 2026-12-15 (código Fase 4 @ `bfc1628`; Fase 5 @ `071aa87`, docs consolidados): Fase 3 preservada com critérios §12-3 medidos tecnicamente; **Fase 4 com
+> Estado medido 2026-12-15 (código Fase 4 @ `bfc1628`; Fase 5 @ `071aa87`, docs consolidados;
+> Fase 6 Wave 1 integrada @ `b6398f3`, docs em consolidação): Fase 3 preservada com critérios §12-3 medidos tecnicamente; **Fase 4 com
 > §12-4 medido tecnicamente com ressalvas (aceite formal = operador)**; **Fase 5 com §12-5
 > medido tecnicamente com ressalvas (aceite formal = operador; OTP crate-level com mailbox
-> parked)**; fases 0/4/5/6 **não** declaradas fechadas; P6-03 intocado. Flag Rowser OFF preserva
-> 35 tools MCP / protocolo v3.
+> parked)**; fases 0/4/5 **não** declaradas fechadas; **Fase 6 ativa por diretiva registrada
+> do operador (P6-03, 2026-12-15 ~21:25 UTC), §12-6 NÃO fechado, `p6-05b` pendente** —
+> ver [`P6-ENGINE.md`](P6-ENGINE.md). Flag Rowser OFF preserva
+> 35 tools MCP / protocolo v3 (35/36 OFF e 46/47 ON intactas).
 > Gate final Fase 4 @ `bfc1628`: F 0; G1 0; G2 **1228 passed / 0 failed / 2 ignored** (91 binários +
 > 14 doc-tests; Chrome pinado, `--test-threads=1`); `cargo doc` 0 (11 warnings pré-existentes);
 > scan segredo/PII 0 hits reais; logs `/tmp/opencode/final-gate-p4/logs/`.
@@ -57,7 +60,16 @@
 - [`CDP-LIMITS.md`](CDP-LIMITS.md) — limites medidos do relay/extensão (`chrome.debugger`).
 - [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md) — egresso, bypass, WebRTC, DNS e 407.
 - [`P6-01-HEADLESS-TELLS.md`](P6-01-HEADLESS-TELLS.md) · [`PF-P0-BASELINE.md`](PF-P0-BASELINE.md) —
-  tells de headless (1 host; corpus ≥200 pendente) e baseline PF-P0-01/PF-P0-02 (dhat bloqueado).
+  tells de headless (baseline de 1 host) e baseline PF-P0-01/PF-P0-02 (dhat bloqueado).
+- [`P6-ENGINE.md`](P6-ENGINE.md) — **consolidado da Fase 6 (Wave 1)**: P6-03 registrado
+  (diretiva do operador, não aceite formal), P6-01/P6-02/P6-04/P6-05 medidos com
+  ressalvas, tabela honesta do §12-6 (**não fechado**) e seção `p6-05b` pendente.
+- [`P6-01-CORPUS.md`](P6-01-CORPUS.md) — corpus de **216 sessões** (40,1% bloqueado,
+  atribuição a tells não provada) e capacidade Raptors/host (teto de pids ~6;
+  por memória 22–81).
+- [`ENGINE-EVAL.md`](ENGINE-EVAL.md) — P6-02 CEF vs `//content`: CEF prebuilt
+  `156.0.35+…8078.149` **medido e recomendado** (não preterido; sem runtime,
+  sem build CMake no host, sem checkout Chromium).
 - [`RESEARCH-ACTIONS.md`](RESEARCH-ACTIONS.md) · [`RESEARCH-REUSE.md`](RESEARCH-REUSE.md) ·
   [`RESEARCH-SYNTHESIS.md`](RESEARCH-SYNTHESIS.md) — backlog `RA-*`/`PF-*`/`LA-*`, reuso por fase
   e síntese/ADRs.
