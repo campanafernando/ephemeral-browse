@@ -21,7 +21,12 @@ mod raster;
 mod screencast;
 pub mod wire;
 
-pub use wire::{Cdp, CdpError, CdpEvent, DEBUGGER_REATTACHED};
+pub use wire::{Cdp, CdpError, CdpEvent, DEBUGGER_REATTACHED, StreamStats, StreamStatsSnapshot};
+
+/// Capacity of one tab's `PageEvent` broadcast. Page events are small (frame ids, urls, load states), so 512 is a
+/// wide margin over any burst a navigation produces — a quarter of the old 2048 that sat on top of the connection
+/// ring's retention. Lagging subscribers see `Lagged` (counted in `StreamStats`), never a panic or a wedge.
+pub const PAGE_EVENT_CAPACITY: usize = 512;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -29,7 +34,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use base64::Engine;
 use browse_core::{
     Arg, BodyKind, CallOptions, CaptureDriver, CloseReason, ConsoleEvent, Dialog, DialogKind, DocumentId, DragOutcome, DriverError, DriverResult, Emulation,
     Eval, FileChooser, FileChooserArm, Frame, FrameId, Image, KeyEvent, LoadState, Modifiers, NavigationError, NavigationErrorKind, NavigationId, NetQuiet,
@@ -87,6 +91,8 @@ pub(crate) struct DriverState {
 
 pub(crate) struct Shared {
     pub(crate) cdp: Arc<dyn Cdp>,
+    /// Backpressure counters for this tab's pumps and screencast (see `wire::StreamStats`).
+    pub(crate) stats: Arc<StreamStats>,
     pub(crate) world_name: String,
     pub(crate) state: Mutex<DriverState>,
     pub(crate) events: Mutex<Option<broadcast::Sender<PageEvent>>>,
@@ -662,11 +668,12 @@ pub struct CdpTabDriver {
 impl CdpTabDriver {
     pub fn new(cdp: Arc<dyn Cdp>) -> Arc<Self> {
         let mut raw_events = cdp.events();
-        let (events, _) = broadcast::channel(2048);
+        let (events, _) = broadcast::channel(PAGE_EVENT_CAPACITY);
         let (drag_watch, _) = watch::channel(0u64);
         let (file_chooser_watch, _) = watch::channel(0u64);
         let shared = Arc::new(Shared {
             cdp,
+            stats: Arc::new(StreamStats::default()),
             world_name: eval::world_name(),
             state: Mutex::new(DriverState::default()),
             events: Mutex::new(Some(events)),
@@ -684,7 +691,10 @@ impl CdpTabDriver {
             loop {
                 match raw_events.recv().await {
                     Ok(event) => pump_shared.handle_cdp_event(event),
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        pump_shared.stats.note_lagged(missed);
+                        continue;
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -696,6 +706,13 @@ impl CdpTabDriver {
 
     pub fn cdp(&self) -> &Arc<dyn Cdp> {
         &self.shared.cdp
+    }
+
+    /// A snapshot of this tab's backpressure counters (broadcast lag, screencast produce/deliver/coalesce/drop,
+    /// ack outcomes, base64 decode routing): cheap enough for status/telemetry polling, free of any payload.
+    #[must_use]
+    pub fn stream_stats(&self) -> StreamStatsSnapshot {
+        self.shared.stats.snapshot()
     }
 }
 
@@ -993,8 +1010,9 @@ impl TabDriver for CdpTabDriver {
 
     async fn print_pdf(&self, options: PdfOptions) -> DriverResult<Vec<u8>> {
         let result = self.shared.cdp.send("Page.printToPDF", pdf::params(&options), None).await.map_err(map_cdp_error)?;
-        let data = result.get("data").and_then(Value::as_str).ok_or_else(|| DriverError::Protocol("Chrome returned no PDF".into()))?;
-        base64::engine::general_purpose::STANDARD.decode(data).map_err(|error| DriverError::Protocol(format!("invalid PDF data: {error}")))
+        let data = result.get("data").and_then(Value::as_str).ok_or_else(|| DriverError::Protocol("Chrome returned no PDF".into()))?.to_string();
+        // A whole-document PDF easily clears the blocking threshold: decode it off the Tokio workers.
+        screencast::decode_base64_payload(data, &self.shared.stats).await.map_err(|error| DriverError::Protocol(format!("invalid PDF data: {error}")))
     }
 
     async fn network_quiet(&self, quiet: Duration, max: Duration, disarm: NetQuietDisarm) -> DriverResult<NetQuiet> {
@@ -1037,7 +1055,7 @@ impl CaptureDriver for CdpTabDriver {
 #[async_trait]
 impl Screencast for CdpTabDriver {
     async fn start(&self, options: ScreencastOptions) -> DriverResult<Subscription<ScreencastFrame>> {
-        screencast::start(self.shared.cdp.clone(), options).await
+        screencast::start(self.shared.cdp.clone(), self.shared.stats.clone(), options).await
     }
 }
 

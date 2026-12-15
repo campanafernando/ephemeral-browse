@@ -22,6 +22,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
+use crate::wire::StreamStats;
 use crate::{Cdp, CdpError, CdpEvent, CdpTabDriver};
 
 /// How long Chromium has to print its DevTools URL.
@@ -30,6 +31,27 @@ const LAUNCH_TIMEOUT: Duration = Duration::from_secs(20);
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long one CDP command may wait for its answer.
 const SEND_TIMEOUT: Duration = Duration::from_secs(30);
+/// Largest inbound DevTools WebSocket message accepted (and largest single frame). 128 MiB keeps whole-page
+/// screenshots, tiled captures (capped at 16 megapixels in `raster`) and large AX trees working, at a quarter of
+/// the old 512 MiB: one misbehaving page can no longer make the reader allocate half a gigabyte per message.
+/// A message over the cap is a tungstenite read error: the connection finishes and in-flight commands fail typed.
+pub const WS_MAX_MESSAGE_SIZE: usize = 128 << 20;
+/// Capacity of the browser-level `CdpEvent` broadcast ring. Events carry a cloned `params: Value`, and screencast
+/// frames ride the same ring as ~100 KiB base64 strings, so the old 8192 could retain hundreds of megabytes for a
+/// lagging subscriber. 512 bounds that retention (512 small control events, or ~8 s of screencast at 60 fps) while
+/// leaving every pump a wide lag margin; lagging pumps count `Lagged` in `StreamStats` and keep going.
+pub const WS_EVENT_CAPACITY: usize = 512;
+/// Capacity of one Raptor tab's forwarded `CdpEvent` hub (same payload reasoning as [`WS_EVENT_CAPACITY`]).
+pub const TAB_EVENT_CAPACITY: usize = 512;
+/// Capacity of the browser-level `BrowserEvent` broadcast (small target lifecycle events only).
+pub const BROWSER_EVENT_CAPACITY: usize = 256;
+/// Capacity of the DevTools WebSocket writer queue. Commands enqueue here and wait for room (backpressure, never
+/// unbounded growth behind a socket Chrome stopped reading); the wait is bounded by `OUTBOUND_ENQUEUE_TIMEOUT`
+/// and fails the command with a typed `Timeout` instead of dropping it silently. 64 leaves ample room for the
+/// concurrent command bursts a multi-tab Raptor issues (page setup alone sends four together).
+pub const OUTBOUND_QUEUE_CAPACITY: usize = 64;
+/// How long a command may wait for room in the bounded writer queue before it fails typed.
+const OUTBOUND_ENQUEUE_TIMEOUT: Duration = Duration::from_secs(5);
 /// The viewport a Raptor starts with when the Flank names none.
 const DEFAULT_VIEWPORT: (u32, u32) = (1280, 720);
 /// The test/container Chromium, checked before the common install locations.
@@ -331,25 +353,37 @@ fn stderr_tail(tail: &[String]) -> String {
 type Pending = std::collections::HashMap<i64, oneshot::Sender<Result<Value, CdpError>>>;
 
 /// One DevTools WebSocket: requests matched to answers by id, everything else broadcast as events.
+///
+/// Backpressure policy: the writer queue is bounded ([`OUTBOUND_QUEUE_CAPACITY`]); a command waits for room up to
+/// `OUTBOUND_ENQUEUE_TIMEOUT` and then fails with a typed `Timeout` (its pending oneshot is removed first, so
+/// nothing is dropped silently). The reader task never waits on the writer: it only dispatches replies into
+/// oneshots and events into the bounded broadcast ring, so a wedged socket cannot stall inbound processing.
 struct WsConnection {
-    out: mpsc::UnboundedSender<Message>,
+    out: mpsc::Sender<Message>,
     pending: Mutex<Pending>,
     next: AtomicI64,
     events: Mutex<Option<broadcast::Sender<CdpEvent>>>,
     closed: AtomicBool,
     reader: Mutex<Option<tokio::task::AbortHandle>>,
+    writer: Mutex<Option<tokio::task::AbortHandle>>,
+    stats: Arc<StreamStats>,
 }
 
 impl WsConnection {
     async fn connect(url: &str) -> anyhow::Result<Arc<WsConnection>> {
-        let config = WebSocketConfig::default().max_message_size(Some(512 << 20)).max_frame_size(Some(512 << 20));
+        Self::connect_with_limits(url, WS_MAX_MESSAGE_SIZE, WS_EVENT_CAPACITY).await
+    }
+
+    /// [`Self::connect`] with explicit inbound limits (tests use small caps to prove oversized/lag handling).
+    async fn connect_with_limits(url: &str, max_message_size: usize, event_capacity: usize) -> anyhow::Result<Arc<WsConnection>> {
+        let config = WebSocketConfig::default().max_message_size(Some(max_message_size)).max_frame_size(Some(max_message_size));
         let (socket, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async_with_config(url, Some(config), true))
             .await
             .map_err(|_| anyhow::anyhow!("connecting to {url} timed out"))?
             .map_err(|error| anyhow::anyhow!("connecting to {url}: {error}"))?;
         let (mut write, mut read) = socket.split();
-        let (out, mut rx) = mpsc::unbounded_channel::<Message>();
-        let (events, _) = broadcast::channel(8192);
+        let (out, mut rx) = mpsc::channel::<Message>(OUTBOUND_QUEUE_CAPACITY);
+        let (events, _) = broadcast::channel(event_capacity);
         let connection = Arc::new(WsConnection {
             out,
             pending: Mutex::new(Pending::new()),
@@ -357,8 +391,13 @@ impl WsConnection {
             events: Mutex::new(Some(events)),
             closed: AtomicBool::new(false),
             reader: Mutex::new(None),
+            writer: Mutex::new(None),
+            stats: Arc::new(StreamStats::default()),
         });
-        tokio::spawn(async move {
+        // Weak, not a strong clone: the writer must not keep the connection alive by itself (that would be a
+        // reference cycle through the outbound sender). It only needs `finish` when the socket write side dies.
+        let writer_connection = Arc::downgrade(&connection);
+        let writer_task = tokio::spawn(async move {
             while let Some(message) = rx.recv().await {
                 let close = matches!(message, Message::Close(_));
                 if write.send(message).await.is_err() || close {
@@ -366,10 +405,23 @@ impl WsConnection {
                 }
             }
             let _ = write.close().await;
+            if let Some(connection) = writer_connection.upgrade() {
+                connection.finish();
+            }
         });
+        *connection.writer.lock().unwrap() = Some(writer_task.abort_handle());
         let reader = connection.clone();
         let task = tokio::spawn(async move {
-            while let Some(Ok(message)) = read.next().await {
+            while let Some(message) = read.next().await {
+                let message = match message {
+                    Ok(message) => message,
+                    Err(_) => {
+                        // Includes tungstenite rejecting a message/frame over the configured cap: count it, then
+                        // finish below so every in-flight command fails typed instead of hanging.
+                        reader.stats.ws_read_errors.fetch_add(1, Ordering::Relaxed);
+                        break;
+                    }
+                };
                 let text = match message {
                     Message::Text(text) => text.to_string(),
                     Message::Binary(bytes) => String::from_utf8_lossy(&bytes).to_string(),
@@ -383,6 +435,10 @@ impl WsConnection {
         });
         *connection.reader.lock().unwrap() = Some(task.abort_handle());
         Ok(connection)
+    }
+
+    fn stats(&self) -> Arc<StreamStats> {
+        self.stats.clone()
     }
 
     fn dispatch(&self, value: Value) {
@@ -400,6 +456,7 @@ impl WsConnection {
                 session_id: value.get("sessionId").and_then(Value::as_str).map(str::to_string),
             };
             if let Some(sender) = self.events.lock().unwrap().as_ref() {
+                self.stats.events_dispatched.fetch_add(1, Ordering::Relaxed);
                 let _ = sender.send(event);
             }
         }
@@ -437,9 +494,9 @@ impl WsConnection {
         if let Some(session) = session {
             message["sessionId"] = json!(session);
         }
-        if self.out.send(Message::Text(message.to_string().into())).is_err() {
+        if let Err(error) = enqueue_outbound(&self.out, Message::Text(message.to_string().into()), OUTBOUND_ENQUEUE_TIMEOUT, &self.stats).await {
             self.pending.lock().unwrap().remove(&id);
-            return Err(CdpError::Disconnected);
+            return Err(error);
         }
         // A request racing the socket's close may have missed the drain.
         if self.is_closed()
@@ -458,11 +515,55 @@ impl WsConnection {
     }
 
     fn close(&self) {
-        let _ = self.out.send(Message::Close(None));
-        if let Some(reader) = self.reader.lock().unwrap().take() {
+        // Abort both halves' tasks (dropping the write half sends FIN, which Chrome treats as a disconnect) rather
+        // than queueing a Close frame behind a possibly wedged socket: no writer/reader task outlives `close`.
+        // Idempotent: handles are taken, and `finish` drains an already-empty pending map on later calls.
+        if let Ok(mut writer) = self.writer.lock()
+            && let Some(writer) = writer.take()
+        {
+            writer.abort();
+        }
+        if let Ok(mut reader) = self.reader.lock()
+            && let Some(reader) = reader.take()
+        {
             reader.abort();
         }
         self.finish();
+    }
+}
+
+impl Drop for WsConnection {
+    fn drop(&mut self) {
+        if let Ok(mut writer) = self.writer.lock()
+            && let Some(writer) = writer.take()
+        {
+            writer.abort();
+        }
+        if let Ok(mut reader) = self.reader.lock()
+            && let Some(reader) = reader.take()
+        {
+            reader.abort();
+        }
+    }
+}
+
+/// Enqueues one outbound message on the bounded writer queue, waiting at most `timeout` for room. A full queue is
+/// a typed `Timeout` and a closed channel is `Disconnected` — a command is never dropped without its caller seeing
+/// an error. Dropping the `send` future on timeout discards the one message, which is exactly the error path.
+async fn enqueue_outbound(tx: &mpsc::Sender<Message>, message: Message, timeout: Duration, stats: &StreamStats) -> Result<(), CdpError> {
+    match tokio::time::timeout(timeout, tx.send(message)).await {
+        Ok(Ok(())) => {
+            stats.outbound_enqueued.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        }
+        Ok(Err(_)) => {
+            stats.outbound_closed.fetch_add(1, Ordering::Relaxed);
+            Err(CdpError::Disconnected)
+        }
+        Err(_) => {
+            stats.outbound_enqueue_timeouts.fetch_add(1, Ordering::Relaxed);
+            Err(CdpError::Timeout(timeout.as_millis() as u64))
+        }
     }
 }
 
@@ -489,8 +590,9 @@ impl RaptorDriver {
             _ => "Chromium".to_string(),
         };
         ws.send("Target.setDiscoverTargets", json!({ "discover": true }), None).await?;
-        let (events, _) = broadcast::channel(256);
+        let (events, _) = broadcast::channel(BROWSER_EVENT_CAPACITY);
         let sender = events.clone();
+        let pump_stats = ws.stats();
         let mut raw = ws.subscribe();
         let pump = tokio::spawn(async move {
             loop {
@@ -500,7 +602,10 @@ impl RaptorDriver {
                             let _ = sender.send(mapped);
                         }
                     }
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        pump_stats.note_lagged(missed);
+                        continue;
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -518,6 +623,13 @@ impl RaptorDriver {
             profile: Mutex::new(Some(profile)),
             pump: pump.abort_handle(),
         }))
+    }
+
+    /// A snapshot of this connection's backpressure counters (bounded writer queue, broadcast lag, read errors):
+    /// cheap enough for status/telemetry polling, and free of any payload.
+    #[must_use]
+    pub fn stream_stats(&self) -> crate::wire::StreamStatsSnapshot {
+        self.ws.stats.snapshot()
     }
 
     /// PID of the Chromium browser process, while it is still owned
@@ -734,9 +846,10 @@ impl TargetCdp {
     fn new(ws: Arc<WsConnection>, target: TargetId, base: String) -> Self {
         let children = Arc::new(Mutex::new(HashSet::new()));
         let detached = Arc::new(AtomicBool::new(false));
-        let (events, _) = broadcast::channel(4096);
+        let (events, _) = broadcast::channel(TAB_EVENT_CAPACITY);
         let hub = Arc::new(Mutex::new(Some(events)));
         let mut raw = ws.subscribe();
+        let pump_stats = ws.stats();
         let pump_children = children.clone();
         let pump_detached = detached.clone();
         let pump_hub = hub.clone();
@@ -746,7 +859,10 @@ impl TargetCdp {
             loop {
                 match raw.recv().await {
                     Ok(event) => forward_event(&pump_hub, &pump_children, &pump_detached, &pump_base, &pump_target, event),
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        pump_stats.note_lagged(missed);
+                        continue;
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -864,5 +980,112 @@ mod tests {
         assert!(!is_loopback_devtools("wss://127.0.0.1:9222/devtools/browser/abc"));
         assert!(!is_loopback_devtools("http://127.0.0.1:9222/devtools/browser/abc"));
         assert!(!is_loopback_devtools(""));
+    }
+
+    #[test]
+    fn bounded_caps_are_the_documented_ones() {
+        assert_eq!(OUTBOUND_QUEUE_CAPACITY, 64);
+        assert_eq!(WS_EVENT_CAPACITY, 512);
+        assert_eq!(TAB_EVENT_CAPACITY, 512);
+        assert_eq!(BROWSER_EVENT_CAPACITY, 256);
+        assert_eq!(WS_MAX_MESSAGE_SIZE, 128 << 20);
+    }
+
+    /// Polls `condition` with yields (never a fixed sleep) until it holds or the deadline passes.
+    async fn until<F: FnMut() -> bool>(mut condition: F, what: &str) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !condition() {
+            assert!(tokio::time::Instant::now() < deadline, "timed out waiting for {what}");
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn outbound_queue_is_bounded_and_a_full_queue_fails_typed_not_silently() {
+        let stats = Arc::new(crate::wire::StreamStats::default());
+        let (tx, _rx) = mpsc::channel::<Message>(2);
+        assert_eq!(tx.capacity(), 2);
+        enqueue_outbound(&tx, Message::Text("a".into()), Duration::from_millis(50), &stats).await.unwrap();
+        enqueue_outbound(&tx, Message::Text("b".into()), Duration::from_millis(50), &stats).await.unwrap();
+        assert_eq!(tx.capacity(), 0, "the queue stays at its bound: nothing grows behind a wedged writer");
+        let refused = enqueue_outbound(&tx, Message::Text("c".into()), Duration::from_millis(50), &stats).await;
+        assert!(matches!(refused, Err(CdpError::Timeout(50))), "a full queue is a typed timeout, not a silent drop: {refused:?}");
+        let snapshot = stats.snapshot();
+        assert_eq!(snapshot.outbound_enqueued, 2);
+        assert_eq!(snapshot.outbound_enqueue_timeouts, 1);
+    }
+
+    /// A loopback WebSocket server that waits for `go`, then runs `send`.
+    async fn fake_server<F, Fut>(send: F) -> (String, oneshot::Sender<()>)
+    where
+        F: FnOnce(tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()> + Send + 'static,
+    {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (go_tx, go_rx) = oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let _ = go_rx.await;
+            send(socket).await;
+            std::future::pending::<()>().await;
+        });
+        (format!("ws://{addr}"), go_tx)
+    }
+
+    #[tokio::test]
+    async fn oversized_inbound_message_closes_the_connection_with_a_typed_error() {
+        let (url, go) = fake_server(|mut socket| async move {
+            use futures_util::SinkExt;
+            let _ = socket.send(Message::Text("x".repeat(4096).into())).await;
+        })
+        .await;
+        // A 1 KiB cap stands in for the production 128 MiB one: the mechanism (reject, count, finish) is the same.
+        let connection = WsConnection::connect_with_limits(&url, 1024, 16).await.unwrap();
+        let stats = connection.stats();
+        let _ = go.send(());
+        until(|| connection.is_closed(), "the oversized message to close the connection").await;
+        assert!(stats.snapshot().ws_read_errors >= 1, "the rejection is counted: {:?}", stats.snapshot());
+        let refused = connection.send("Browser.getVersion", json!({}), None).await;
+        assert!(matches!(refused, Err(CdpError::Disconnected)), "commands after the close fail typed: {refused:?}");
+        connection.close();
+        connection.close();
+    }
+
+    #[tokio::test]
+    async fn a_lagging_event_subscriber_gets_lagged_then_later_events() {
+        let (first_tx, first_rx) = oneshot::channel::<()>();
+        let (second_tx, second_rx) = oneshot::channel::<()>();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+            let _ = first_rx.await;
+            for i in 0..32 {
+                let _ = socket.send(Message::Text(json!({ "method": "Test.event", "params": { "i": i } }).to_string().into())).await;
+            }
+            let _ = second_rx.await;
+            let _ = socket.send(Message::Text(json!({ "method": "Test.event", "params": { "i": 999 } }).to_string().into())).await;
+            std::future::pending::<()>().await;
+        });
+        let connection = WsConnection::connect_with_limits(&format!("ws://{addr}"), 64 << 10, 8).await.unwrap();
+        let stats = connection.stats();
+        let mut events = connection.subscribe();
+        let _ = first_tx.send(());
+        until(|| stats.snapshot().events_dispatched >= 32, "all 32 events to be dispatched").await;
+        // The 8-slot ring kept only the last 8: the first receive reports the lag instead of panicking or wedging.
+        let first = events.recv().await;
+        assert!(matches!(first, Err(broadcast::error::RecvError::Lagged(24))), "expected Lagged(24), got {first:?}");
+        let mut seen = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            seen.push(event.params["i"].as_i64().unwrap_or(-1));
+        }
+        assert_eq!(seen, (24..32).collect::<Vec<_>>());
+        let _ = second_tx.send(());
+        let marker = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap();
+        assert!(matches!(&marker, Ok(event) if event.params["i"] == 999), "events after a lag still flow: {marker:?}");
+        connection.close();
     }
 }
