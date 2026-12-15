@@ -112,11 +112,11 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
 | `demonstrate` redige só `type=password` | usar só quando não há segredo em outros campos. |
 | Updater: sem `OPENCODE_BROWSER_RELEASE_SERVICE`, nenhuma rede/instalação (Fase 0) | implementado e testado. |
 | Imprints: persistência 0600 **só com env key estável**; sem ela, só memória do processo (restart perde) + **sem IndexedDB real** (`PartialCapture` explícito) | P2-06/P2-04 mergeados (`c7cd575`); sem env key o comportamento é memória — não afirmar persistência sem a chave (ver §7). |
-| Proxy do Flank sem auth 407/PAC/`proxyRef` no driver (só `--proxy-server`); `geolocation` do Flank concede permissão browser-level **só no processo dedicado** do Raptor (`grantPermissions`); processo confirmado loopback/`0700` | driver integrado não implementa; `flank_hardening.rs` (5 testes Chrome real) provou 407 HTTP/HTTPS CONNECT+TLS, SOCKS5, bypass e egress isolado no Chrome, não na tool. |
+| Proxy do Flank sem auth 407/PAC/`proxyRef` no driver (só `--proxy-server`); `geolocation` do Flank concede permissão browser-level **só no processo dedicado** do Raptor (`grantPermissions`); processo confirmado loopback/`0700` | driver integrado não implementa 407 autenticado via tool (**medido**: HTTP 407 → spawn falha `ERR_INVALID_AUTH_CREDENTIALS`, userinfo → `ERR_NO_SUPPORTED_PROXIES`, output `configured` sem segredo); egress A/B 127.0.0.1/127.0.0.2 distintos, bypass IPv4 real, DNS no proxy e WebRTC srflx local fora do proxy HTTP medidos **via tool** — [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md) (`4287ddc`); 407 autenticado só CDP-level `Fetch` (`flank_hardening` 5/5). Egress público/DNS intercept não medidos. |
 | `vault_totp` só atrás da flag Rowser; base32 estrito (maiúsculas, sem espaços) e sem skew/reuso além da janela de 30 s | implementado em `browse-page`; seed e código nunca no output, código registrado no registry (§7). |
 | Flare: token interno best-effort por chamada; sem WebRTC/QUIC; ator da crate não wired | pausa visível é o `handoff` atual por aba (§7). |
 | `human_control`: token só out-of-band; gate `GatedTab` **não** fecha `protocol_send` cru no dispatch do relay | token nunca no output/audit/erro/log (`take_pending_token`/webhook, §8); fechar o caminho cru no relay segue pendente (H7-09 parcial). |
-| Backpressure (RA-STREAM): aplicado no CDP bounded/stats; `network`/`console` seguem `unbounded_channel` | RA-STREAM-01/02/03/04/06 em `f4312f1`; RA-STREAM-05 **pendente** — não afirmar “sem unbounded de produção”. |
+| Backpressure (RA-STREAM): aplicado no CDP bounded/stats; RA-STREAM-05 **parcial** (`browse-cdp` network/console bounded + drop counters; `browse-bidi/src/capture.rs` ainda unbounded); RA-STREAM-07 **aplicado** (`StreamMetrics` com drop/coalesce counters, nunca silencioso) | RA-STREAM-01/02/03/04/06 em `f4312f1`; RA-STREAM-05/07 em `1f7f178` — não afirmar “sem unbounded de produção” enquanto `browse-bidi` seguir fora. |
 | P6-01 tells medidos, **mitigação não aplicada** | Baseline 1 host Chrome 159 (`e87932d`): `navigator.webdriver=true`, UA `HeadlessChrome`, `screen` 800×600, WebGL indisponível são tells; Flank mitiga só parte (UA/TZ/locale). Nenhum override/flag de mitigação foi aplicado — ver [`P6-01-HEADLESS-TELLS.md`](P6-01-HEADLESS-TELLS.md). |
 
 ## 7. Tools Rowser opt-in (atrás de flag)
@@ -174,7 +174,7 @@ headless próprio do teste (nunca o Chrome do operador) e não cobre MCP stdio.
   WS local sem TLS), perfil temporário único. Falha de launch ou da primeira
   aba mata o processo e remove o perfil; `destroy_raptor` encerra
   abas/processo e remove o perfil. Proxy do Flank vai por `--proxy-server` e só
-  é reportado como `"configured"` (userinfo nunca ecoa).
+  é reportado como `"configured"` (userinfo nunca ecoa). Egresso/bypass/WebRTC via tool medidos em [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md); 407 autenticado via tool **não suportado** (só CDP-level `Fetch`).
 - **`act` sem caminho de segredo (P3-07, `0704832`):** alvo só por `ref` AX/
   `backendNodeId` com recheck `DOM.describeNode` anti-TOCTOU; **sem** `secret_ref`,
   sem JS arbitrário, sem CSS de nome/id da página; texto de `fill`/`type` nunca é
@@ -230,7 +230,8 @@ headless próprio do teste (nunca o Chrome do operador) e não cobre MCP stdio.
   metadados** (cap 10k, em memória); `event` é um rótulo fechado
   (`start|take_over|auth|resume_auth|release|revoke|fail|expire|auth_failed`).
 - `StatusEvent` (`protocol: 1`) carrega ids/estado/timestamp/outcome; nunca token, texto, cookie
-  ou frame.
+  ou frame. `StreamMetrics` (RA-STREAM-07, `1f7f178`) expõe só contadores agregados
+  (`frames_sent`/`dropped_frames`/`coalesced_frames`/`status_dropped`) no status JSON aditivo — metadata-only.
 - Token/key têm `Debug` redigido e `zeroize` no drop; `IssuedToken` não implementa `Display`.
   Nenhum caminho do crate loga o valor do token ou o texto digitado.
 - Frames são pixels (não DOM); o crate não serializa cookies/tokens/URLs com credencial. O

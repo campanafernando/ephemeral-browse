@@ -39,8 +39,12 @@
 > (`OUTBOUND_QUEUE_CAPACITY=64`, timeout tipado), `WS_MAX_MESSAGE_SIZE=128 MiB`,
 > screencast latest-only com fila bounded 2 + ack em task única (fila 64),
 > broadcast 512/256, base64 >128 KiB via `spawn_blocking`, `StreamStats`
-> (drops/Lagged contados). Pendentes: RA-STREAM-05 (network/console unbounded) e
-> RA-STREAM-07 (drop silencioso no `rowser-stream`, não verificado).
+> (drops/Lagged contados). **Atualização gap-wave @ `4269f50` (`1f7f178`):**
+> RA-STREAM-05 **parcial** (`browse-cdp` network bounded 512 + reserva terminal 64,
+> console bounded 256 + reserva 1, drop counters; `browse-bidi/src/capture.rs` ainda
+> unbounded, fora do escopo) e RA-STREAM-07 **aplicado** (`StreamMetrics`
+> frames_sent/dropped_frames/coalesced_frames/status_dropped + status JSON aditivo +
+> ack ADR-12 documentado).
 > **P6-01 baseline aplicado** (`e87932d`, [`P6-01-HEADLESS-TELLS.md`](P6-01-HEADLESS-TELLS.md)):
 > tells medidos em 1 host Chrome 159; mitigação não aplicada; corpus formal pendente.
 
@@ -52,7 +56,7 @@ dirige navegadores:
 | Crate | Papel |
 |---|---|
 | `browse-core` | Contratos puros: traits `BrowserDriver`/`TabDriver`/`CaptureDriver`, segredos + zeroize, origin/sha256, registry por aba. |
-| `browse-cdp` | Cliente CDP: frames/OOPIF, eval, input, network, screencast, screenshot/PDF; `browser.rs`: driver browser-level de Raptor (`launch_raptor`/`FlankConfig`, processo-por-Raptor). |
+| `browse-cdp` | Cliente CDP: frames/OOPIF, eval, input, network, screencast, screenshot/PDF; `browser.rs`: driver browser-level de Raptor (`launch_raptor`/`FlankConfig`, processo-por-Raptor; `RaptorDriver::send_browser_command` raw browser-level, usado por `browser_context_lifecycle` — 100 create/dispose dentro do processo do Raptor, `ace2d10`). |
 | `browse-bidi` | WebDriver BiDi (Firefox/Zen). |
 | `browse-page` | 18 tools de página (+ `vault_totp` por `rowse_tools()` atrás da flag): snapshot, ações, emulate, challenge, hitl, fill_secret. |
 | `browse-capture` | 11 tools: screenshot/diff, PDF, network/HAR, console, recording, extract, download/jobs. |
@@ -62,7 +66,7 @@ dirige navegadores:
 | `rowser-vault` | Lib offline: `SecretValue` (zeroize/redigido) + TOTP RFC 6238/4226 injetável; dependência do relay/página, usada por `vault_totp` atrás da flag. |
 | `rowser-flare` | Lib: token HMAC single-use + ator de pausa por Raptor; token interno usado no `request_flare`, ator/transporte não wired. |
 | `rowser-raptor` | Lib (P1-06): ator por Raptor — estados, `mpsc` limitado + `oneshot`, token de cancelamento pai→filho próprio, sem `Mutex`, pause/resume e `Failed`→reposicao via `attach`. Executor injetável; adaptador de driver real é P1-07/P1-08. |
-| `rowser-pack` | Lib (P1-07/P1-13/P1-12): `PackLimits` + semáforos RAII, scheduler `JoinSet`, `Hunt` validate/barrier/`CollectAll`/`FailFast`/timeout/drain, telemetria metadata-only (só ids Swarm), failpoints/supervisor atrás da feature `fail`. A tool `hunt` (P1-09) está registrada atrás da flag sobre esta crate. |
+| `rowser-pack` | Lib (P1-07/P1-13/P1-12): `PackLimits` + semáforos RAII, scheduler `JoinSet`, `Hunt` validate/barrier/`CollectAll`/`FailFast`/timeout/drain, telemetria metadata-only (só ids Swarm), failpoints/supervisor atrás da feature `fail`. A tool `hunt` (P1-09) está registrada atrás da flag sobre esta crate, com arg `supervise` (default `true`, só `CollectAll`; repõe ≤1× `driver_lost` — teste único `hunt_kill_supervisor`, `dd41727`). |
 | `rowser-stream` | **Mergeado na integração @ `3cc43c1`** (era protótipo P0 `1abf27f` + evolução P1 `86833c0`): `HumanControl`/`SessionLease` nativo, token `rstr1` single-use, WS binário JPEG com ack, input CDP completo, `GatedTab`, pixel-crop, `WebhookNotifier` e audit só de metadados. Tool `human_control` no relay atrás da flag Rowser (`659309c`). |
 | `browse` (pacote `rowser`) | Binário CLI/MCP `rowser` (alias `ephemeral-browse`), setup, update, `mcp serve`/`serve`. |
 
@@ -283,7 +287,7 @@ Fonte de verdade: [`INTEGRATION.md`](INTEGRATION.md). Resumo do estado real:
 | Peça | Estado |
 |---|---|
 | Fase 0 | Feita: CLI/pacote `rowser`, updater isolado, docs; superfície default intacta (35 Labs off / 36 registradas) |
-| Fase 1 (protótipo + integração) | Protótipo `browser_context.rs` provou isolamento/proxy/407; **integrado = processo-por-Raptor** (`launch_raptor` tipado `isolated_context_not_available`, endpoint loopback, perfil `0700`), sem pool `createBrowserContext` (P1-11 mediu `Not allowed` pela extensão — [`CDP-LIMITS.md`](CDP-LIMITS.md)); crates `rowser-raptor` (ator) e `rowser-pack` (scheduler/Hunt/telemetria) entregues e tool `hunt` P1-09 registrada atrás da flag (v1 sem `steps`/JS); Flank hardening + geo por Raptor provados em Chrome real; soak curto 3 s flat (1 h manual não rodado, P1-12) |
+| Fase 1 (protótipo + integração) | Protótipo `browser_context.rs` provou isolamento/proxy/407; **integrado = processo-por-Raptor** (`launch_raptor` tipado `isolated_context_not_available`, endpoint loopback, perfil `0700`), sem pool `createBrowserContext` (P1-11 mediu `Not allowed` pela extensão — [`CDP-LIMITS.md`](CDP-LIMITS.md)); crates `rowser-raptor` (ator) e `rowser-pack` (scheduler/Hunt/telemetria) entregues e tool `hunt` P1-09 registrada atrás da flag (v1 sem `steps`/JS); Flank hardening + geo por Raptor + egress/bypass/WebRTC via tool provados em Chrome real ([`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md), `4287ddc`; 407 autenticado via tool **não suportado**; 100 browser-contexts browser-level dentro do Raptor em `browser_context_lifecycle`, `ace2d10`); `hunt` com arg `supervise` (kill+supervisor em teste único, `dd41727`); soak 300 s medido flat (1 h manual não rodado, P1-12) |
 | Fase 2 (protótipo + integração) | Envelope ChaCha20-Poly1305/AAD/sha256 provado em protótipo; **integrado em memória**, cookies + local/sessionStorage, **sem IndexedDB** |
 | Fase 3 (protótipo + integração) | AXTree provada em protótipo (−90% na fixture); **`ax_snapshot` integrado** (`compact`/`aria`/`ax`, sem `value` nem descendentes textuais de valor) e **`act` integrado** por `ref`/`backendNodeId` com recheck `DOM.describeNode` (sem CSS de nome/id, sem JS/`secret_ref`, texto nunca ecoado); OOPIF fora da sessão principal; E2E real cobre canário e ação |
 | Fase 4 (protótipo + integração) | Crate `rowser-flare` provada (token + pausa 3-Raptors); **integrado = `handoff` atual por aba + token interno**; WebRTC/QUIC e ator não wired |
@@ -299,8 +303,8 @@ testes das crates `rowser-vault`/`rowser-flare`/`rowser-raptor`/`rowser-pack`
 `browse-script --test execute_secret_guard` (P0-R3). Pendências que seguem abertas:
 pool multi-contexto (descartado pela medição P1-11), IndexedDB real (hoje
 `PartialCapture`), persistência de imprint **sem** env key, proxy auth/SOCKS no
-driver, OOPIF no Flank/AX, transporte de Flare (WebRTC/QUIC), o soak de 1 h
-(manual, P1-12), RA-STREAM-05 (network/console unbounded), gate `protocol_send`
+driver (407 autenticado via tool não suportado — [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md)), OOPIF no Flank/AX, transporte de Flare (WebRTC/QUIC), o soak de 1 h
+(manual, P1-12; 300 s já medido), RA-STREAM-05 restante (`browse-bidi/src/capture.rs` unbounded), gate `protocol_send`
 do `human_control` no dispatch do relay e corpus formal P6-01.
 O gap **P0 do `execute` está fechado com qualificação** (P0-R3:
 `eval`/`page.evaluate`/`locator.evaluate`/`query`/`$$eval`/`evaluateAll` recusados
@@ -333,7 +337,7 @@ Raptor (TabDriver, Flank, lease)
 | `state.rs` | `HumanControl`, `LeaseScope`/`LeaseView` (o `SessionLease` conceitual), `LeaseState`, `StatusEvent`, `AuditRecord`; broadcast de status; expiração por deadline |
 | `token.rs` | `rstr1.<payload>.<mac>` HMAC-SHA256 domain-separated; bind `(raptor,tab,origin,challenge,kind,exp,jti)`; TTL 1–300 s; replay/revogação/rate-limit |
 | `protocol.rs` | wire v1: `ClientMsg`, `FrameHeader`, framing `[u32 BE len][header][JPEG]` |
-| `server.rs` | `StreamServer` loopback, auth/resume, frame pump, ack/credit, input pump coalescido, drag interpolado, arbitragem `busy`/`substituted`, crop |
+| `server.rs` | `StreamServer` loopback, auth/resume, frame pump, ack/credit, input pump coalescido, drag interpolado, arbitragem `busy`/`substituted`, crop; `StreamMetrics` (`frames_sent`/`dropped_frames`/`coalesced_frames`/`status_dropped`, RA-STREAM-07 `@1f7f178`) exposto em `metrics()` e no status JSON aditivo |
 | `coords.rs` | `Crop`/`ViewMapping`, `client_to_css`/`css_to_device`, interpolação, `step_point` e janela de ack |
 | `inject.rs` | `InputInjector`/`TabInjector`: pointer, teclado, texto, IME, touch/pinch, foco |
 | `gate.rs` | `GatedTab`: `Refused("paused_for_human")` nas escritas semânticas do `TabDriver` |
