@@ -1,0 +1,18 @@
+[package]
+name = "rowser-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Engine boundary for Rowser's control plane: trait Engine, the CdpEngine adapter and the ContentEngine seam"
+
+[dependencies]
+async-trait.workspace = true
+browse-cdp.workspace = true
+browse-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
