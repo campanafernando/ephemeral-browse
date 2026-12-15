@@ -4,13 +4,14 @@
 > branch de trabalho `rowser-phase0`, versão `0.4.0`. Documento em PT-BR; identificadores e código
 > em inglês. Fonte de verdade do código atual: `rust/crates/*`.
 >
-> **Atualização integração (2026-12-15):** sobre a base acima entraram os
-> protótipos das fases 1–5 e uma **integração parcial em `rowser-integration`
-> atrás de flag** (`OPENCODE_BROWSER_ROWSER_TOOLS=1`, default OFF): driver
-> browser-level de Raptor (`1defce1`), 7 tools Rowser no relay (`8530ab0`) e a
-> delegação de `protocol_send` no `GuardedTabDriver` (`efddb6c`). Fonte de
-> verdade dessa integração: [`INTEGRATION.md`](INTEGRATION.md). Relay vivo,
-> `opencode.json`, OpenBao e painel intocados.
+> **Atualização integração (2026-12-15, `rowser-integration` @ `eedf12d`):** sobre a base
+> acima entraram os protótipos das fases 1–5 e uma **integração em andamento atrás de flag**
+> (`OPENCODE_BROWSER_ROWSER_TOOLS=1`, default OFF): driver browser-level de Raptor
+> (`1defce1`), 7 tools Rowser no relay (`8530ab0`), delegação de `protocol_send` no
+> `GuardedTabDriver` (`efddb6c`), `vault_totp` da página (`27b14f6`), Flank hardening
+> (`401b889`) e E2E real Chrome com o fix do `ax_snapshot` (`2099625`, `c523906`). Fonte de
+> verdade dessa integração: [`INTEGRATION.md`](INTEGRATION.md). Relay vivo, `opencode.json`,
+> OpenBao e painel intocados.
 
 ## 1. O que existe hoje (não inventar beyond código)
 
@@ -22,12 +23,12 @@ dirige navegadores:
 | `browse-core` | Contratos puros: traits `BrowserDriver`/`TabDriver`/`CaptureDriver`, segredos + zeroize, origin/sha256, registry por aba. |
 | `browse-cdp` | Cliente CDP: frames/OOPIF, eval, input, network, screencast, screenshot/PDF; `browser.rs`: driver browser-level de Raptor (`launch_raptor`/`FlankConfig`, processo-por-Raptor). |
 | `browse-bidi` | WebDriver BiDi (Firefox/Zen). |
-| `browse-page` | 18 tools de página: snapshot, ações, emulate, challenge, hitl, fill_secret. |
+| `browse-page` | 18 tools de página (+ `vault_totp` por `rowse_tools()` atrás da flag): snapshot, ações, emulate, challenge, hitl, fill_secret. |
 | `browse-capture` | 11 tools: screenshot/diff, PDF, network/HAR, console, recording, extract, download/jobs. |
 | `browse-relay` | Relay: WS da extensão (protocolo v3), tabs, handoff, lease, settings, guardrails, resolver de segredo. |
 | `browse-script` | `execute` (QuickJS estilo Playwright). |
 | `browse-conformance` | Sweep cross-driver CDP × BiDi. |
-| `rowser-vault` | Lib offline: `SecretValue` (zeroize/redigido) + TOTP RFC 6238/4226 injetável; dependência do relay, fill TOTP não wired. |
+| `rowser-vault` | Lib offline: `SecretValue` (zeroize/redigido) + TOTP RFC 6238/4226 injetável; dependência do relay/página, usada por `vault_totp` atrás da flag. |
 | `rowser-flare` | Lib: token HMAC single-use + ator de pausa por Raptor; token interno usado no `request_flare`, ator/transporte não wired. |
 | `browse` (pacote `rowser`) | Binário CLI/MCP `rowser` (alias `ephemeral-browse`), setup, update, `mcp serve`/`serve`. |
 
@@ -47,14 +48,15 @@ agent (MCP stdio) ──► rowser mcp (stdio) ──HTTP──► rowser serve 
   `opencode-browser-pairing-v3`, env `OPENCODE_BROWSER_*`, portas `19988` + fallback
   `19990–19997` e diretórios de estado permanecem intactos na Fase 0.
 - **Não existe** `//rowser` C++, `cxx::bridge`, pool multi-contexto de Chromium, tipos
-  `Pack`/`Hunt` de produção, snapshot de IndexedDB, fill TOTP wired, proxy auth/SOCKS
-  hardening no driver, transporte WebRTC/QUIC, Chromium build, K8s/Terraform. **Existe
+  `Pack`/`Hunt` de produção, snapshot de IndexedDB, proxy auth/SOCKS no driver
+  (hardening só em teste), transporte WebRTC/QUIC, Chromium build, K8s/Terraform. **Existe
   parcial, atrás de flag (default OFF):** Raptor = processo Chromium headless próprio via
   `browse-cdp::browser::launch_raptor` (driver `driver:cdp:<raptor_id>` no relay, abas
   direct), tools `spawn_raptor`/`destroy_raptor`/`ax_snapshot`/`imprint_save`/
-  `imprint_clone`/`request_flare`/`vault_fill`, imprint cifrado em memória (cookies +
-  local/sessionStorage, sem IndexedDB) e token interno `rowser-flare` no flare.
-  `hunt`/`act` seguem não registrados; a taxonomia Swarm continua alvo/camada semântica.
+  `imprint_clone`/`request_flare`/`vault_fill` + `vault_totp` (página), imprint cifrado em
+  memória (cookies + local/sessionStorage, sem IndexedDB) e token interno `rowser-flare`
+  no flare. `hunt`/`act` seguem não registrados; a taxonomia Swarm continua
+  alvo/camada semântica.
 - Segurança cega já existe e é preservada: `fill_secret` com capability HMAC v1, bind
   `ref/origin/tab/fh`, replay cache, lease opt-in, guardas de egresso e guarda de senha revelada
   (detalhes em [`SECURITY.md`](SECURITY.md)).
@@ -67,7 +69,7 @@ agent (MCP stdio) ──► rowser mcp (stdio) ──HTTP──► rowser serve 
 | 2 Raptor isolation & Imprint | Abas no mesmo perfil via `chrome.debugger`; sem isolamento de cookie/storage | Sem Raptor isolado, sem snapshot/restore de estado | `Target.createBrowserContext` (ou processo por identidade), `Storage.*` + localStorage JS; IndexedDB dump custom/perfil | `StoragePartition`, CoW serialize/hydrate nativo |
 | 3 Ponte C++↔Rust | Extensão protocolo v3 + WS; `browse-cdp`; `backendNodeId` só interno | Sem `cxx::bridge`/callbacks lock-free | Adaptadores CDP/BiDi; expor `backendNodeId` como ref estável no AX snapshot | Bridge bidirecional + callbacks nativos |
 | 4 Percepção | `snapshot` DOM/aria compacto; `Accessibility.getFullAXTree` permitido mas não usado | Sem AXTree filtrada com bounds/IDs, sem SoM, sem medir tokens | Implementar `ax_snapshot` no `browse-page` via CDP AXTree + `DOM.getBoxModel` | `ui::AXTreeUpdate` filtrado em Rust in-process |
-| 5 Vault zero-trust | `fill_secret`, capability HMAC, resolver HTTP/OpenBao, lease, zeroize no core | TOTP/OTP ausentes; capability default off; injeção via CDP/JS | Resolver/capability atuais + `rowser-vault` com TOTP RFC 6238/OTP IMAP/webhook | `RenderWidgetHost` canal nativo |
+| 5 Vault zero-trust | `fill_secret`, capability HMAC, resolver HTTP/OpenBao, lease, zeroize no core | OTP IMAP/webhook ausentes; TOTP atrás de flag (`vault_totp`); capability default off; injeção via CDP/JS | Resolver/capability atuais + `rowser-vault` com TOTP RFC 6238/OTP IMAP/webhook | `RenderWidgetHost` canal nativo |
 | 6 Flare | `handoff` por aba, `hitl` (rect/crop/click), `demonstrate`, stream + token single-use | Sem WebRTC/QUIC, sem `PausedForHuman`, sem túnel por Raptor | Pausa por aba/Raptor + transport atual; evoluir stream | Framebuffer/input E2E nativo |
 
 ## 3. Decisões já tomadas (não reabrir)
@@ -230,19 +232,21 @@ Fonte de verdade: [`INTEGRATION.md`](INTEGRATION.md). Resumo do estado real:
 | Peça | Estado |
 |---|---|
 | Fase 0 | Feita: CLI/pacote `rowser`, updater isolado, docs; superfície default intacta (35 Labs off / 36 registradas) |
-| Fase 1 (protótipo + integração) | Protótipo `browser_context.rs` provou isolamento/proxy/407 em teste; **integrado = processo-por-Raptor** (`launch_raptor`), sem pool `createBrowserContext` |
+| Fase 1 (protótipo + integração) | Protótipo `browser_context.rs` provou isolamento/proxy/407; **integrado = processo-por-Raptor** (`launch_raptor`), sem pool `createBrowserContext`; Flank hardening (5 testes Chrome real) provou 407 HTTP/HTTPS CONNECT+TLS, SOCKS5, bypass e egress isolado **no Chrome**, não na tool |
 | Fase 2 (protótipo + integração) | Envelope ChaCha20-Poly1305/AAD/sha256 provado em protótipo; **integrado em memória**, cookies + local/sessionStorage, **sem IndexedDB** |
-| Fase 3 (protótipo + integração) | AXTree provada em protótipo (−90% na fixture); **`ax_snapshot` integrado** (`compact`/`aria`/`ax`, sem `value`), OOPIF fora da sessão principal |
+| Fase 3 (protótipo + integração) | AXTree provada em protótipo (−90% na fixture); **`ax_snapshot` integrado** (`compact`/`aria`/`ax`, sem `value` nem descendentes textuais de valor), OOPIF fora da sessão principal; E2E real cobre o canário |
 | Fase 4 (protótipo + integração) | Crate `rowser-flare` provada (token + pausa 3-Raptors); **integrado = `handoff` atual por aba + token interno**; WebRTC/QUIC e ator não wired |
-| Fase 5 (protótipo + integração) | Crate `rowser-vault` provada (vetores RFC 6238); integrada como lib/helper; **`vault_fill` delega `fill_secret`, fill TOTP não wired** |
+| Fase 5 (protótipo + integração) | Crate `rowser-vault` provada (vetores RFC 6238); integrada como lib; **`vault_fill` delega `fill_secret` e `vault_totp` preenche código TOTP (6/30/SHA-1) atrás da flag** |
 | Fase 6 | Não iniciada; gatilhos inalterados |
 
 Evidência: `browse-cdp/tests/raptor.rs` (6 testes, Chrome real, nível driver) +
-`browse-relay/tests/rowse_tools.rs` (12 testes com fakes, sem Chrome) + testes das
-crates `rowser-vault`/`rowser-flare` — **cadeia E2E via relay+MCP ainda futura**
-(comandos e limites em [`INTEGRATION.md`](INTEGRATION.md) §7–§8). Pendências que
-seguem abertas: pool multi-contexto/`hunt`, IndexedDB e persistência de imprint,
-proxy auth/SOCKS no driver, OOPIF no Flank/AX, transporte de Flare, fill TOTP e o
+`browse-cdp/tests/flank_hardening.rs` (5 testes, Chrome real) +
+`browse-relay/tests/rowse_tools.rs` (12 testes com fakes, sem Chrome) +
+`browse-relay/tests/rowse_e2e.rs` (**E2E real via relay**, Chrome headless próprio) +
+testes das crates `rowser-vault`/`rowser-flare` (comandos e limites em
+[`INTEGRATION.md`](INTEGRATION.md) §7–§8). Pendências que seguem abertas: pool
+multi-contexto/`hunt`, IndexedDB e persistência de imprint, proxy
+auth/SOCKS no driver, OOPIF no Flank/AX, transporte de Flare e o
 **P0 do `execute`** ([`SECURITY.md`](SECURITY.md)).
 
 ## 6. Operação, repositórios e gates
@@ -257,3 +261,40 @@ proxy auth/SOCKS no driver, OOPIF no Flank/AX, transporte de Flare, fill TOTP e 
 - **Infra futura:** Hetzner CAX11 + CPX42 (K3s/control + nó Rowser), migração em fases F0–F5 com
   rollback; nada novo em Railway. Detalhes em
   `ephemeral-opencode/docs/infra-hosting-research-2026-12-15.md`.
+
+## 7. Decisão do operador (2026-12-15): HumanControl nativo e Human Relay
+
+> **Decisão registrada, não entrega.** Nada abaixo está implementado nesta branch
+> (`rowser-integration`); é direção de arquitetura para a frente de stream/HITL. Addendum de
+> origem: §7/§7.1/§7.2 do handoff `rowser-20261215` (`ADDENDUM-browser-x-brand.md`).
+
+### 7.1 Ação humana é ator nativo do motor (§7.2 do addendum)
+
+- Controle humano é **ator de primeira classe** no Raptor/sessão: `HumanControl`/
+  `SessionLease` dentro do motor (browse-cdp/browse-core/rowser), com “assumir o controle”
+  (take over) e “devolver o controle” (release).
+- Usa o **mesmo pipeline** de renderização/viewport e de input do motor
+  (pointer/keyboard/IME), o mesmo modelo de isolamento (BrowserContext/Flank) e a mesma
+  pausa/Flare do Raptor; não é um canal paralelo de broadcast com semântica própria.
+- O **transporte** (WebRTC/WS/pipe local/headless surface) é detalhe de implementação
+  escolhido por latência/qualidade; nunca aparece como “stream de vídeo” na UX ou na API
+  pública. A superfície para o humano é a mesma do browser Rowser (mesma aba/região/render),
+  com input fluido nativo e retorno imediato ao agente ao soltar.
+- Resolver CAPTCHA é apenas um caso de uso de “controle humano nativo”.
+- O `captcha-drag` atual (mirror-forwarder + pointer events) é **ponte temporária** até a
+  engine nativa estar pronta.
+- Estado: branch `rowser-stream` **em construção** (research no handoff da sessão e
+  protótipo mínimo da crate `rowse-stream` em andamento), sem tocar browser vivo/relay.
+  Sem entregas prometidas aqui.
+
+### 7.2 Human Relay é produto (§7.1 do addendum)
+
+- Handoff de CAPTCHA/2FA/consentimento é capacidade de produto de primeira classe
+  (**Flare Handoff / Human Relay**), não paliativo de ops.
+- Requisitos mínimos: estados explícitos e observáveis (`running → challenge_detected →
+  paused(handoff_requested) → human_active → verifying → resumed`, ou `failed/expired` com
+  fallback); input fiel (pointer down/move/up, drag, wheel, teclado/IME, touch); frames
+  drop-not-block com ack/backpressure e reconexão; escopo por Raptor/aba/origem com token
+  single-use + TTL + capability; campos sensíveis mascarados; auditoria só de metadados;
+  fallback para o `handoff` atual.
+- Sem tocar as 35 tools/protocolo v3 default até a flag de ativação.

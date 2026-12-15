@@ -10,19 +10,25 @@
 | Fase | Entrega | Status real | Evidência |
 |---|---|---|---|
 | 0 | CLI/pacote `rowser`, alias, marca/docs, updater isolado, contrato das 9 tools | **Feita** | Superfície default intacta: 35 tools MCP com Labs off / 36 registradas |
-| 1 | Raptor isolado + Flank | **Protótipo provado + integração parcial** | Protótipo: `Target.createBrowserContext` isolou cookies/storage e resolveu 407 via `Fetch` em teste (Chrome 159). Integrado: **processo Chromium por Raptor** (`launch_raptor`), sem pool multi-contexto; proxy auth/SOCKS do driver pendentes |
+| 1 | Raptor isolado + Flank | **Protótipo provado + integração parcial** | Protótipo: `Target.createBrowserContext` isolou cookies/storage e resolveu 407 via `Fetch` em teste (Chrome 159). Integrado: **processo Chromium por Raptor** (`launch_raptor`), sem pool multi-contexto. Flank hardening (5 testes Chrome real, `401b889`): 407 HTTP/HTTPS CONNECT+TLS, SOCKS5, bypass e egress isolado **no Chrome**; o driver integrado segue só com `--proxy-server`/`--proxy-bypass-list` |
 | 2 | Imprint cifrado + clone | **Protótipo provado + integração parcial** | Envelope ChaCha20-Poly1305/AAD/sha256 com canário ausente provado; integrado **em memória** (cookies + local/sessionStorage), **sem IndexedDB**, sem persistência em disco |
-| 3 | Percepção AX | **Protótipo provado + integrada** | Fixture: 290 nós → 30 (−90% vs HTML cru na projeção). Integrado: `ax_snapshot` `compact`/`aria`/`ax` **sem emitir `value`**; OOPIF fora da sessão principal |
+| 3 | Percepção AX | **Protótipo provado + integrada** | Fixture: 290 nós → 30 (−90% vs HTML cru na projeção). Integrado: `ax_snapshot` `compact`/`aria`/`ax` **sem emitir `value`** (nem descendentes textuais de valor); OOPIF fora da sessão principal; E2E real cobre canário |
 | 4 | Flare HITL por Raptor | **Protótipo provado + integração parcial** | Crate `rowser-flare`: token single-use + teste 3 Raptors (irmãos seguem). Integrado: `request_flare` via `handoff` atual + token interno; ator/WebRTC/QUIC **não wired** |
-| 5 | Vault + TOTP | **Protótipo provado + integração parcial** | `rowser-vault`: vetores RFC 6238 validados, `SecretValue` zeroizado. Integrado como lib/helper; `vault_fill` delega a `fill_secret`, **fill TOTP não wired** |
+| 5 | Vault + TOTP | **Protótipo provado + integração parcial** | `rowser-vault`: vetores RFC 6238 validados, `SecretValue` zeroizado. Integrado: `vault_fill` delega a `fill_secret` e `vault_totp` preenche código TOTP (6/30/SHA-1) atrás da flag; sem OTP IMAP/webhook |
 | 6 | Engine `//content` | **Não iniciada** | Gatilhos de [`ARCHITECTURE.md`](ARCHITECTURE.md) inalterados (exigência de produção impossível via CDP + impacto medido + equipe C++ aprovada) |
+
+> **Integração atual (2026-12-15):** branch `rowser-integration` @ `eedf12d` (base destes docs).
+> E2E real `rowse_e2e` executado e verde (6 runs; 1 falha sob carga quando o watchdog matou o
+> Chrome de teste no trigger RSS antigo), Flank hardening com 5 testes Chrome real e
+> `vault_totp` atrás da flag. Detalhes e limites em [`INTEGRATION.md`](INTEGRATION.md). A §1
+> abaixo é o retrato dos protótipos e não é reescrita.
 
 ## 1. Estado medido (2026-12-15)
 
 | Fase | Entrega | Status | Evidência |
 |---|---|---|---|
 | **0** | `rowser` CLI/pacote, alias `ephemeral-browse`, marca, updater isolado, docs + contrato das 9 tools | **FEITA em branch local** | `rowser-phase0` @ `112774a`,`398f974`; 829 testes / 0 falhas; clippy 0; relay vivo mesmo pid/porta; falta PR/merge e gate G0 (org) |
-| **1** | Raptor isolado (`Target.createBrowserContext`) + Flank (proxy/TZ/locale/viewport) | **PROTÓTIPO** | `rowser-phase1` @ `680b95d`, `browse-cdp/tests/browser_context.rs` (2 testes verdes, 4 runs); produto inexistente; HTTPS `CONNECT`+407, bypass, SOCKS e relay `chrome.debugger` não provados |
+| **1** | Raptor isolado (`Target.createBrowserContext`) + Flank (proxy/TZ/locale/viewport) | **PROTÓTIPO** | `rowser-phase1` @ `680b95d`, `browse-cdp/tests/browser_context.rs` (2 testes verdes, 4 runs); produto inexistente. Atualização 2026-12-15: Flank hardening (`flank_hardening.rs`, 5 testes Chrome real) provou HTTPS `CONNECT`+407 com túnel TLS, bypass, SOCKS5 e egress isolado no Chrome; relay `chrome.debugger` segue não provado e o driver integrado não faz auth de proxy |
 | **2** | Imprint (cookies/localStorage/IndexedDB cifrado, clone) | desenho | `ARCHITECTURE.md` §5, `TOOLS.md` §8–9, research §3.4/§4-F2 |
 | **3** | Perception (`ax_snapshot` AXTree + bounds + SoM + tokens) | desenho | `ARCHITECTURE.md` §4–5, `TOOLS.md` §4, research §3.3 |
 | **4** | Flare (pausa por Raptor, túnel single-use TTL) | desenho | `ARCHITECTURE.md` §5, `TOOLS.md` §7, `SECURITY.md` §3 |
