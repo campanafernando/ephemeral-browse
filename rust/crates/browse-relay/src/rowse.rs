@@ -539,6 +539,42 @@ fn ax_depths(nodes: &[Value]) -> Vec<usize> {
     depths
 }
 
+/// Indexes of AX text nodes (`StaticText`/`InlineTextBox`) that descend from a value-bearing role
+/// (`textbox`, `searchbox`, `combobox`, `spinbutton`, `slider`). Chrome mirrors an input's value into
+/// such descendants, so keeping them would leak field values through their names.
+fn ax_value_text_nodes(nodes: &[Value]) -> HashSet<usize> {
+    const VALUE_ROLES: &[&str] = &["textbox", "searchbox", "combobox", "spinbutton", "slider"];
+    let index_of: HashMap<i64, usize> = nodes
+        .iter()
+        .enumerate()
+        .filter_map(|(index, node)| node.get("nodeId").and_then(Value::as_i64).map(|id| (id, index)))
+        .collect();
+    let mut hidden = HashSet::new();
+    let mut stack: Vec<(usize, bool)> = nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| VALUE_ROLES.contains(&ax_text(node, "role").to_ascii_lowercase().as_str()))
+        .map(|(index, node)| (index, false))
+        .collect();
+    let mut seen = HashSet::new();
+    while let Some((index, inside)) = stack.pop() {
+        if inside
+            && matches!(ax_text(&nodes[index], "role").to_ascii_lowercase().as_str(), "statictext" | "inlinetextbox")
+        {
+            hidden.insert(index);
+        }
+        if !seen.insert((index, inside)) {
+            continue;
+        }
+        if let Some(children) = nodes[index].get("childIds").and_then(Value::as_array) {
+            for child in children.iter().filter_map(Value::as_i64).filter_map(|id| index_of.get(&id).copied()) {
+                stack.push((child, true));
+            }
+        }
+    }
+    hidden
+}
+
 fn bounds_from_quad(quad: &[f64]) -> Option<Value> {
     if quad.len() < 8 {
         return None;
@@ -587,10 +623,16 @@ pub async fn collect_ax(driver: &dyn TabDriver, opts: &AxOptions) -> anyhow::Res
         bail!("the browser answered Accessibility.getFullAXTree without a nodes list");
     };
     let depths = ax_depths(nodes);
+    let value_text = ax_value_text_nodes(nodes);
     let find = opts.find.as_ref().map(|find| find.to_ascii_lowercase());
     let mut kept: Vec<(String, Option<i64>, String, Vec<String>)> = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
         if node.get("ignored").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        // Chrome exposes an editable field's value as StaticText/InlineTextBox children of the field
+        // node; keep the node and its label, never those value-bearing text descendants.
+        if value_text.contains(&index) {
             continue;
         }
         if let Some(depth) = opts.depth
