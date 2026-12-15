@@ -29,6 +29,19 @@ Slate · `#94A3B8` Structural Neutral. Material visual original em [`brand/`](br
   `@opencode/browse`) por padrão. Só há update se `OPENCODE_BROWSER_RELEASE_SERVICE` apontar para um
   serviço Rowser explícito.
 
+## Rowser tools (flag)
+
+Tools Rowser opt-in atrás de flag (**default OFF**; sem a flag a superfície fica
+nas 35 tools MCP com Labs off / 36 registradas):
+
+```bash
+OPENCODE_BROWSER_ROWSER_TOOLS=1   # ou ROWSER_TOOLS=1
+rowser serve                      # relay com spawn_raptor, ax_snapshot, imprint, flare, vault_fill…
+```
+
+Detalhes, contratos e limites honestos em
+[`docs/rowser/INTEGRATION.md`](docs/rowser/INTEGRATION.md).
+
 ## Instalação e uso (Fase 0)
 
 Requisitos: Rust estável (edition 2024), Node 22+ para a extensão/CLI TS legado. Chrome real para os
@@ -83,6 +96,9 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
   (`spawn_raptor`, `hunt`, `navigate`, `ax_snapshot`, `act`, `vault_fill`, `request_flare`,
   `imprint_save`, `imprint_clone`).
 - [`docs/rowser/BRAND.md`](docs/rowser/BRAND.md) — marca, paleta, tom e glossário.
+- [`docs/rowser/INTEGRATION.md`](docs/rowser/INTEGRATION.md) — integração atrás de flag:
+  como habilitar, contratos das 7 tools, arquitetura e pendências.
+- [`docs/rowser/ROADMAP.md`](docs/rowser/ROADMAP.md) — status real das fases 0–6 e próximos passos.
 - [`brand/BRAND.md`](brand/BRAND.md) — contexto visual original (assets preservados).
 - Pesquisa prévia e addenda do fork: [`docs/federation-v1.md`](docs/federation-v1.md),
   [`docs/federation-close.md`](docs/federation-close.md), [`NOTICE`](NOTICE).

@@ -4,6 +4,11 @@
 > `opencode.json`; nomes, schemas, descrições, instructions e skill (`skill://browse/SKILL.md`) são
 > os mesmos de `5d70108`. Os 9 nomes-alvo de [`TOOLS.md`](TOOLS.md) são contrato de evolução, não
 > tools registradas ainda.
+>
+> **Exceção opt-in (integração):** com `OPENCODE_BROWSER_ROWSER_TOOLS=1` /
+> `ROWSER_TOOLS=1` no processo do relay, 7 tools Rowser entram na superfície
+> (ver §5 e [`INTEGRATION.md`](INTEGRATION.md)). **Flag OFF (default): nada muda —
+> 35 tools MCP com Labs off / 36 registradas, como abaixo.**
 
 ## 1. Superfícies
 
@@ -81,16 +86,44 @@ Detalhes de args/retornos/erros/garantias/exemplos em [`TOOLS.md`](TOOLS.md).
 
 | Tool alvo | Tool atual | Status |
 |---|---|---|
-| `spawn_raptor` | `tabs new` + `navigate` (sem isolamento) | parcial — isolamento novo na Fase 1 |
-| `hunt` | `execute` + `lease` | novo — Fase 1 |
-| `navigate` | `navigate` | direto (nome já igual) |
-| `ax_snapshot` | `snapshot` (DOM/aria) | evolução — Fase 3 (AXTree CDP) |
-| `act` | `click`/`fill`/`type`/`press`/`select`/`hover`/`drag`/`scroll`/`dialog`/`upload` | composto — Fase 1/3 |
-| `vault_fill` | `fill_secret` | alias semântico direto — Fase 0 doc / Fase 5 crate vault |
-| `request_flare` | `handoff` + `hitl` | parcial — pausa por Raptor na Fase 4 |
-| `imprint_save` | — | novo — Fase 2 |
-| `imprint_clone` | — | novo — Fase 2 |
+| `spawn_raptor` | `tabs new` + `navigate` (sem isolamento) | implementado atrás de flag (processo isolado) — ver §5 |
+| `hunt` | `execute` + `lease` | **não registrado** — alvo |
+| `navigate` | `navigate` | direto (nome já igual); opera também em aba Raptor |
+| `ax_snapshot` | `snapshot` (DOM/aria) | implementado atrás de flag (`compact`/`aria`/`ax`) |
+| `act` | `click`/`fill`/`type`/`press`/`select`/`hover`/`drag`/`scroll`/`dialog`/`upload` | **não registrado** — granulares seguem |
+| `vault_fill` | `fill_secret` | implementado atrás de flag como alias que delega a `fill_secret` |
+| `request_flare` | `handoff` + `hitl` | implementado atrás de flag via `handoff` atual |
+| `imprint_save` | — | implementado atrás de flag, parcial (memória, sem IndexedDB) |
+| `imprint_clone` | — | implementado atrás de flag, parcial (memória, sem IndexedDB) |
 
 Regra: aliases só entram na superfície MCP quando forem semanticamente verdadeiros (não expor
 `spawn_raptor` como `tabs new`). Nomes antigos ficam preservados (alias/dual-name) durante a
 migração de prompts/automações.
+
+## 5. Superfície Rowser opt-in (flag)
+
+§3 descreve a Fase 0; esta seção é o estado integrado atual. Fonte completa:
+[`INTEGRATION.md`](INTEGRATION.md).
+
+Com `OPENCODE_BROWSER_ROWSER_TOOLS=1` ou `ROWSER_TOOLS=1` truthy no processo
+que monta as tools, `browse_relay::tools()` anexa 7 tools às 6 do relay
+(total registrado 43; 42 com Labs off, derivado). **Flag OFF (default):
+superfície intacta — 6 tools do relay, 35 MCP com Labs off / 36 registradas.**
+
+| Tool nova | O que faz | Superfícies |
+|---|---|---|
+| `spawn_raptor` | Processo Chromium headless isolado (Raptor) + primeira aba | `plain`, `all` |
+| `destroy_raptor` | Encerra o Raptor (abas + processo) — novo, fora das 9 originais | `plain`, `all` |
+| `ax_snapshot` | Árvore AX via CDP (`compact`/`aria`/`ax`), sem valores de campo | `plain`, `all` |
+| `imprint_save` | Snapshot cifrado (cookies + storage) em memória do processo | `plain`, `all` |
+| `imprint_clone` | Clona imprint em Raptors novos isolados | `plain`, `all` |
+| `request_flare` | Pausa humana por aba via `handoff` atual, outcome `resumed`/`timeout`/`cancelled` | `plain`, `all` |
+| `vault_fill` | Alias que delega a `fill_secret` (mesmos args/saída) | `plain`, `all` |
+| `navigate` (existente) | Opera na aba Raptor retornada por `spawn_raptor` como nas demais abas | já existia |
+
+Superfícies (`surface.rs`): `plain` = tudo menos `execute`; `all` = tudo;
+`execute` = lista fixa (`execute, status, tabs, lease, job_status,
+job_cancel`) — os nomes Rowser **não** aparecem listados nela. `hunt` e `act`
+seguem **não registrados**. Schemas/retornos/erros de cada tool e pendências
+(memória, sem IndexedDB, TOTP fill não wired, E2E por cadeia ainda futura) em
+[`INTEGRATION.md`](INTEGRATION.md) e [`TOOLS.md`](TOOLS.md).

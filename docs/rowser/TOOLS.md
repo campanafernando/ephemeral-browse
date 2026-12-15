@@ -1,7 +1,10 @@
 # Rowser — Contrato das 9 tools-alvo
 
 > Contrato de superfície para as fases 0–5. **Fase 0 não registra nenhuma tool nova** nem renomeia
-> as 35 atuais (superfície MCP intocada; ver [`MCP.md`](MCP.md)). Cada seção define alvo,
+> as 35 atuais (superfície MCP intocada; ver [`MCP.md`](MCP.md)). **Exceção posterior:** a
+> integração registra 7 tools atrás de flag (default OFF) — estado real em “Status de
+> implementação” abaixo e em [`INTEGRATION.md`](INTEGRATION.md); o contrato original das seções
+> segue intacto como alvo. Cada seção define alvo,
 > mapeamento 1:1 para a tool atual (ou “novo — fase N”), args, retorno, erros, garantias e exemplo
 > de chamada do agente. Identificadores em inglês; descrições em PT-BR. Segredos só via `vault://`.
 
@@ -26,6 +29,27 @@ Convenções gerais:
   ref inválida / origem não permitida) sem oráculo.
 - Toda tool respeita lease (`OPENCODE_BROWSER_LEASE_ENFORCE=write|all`) e registry anti-egresso da
   aba/Raptor quando aplicável.
+
+## Status de implementação (integração @ `efddb6c`, 2026-12-15)
+
+> O contrato abaixo foi **preservado**; esta seção registra o que a integração
+> real (`rowser-integration`, atrás de `OPENCODE_BROWSER_ROWSER_TOOLS=1` /
+> `ROWSER_TOOLS=1`, default OFF) implementou, o que é parcial e o que ainda não
+> existe. Detalhes em [`INTEGRATION.md`](INTEGRATION.md). Cada seção ganhou uma
+> nota “Implementação atual” com as diferenças.
+
+| Tool alvo | Status real | Diferença-chave vs contrato original |
+|---|---|---|
+| `spawn_raptor` | Implementado atrás de flag | Um **processo Chromium por Raptor** (não contexto no processo do perfil); retorna `raptor_id` + `tab`; sem `proxyRef` do vault |
+| `destroy_raptor` | Novo, implementado atrás de flag | Não estava nas 9; encerra abas + processo por `raptor_id` ou `tab` |
+| `hunt` | **Não registrado** | Sem scheduler/barreira; segue alvo |
+| `navigate` | Existente, sem mudança | Opera na aba Raptor como tool de página comum |
+| `ax_snapshot` | Implementado atrás de flag | Modos `compact`/`aria`/`ax`; **sem `value`** (nunca emitido); `within`/`diff` não implementados |
+| `act` | **Não registrado** | Seguem as tools granulares |
+| `vault_fill` | Implementado atrás de flag, parcial | **Alias que delega a `fill_secret`**; TOTP da `rowser-vault` pronta como lib/helper, **fill TOTP não wired** |
+| `request_flare` | Implementado atrás de flag, parcial | Via `handoff` atual + token interno `rowser-flare` (nunca exposto); retorno só `{outcome}`, sem `resolvedAt` |
+| `imprint_save` | Implementado atrás de flag, parcial | ChaCha20-Poly1305 (não age); store **em memória**, sem disco; **sem IndexedDB** |
+| `imprint_clone` | Implementado atrás de flag, parcial | Cookies antes de navegar + storage após load; verificação best-effort |
 
 ---
 
@@ -87,6 +111,18 @@ spawn_raptor({ url: "https://example.com", id: "price-check-1", group: "price-ch
                allowedOrigins: ["https://example.com"] })
 ```
 
+**Implementação atual:** implementado atrás de flag via
+`browse_cdp::browser::launch_raptor`: **um processo Chromium headless isolado
+por Raptor** (perfil temporário único, porta DevTools efêmera), registrado no
+relay como driver `driver:cdp:<raptor_id>`; a primeira aba é direct e endereçável
+pelo slug. `id` omitido gera `r-<8 hex>`. Retorno confere com o contrato
+(`raptor_id`, `tab`, `url`, `title?`, `status:"ready"`, `group?`, `flank?` com
+proxy só `"configured"`). Diferenças: isolamento é **processo-por-Raptor**, não
+`BrowserContext` no perfil compartilhado (provado só em protótipo); **`proxyRef`
+do vault não foi implementado** — `proxy` é string passada a `--proxy-server`,
+sem auth 407/PAC no driver; `executable` do Flank não é exposto pela tool
+(resolução por env/`PATH`).
+
 ---
 
 ## 2. `hunt`
@@ -144,6 +180,10 @@ hunt({ tasks: [ { url: "https://example.com/a" }, { url: "https://example.com/b"
        concurrency: 2, barrier: true })
 ```
 
+**Implementação atual:** **não registrado** — não está em `rowse_tools()` nem em
+`tools()`. Sem scheduler, barreira ou telemetria de Hunt; o contrato acima segue
+como alvo. Coordenação hoje continua `execute` + `lease`.
+
 ---
 
 ## 3. `navigate`
@@ -198,6 +238,10 @@ hunt({ tasks: [ { url: "https://example.com/a" }, { url: "https://example.com/b"
 navigate({ url: "https://example.com", group: "task-x", waitUntil: "domcontentloaded" })
 ```
 
+**Implementação atual:** sem tool nova — é a `navigate` existente. Numa aba
+retornada por `spawn_raptor`, ela opera como nas demais abas do relay (o driver
+é o `CdpTabDriver` do processo Raptor). Contrato inalterado.
+
 ---
 
 ## 4. `ax_snapshot`
@@ -241,6 +285,19 @@ navigate({ url: "https://example.com", group: "task-x", waitUntil: "domcontentlo
 ```text
 ax_snapshot({ tab: 12, interactive: true, maxItems: 100 })
 ```
+
+**Implementação atual:** implementado atrás de flag em `rowse.rs`, via
+`TabDriver::protocol_send` (`Accessibility.getFullAXTree`). Modos: `compact`
+(default; linhas `- e12 button "Save" [disabled] @x,y WxH`), `ax` (JSON
+`{nodes:[{ref, backend_node_id, role, name, state, bounds?}], count,
+truncated}`) e `aria` (delega à tool `snapshot` registrada). Diferenças vs
+contrato: **nunca emite `value`** — nem redactado, o valor nem é coletado
+(names truncados a 100 chars); bounds `DOM.getBoxModel` com fallback
+`DOM.getContentQuads` (`includeBounds` default `true`); budgets `maxItems`
+(default 200, clamp 1..1000) e `maxTokens` (default 2000, clamp 100..20000,
+heurística chars/4) com `truncated`; **`within`/`diff` não implementados** e
+fora do schema atual. Conteúdo OOPIF pode ficar fora (sessão principal; ver
+[`INTEGRATION.md`](INTEGRATION.md)).
 
 ---
 
@@ -296,6 +353,10 @@ ax_snapshot({ tab: 12, interactive: true, maxItems: 100 })
 act({ tab: 12, action: "click", ref: "e12" })
 ```
 
+**Implementação atual:** **não registrado**. As granulares (`click`, `fill`,
+`type`, …) seguem como superfície de ação, inclusive em abas Raptor.
+Contrato acima mantido como alvo.
+
 ---
 
 ## 6. `vault_fill`
@@ -340,6 +401,16 @@ quando `rowser-vault` chegar (fase 5).
 vault_fill({ tab: 12, secret_ref: "vault://browser/media/password", selector: "#password" })
 ```
 
+**Implementação atual:** implementado atrás de flag como **alias que delega**:
+procura a `fill_secret` registrada no relay e chama com contexto/args intactos
+(mesma resolução cega, capability/lease/guardas e saída
+`[hidden: N characters]`). Sem `fill_secret` registrada → erro claro; nenhum
+caminho novo de leitura de segredo. A crate `rowser-vault` (`SecretValue`
+zeroizado; TOTP RFC 6238 com relógio injetado) é dependência do relay e há o
+helper interno `rowse_totp_code_at(secret, time_unix)`, mas o **fill TOTP não
+está wired** no schema nem na saída do `vault_fill` — nenhum código TOTP sai
+destas tools.
+
 ---
 
 ## 7. `request_flare`
@@ -379,6 +450,16 @@ vault_fill({ tab: 12, secret_ref: "vault://browser/media/password", selector: "#
 ```text
 request_flare({ tab: 12, message: "Faça login/2FA no site e clique em Continue" })
 ```
+
+**Implementação atual:** implementado atrás de flag usando o **`handoff` atual**
+do relay (card por aba; irmãos não param) — não um túnel novo. Mapeamento:
+`continued→resumed`, `timeout→timeout`, `closed|cancelled→cancelled`;
+retorno só `{outcome}` (**sem `resolvedAt`** do exemplo original). Cada chamada
+cunha um token interno single-use da `rowser-flare` (bind raptor/tab/origin, TTL
+curto clampado a 300 s, chave process-local), verifica na hora e **nunca o
+retorna nem o loga** (best-effort: falha de mint não derruba a chamada). O ator
+de pausa `PausedForHuman` e o transporte WebRTC/QUIC da fase 4 **não** estão
+wired; validação de `timeoutSeconds` 1..3600 (default 600).
 
 ---
 
@@ -427,6 +508,16 @@ request_flare({ tab: 12, message: "Faça login/2FA no site e clique em Continue"
 imprint_save({ raptor_id: "r-7f3a", tab: 12, name: "site-logged-in" })
 ```
 
+**Implementação atual:** implementado atrás de flag, parcial. Captura só em aba
+direct Raptor (extensão/perfil recusados): cookies (`Storage.getCookies`,
+fallback `Network.getAllCookies`, filtro por `origins`) + local/sessionStorage
+via `Runtime.evaluate`. Cifra **ChaCha20-Poly1305** (não age, como no exemplo
+original), nonce aleatório de 12 bytes, AAD `{imprint_id}|{origin}|1`, `sha256`
+do ciphertext; retorno confere (`algorithm:"chacha20poly1305"`). Diferenças:
+envelope fica **em memória do processo** (`Mutex<HashMap>`), não em disco —
+restart perde imprints; chave é `OPENCODE_BROWSER_IMPRINT_KEY` (base64, 32
+bytes) ou process-local aleatória; **IndexedDB não é capturado**.
+
 ---
 
 ## 9. `imprint_clone`
@@ -469,3 +560,16 @@ imprint_save({ raptor_id: "r-7f3a", tab: 12, name: "site-logged-in" })
 ```text
 imprint_clone({ imprint_id: "imp-91", count: 2, url: "https://example.com/account" })
 ```
+
+**Implementação atual:** implementado atrás de flag, parcial. Lookup estrito por
+`imprint_id` **em memória** (id desconhecido → erro antes de spawnar; restart
+perde). Por clone: processo/perfil novos, cookies via `Storage.setCookies`
+**antes** de navegar, navegação para `url` ou 1ª origem salva, espera
+`readyState==complete` (~10 s), storage restaurado pós-navegação e verificação
+best-effort. `count` default 1, clamp 1..8. Falha em qualquer clone encerra os
+clones da chamada.
+
+**Tool nova fora deste contrato — `destroy_raptor`:** implementada atrás de
+flag (`{raptor_id?|tab?}` → `{destroyed:true, raptor_id, tab}`); encerra abas e
+o processo do Raptor (`disconnect_driver` com quit). Exigida para não vazar
+processos após `spawn_raptor`/`imprint_clone`.
