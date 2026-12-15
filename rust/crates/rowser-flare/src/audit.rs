@@ -173,8 +173,11 @@ impl EventLog {
     }
 
     /// The audit trail as JSON lines: metadata-only, closed fields.
+    ///
+    /// The closed field set always serializes; a line that somehow cannot be serialized is
+    /// skipped instead of panicking the audit path (no production `expect`).
     pub fn lines(&self) -> Vec<String> {
-        self.snapshot().iter().map(|event| serde_json::to_string(event).expect("a FlareEvent always serializes")).collect()
+        self.snapshot().iter().filter_map(|event| serde_json::to_string(event).ok()).collect()
     }
 }
 

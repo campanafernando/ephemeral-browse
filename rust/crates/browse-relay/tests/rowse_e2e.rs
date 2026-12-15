@@ -431,12 +431,27 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
     let source = tab_entry(&listed, tab)?;
     ensure!(source["busy"] == true, "the flare's tab is busy while it waits: {source}");
     ensure!(source["handoff"]["message"] == "E2E flare", "the flare's handoff card is listed with its message: {source}");
+    // Unified HITL: the flare owns one HumanControl lease on the tab (paused), not a parallel token path.
+    let hc = call_json(relay, "human_control", json!({ "action": "status", "tab": tab })).await?;
+    let lease = &hc["challenges"][0];
+    ensure!(lease["state"] == "paused" && lease["agent_paused"] == true && lease["challenge_kind"] == "flare", "request_flare creates the unified lease: {hc}");
+    let challenge = lease["challenge_id"].as_str().context("the flare lease id")?.to_string();
+    ensure!(!hc.to_string().contains("rstr1."), "the lease status never carries the capability: {hc}");
+    let token = browse_relay::human_control::take_pending_token(relay, &challenge).context("the flare capability is delivered out of band")?;
+    ensure!(token.starts_with("rstr1."), "the out-of-band capability is a stream token");
+    // Dispatch gate: while the human lease holds the tab, the agent's other calls on it are refused.
+    let gated = call_err(relay, "eval", json!({ "tab": tab, "world": "main", "expression": "1 + 1" })).await?;
+    ensure!(gated.contains("paused_for_human"), "the agent is refused on the paused tab: {gated}");
+    ensure!(!gated.contains(&token), "the refusal never carries the capability: {gated}");
     let during = call_json(relay, "eval", json!({ "tab": first, "world": "main", "expression": "1 + 1" })).await?;
     ensure!(during == 2, "a sibling Raptor keeps running while the flare waits: {during}");
     let timed = tokio::time::timeout(Duration::from_secs(30), flare).await.context("request_flare never returned")?;
     let joined = timed.context("the request_flare task was cancelled")?;
     let outcome = joined?;
     ensure!(outcome["outcome"] == "timeout", "nobody clicks Continue in headless, so the flare times out: {outcome}");
+    let audit = browse_relay::human_control::flare_audit(relay).join("\n");
+    ensure!(audit.contains("\"event\":\"timed_out\""), "the unified audit records the timeout: {audit}");
+    ensure!(audit.contains("\"event\":\"paused\"") && !audit.contains(&token) && !audit.contains("rstr1."), "the audit is metadata-only: {audit}");
 
     // 9. destroy_raptor: every Raptor by tab or id; unknown ids and no argument are clear errors.
     let destroyed_first = call_json(relay, "destroy_raptor", json!({ "tab": first })).await?;

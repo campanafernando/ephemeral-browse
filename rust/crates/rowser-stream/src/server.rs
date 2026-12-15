@@ -28,6 +28,36 @@ use crate::state::HumanControl;
 use crate::token::{TokenKind, TokenService, random_id};
 use crate::{KeyEvent, Result, StreamError};
 
+/// Capture-time policy for the stream. It is consulted before a frame is captured (screenshot
+/// poll) or published (native screencast), and a refusal publishes nothing.
+///
+/// The stream crate defines the hook but not the policy: the owner of the page semantics
+/// implements it (the relay wires its revealed-password capture guard, B10). A refusal carries
+/// no field value, page text or element detail, so it can never leak through logs or errors.
+#[async_trait::async_trait]
+pub trait FrameGate: Send + Sync {
+    /// `Ok(())` lets this frame through; `Err` refuses it with a generic error.
+    async fn allow_frame(&self) -> Result<()>;
+}
+
+/// A gate that always allows (the default when a caller wires none).
+pub struct AllowAllFrames;
+
+#[async_trait::async_trait]
+impl FrameGate for AllowAllFrames {
+    async fn allow_frame(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// Whether the optional gate allows one frame right now.
+async fn gate_allows(gate: &Option<Arc<dyn FrameGate>>) -> bool {
+    match gate {
+        Some(gate) => gate.allow_frame().await.is_ok(),
+        None => true,
+    }
+}
+
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
 const OUT_QUEUE: usize = 32;
 const ACK_WINDOW: u64 = 8;
@@ -76,6 +106,13 @@ impl FrameHub {
     /// Pump frames from the tab's native screencast (CDP `Page.startScreencast` + ack, with the
     /// driver-side screenshot fallback), or poll JPEG screenshots when no screencast exists.
     pub fn spawn_for_tab(tab: Arc<dyn TabDriver>, frame_rate: u32, quality: u32) -> Arc<Self> {
+        Self::spawn_for_tab_gated(tab, frame_rate, quality, None)
+    }
+
+    /// [`Self::spawn_for_tab`] with a capture gate: a refused frame is never published, and the
+    /// screenshot fallback never even captures it. The native screencast is composited inside
+    /// Chrome before the relay sees it, so there the gate bounds publication, not capture.
+    pub fn spawn_for_tab_gated(tab: Arc<dyn TabDriver>, frame_rate: u32, quality: u32, gate: Option<Arc<dyn FrameGate>>) -> Arc<Self> {
         let hub = Self::manual();
         let pump_hub = hub.clone();
         let mut stop_rx = hub.stop_tx.subscribe();
@@ -87,7 +124,11 @@ impl FrameHub {
                             tokio::select! {
                                 _ = stop_rx.changed() => break,
                                 frame = sub.recv() => match frame {
-                                    Some(frame) => pump_hub.publish(frame.jpeg.clone(), frame.device_width, frame.device_height, frame.fallback),
+                                    Some(frame) => {
+                                        if gate_allows(&gate).await {
+                                            pump_hub.publish(frame.jpeg.clone(), frame.device_width, frame.device_height, frame.fallback);
+                                        }
+                                    }
                                     None => break,
                                 },
                             }
@@ -103,16 +144,19 @@ impl FrameHub {
                 if *stop_rx.borrow() {
                     break;
                 }
-                let shot = tab
-                    .screenshot(browse_core::Screenshot {
-                        format: browse_core::ImageFormat::Jpeg,
-                        quality: Some(quality.clamp(1, 100) as i64),
-                        area: browse_core::ScreenshotArea::Viewport,
-                        scale: 1.0,
-                    })
-                    .await;
-                if let Ok(image) = shot {
-                    pump_hub.publish(Arc::new(image.bytes), None, None, true);
+                // The gate runs before the capture: a refused frame is never taken.
+                if gate_allows(&gate).await {
+                    let shot = tab
+                        .screenshot(browse_core::Screenshot {
+                            format: browse_core::ImageFormat::Jpeg,
+                            quality: Some(quality.clamp(1, 100) as i64),
+                            area: browse_core::ScreenshotArea::Viewport,
+                            scale: 1.0,
+                        })
+                        .await;
+                    if let Ok(image) = shot {
+                        pump_hub.publish(Arc::new(image.bytes), None, None, true);
+                    }
                 }
                 tokio::select! {
                     _ = stop_rx.changed() => break,
@@ -129,6 +173,20 @@ impl FrameHub {
     /// is a best-effort interval, not a guarantee. Full-viewport screencast stays in
     /// [`Self::spawn_for_tab`] for `view=full`.
     pub fn spawn_for_tab_cropped(tab: Arc<dyn TabDriver>, crop: Crop, viewport: (f64, f64), dpr: f64, quality: u32, fps: u32) -> Arc<Self> {
+        Self::spawn_for_tab_cropped_gated(tab, crop, viewport, dpr, quality, fps, None)
+    }
+
+    /// [`Self::spawn_for_tab_cropped`] with a capture gate checked before each `Page.captureScreenshot`:
+    /// a refused poll sends no CDP capture and publishes no frame.
+    pub fn spawn_for_tab_cropped_gated(
+        tab: Arc<dyn TabDriver>,
+        crop: Crop,
+        viewport: (f64, f64),
+        dpr: f64,
+        quality: u32,
+        fps: u32,
+        gate: Option<Arc<dyn FrameGate>>,
+    ) -> Arc<Self> {
         let hub = Self::manual();
         let pump_hub = hub.clone();
         let mut stop_rx = hub.stop_tx.subscribe();
@@ -142,16 +200,18 @@ impl FrameHub {
                     break;
                 }
                 let started = Instant::now();
-                let params = json!({
-                    "format": "jpeg",
-                    "quality": quality,
-                    "clip": { "x": crop.x, "y": crop.y, "width": crop.width, "height": crop.height, "scale": 1 },
-                });
-                if let Ok(value) = tab.protocol_send("Page.captureScreenshot", params).await
-                    && let Some(data) = value.get("data").and_then(serde_json::Value::as_str)
-                    && let Ok(bytes) = BASE64.decode(data)
-                {
-                    pump_hub.publish(Arc::new(bytes), Some(crop.width * dpr), Some(crop.height * dpr), false);
+                if gate_allows(&gate).await {
+                    let params = json!({
+                        "format": "jpeg",
+                        "quality": quality,
+                        "clip": { "x": crop.x, "y": crop.y, "width": crop.width, "height": crop.height, "scale": 1 },
+                    });
+                    if let Ok(value) = tab.protocol_send("Page.captureScreenshot", params).await
+                        && let Some(data) = value.get("data").and_then(serde_json::Value::as_str)
+                        && let Ok(bytes) = BASE64.decode(data)
+                    {
+                        pump_hub.publish(Arc::new(bytes), Some(crop.width * dpr), Some(crop.height * dpr), false);
+                    }
                 }
                 let elapsed = started.elapsed();
                 if elapsed < interval {
@@ -313,20 +373,39 @@ impl StreamServer {
 
     /// Register a real tab: CDP screencast frames + faithful CDP input injection.
     pub fn register_tab(&self, challenge_id: &str, tab: Arc<dyn TabDriver>, mapping: ViewMapping) {
-        let hub = FrameHub::spawn_for_tab(tab.clone(), 20, 70);
+        self.register_tab_gated(challenge_id, tab, mapping, None);
+    }
+
+    /// [`Self::register_tab`] with the frame capture gate (see [`FrameGate`]).
+    pub fn register_tab_gated(&self, challenge_id: &str, tab: Arc<dyn TabDriver>, mapping: ViewMapping, gate: Option<Arc<dyn FrameGate>>) {
+        let hub = FrameHub::spawn_for_tab_gated(tab.clone(), 20, 70, gate);
         self.register(challenge_id, RegisteredSession::new(Arc::new(TabInjector::new(tab)), hub, mapping));
     }
 
     /// Register a real tab with server-side regional capture: frames contain only the lease crop
     /// (`Page.captureScreenshot` + `clip`), input mapping is the same as [`Self::register_tab`].
     pub fn register_tab_cropped(&self, challenge_id: &str, tab: Arc<dyn TabDriver>, mapping: ViewMapping, quality: u32, fps: u32) {
-        let hub = FrameHub::spawn_for_tab_cropped(
+        self.register_tab_cropped_gated(challenge_id, tab, mapping, quality, fps, None);
+    }
+
+    /// [`Self::register_tab_cropped`] with the frame capture gate (see [`FrameGate`]).
+    pub fn register_tab_cropped_gated(
+        &self,
+        challenge_id: &str,
+        tab: Arc<dyn TabDriver>,
+        mapping: ViewMapping,
+        quality: u32,
+        fps: u32,
+        gate: Option<Arc<dyn FrameGate>>,
+    ) {
+        let hub = FrameHub::spawn_for_tab_cropped_gated(
             tab.clone(),
             mapping.crop,
             (mapping.viewport_width, mapping.viewport_height),
             mapping.device_pixel_ratio,
             quality,
             fps,
+            gate,
         );
         self.register(challenge_id, RegisteredSession::new(Arc::new(TabInjector::new(tab)), hub, mapping));
     }

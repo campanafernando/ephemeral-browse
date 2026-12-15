@@ -428,6 +428,9 @@ pub(crate) fn raptor_for_tab(relay: &Relay, tab: i64) -> anyhow::Result<(Arc<Dri
 async fn protocol_driver(ctx: &ToolContext, tab: i64) -> anyhow::Result<Arc<dyn TabDriver>> {
     if let Ok(relay) = relay() {
         relay.await_tab(tab).await;
+        // Raw CDP is a write primitive: while a human holds this tab's lease the agent gets no
+        // driver at all (the human stream injects through its own ungated driver).
+        crate::human_control::refuse_if_agent_paused(&relay, tab)?;
         let raw = relay.st().tabs.get(&tab).and_then(|entry| entry.direct()).map(|direct| direct.raw_driver.clone());
         if let Some(raw) = raw {
             relay.usable_tab(tab)?;
@@ -568,6 +571,8 @@ impl Tool for DestroyRaptorTool {
                 bail!("no Rowser Raptor with id `{raptor_id}` is connected to this relay; spawn_raptor returns the ids it created")
             }
         };
+        // No human-control lease or durable journal entry outlives the Raptor it paused.
+        crate::human_control::release_raptor(&relay, &raptor_id);
         relay.disconnect_driver(&entry, true).await;
         Ok(json_output(json!({ "destroyed": true, "raptor_id": raptor_id, "tab": tab })))
     }
@@ -2297,7 +2302,6 @@ pub use rowser_imprint::{
 };
 
 static IMPRINTS: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
-static FLARE_KEY: OnceLock<Arc<rowser_flare::FlareKey>> = OnceLock::new();
 
 fn imprint_store() -> &'static Mutex<HashMap<String, String>> {
     IMPRINTS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -2713,20 +2717,6 @@ pub fn flare_outcome(outcome: &str) -> &'static str {
     }
 }
 
-fn flare_key() -> Arc<rowser_flare::FlareKey> {
-    FLARE_KEY.get_or_init(|| Arc::new(rowser_flare::FlareKey::generate())).clone()
-}
-
-/// Mints and immediately verifies one internal single-use flare token bound to this tab (never returned or
-/// logged): the handoff itself stays the relay's per-tab card, siblings are never paused by it.
-fn mint_flare_token(tab: i64, timeout: Duration, origin: &str, raptor_id: &str) {
-    let ttl = Duration::from_secs(timeout.as_secs().clamp(1, 300));
-    let Ok(issuer) = rowser_flare::FlareIssuer::new(flare_key(), ttl) else { return };
-    let Ok(issued) = issuer.issue_now(raptor_id, &tab.to_string(), origin) else { return };
-    let verifier = issuer.verifier();
-    let _ = verifier.verify(issued.token(), &rowser_flare::FlareExpect::new(raptor_id, &tab.to_string(), origin), rowser_flare::unix_now());
-}
-
 struct RequestFlareTool;
 
 #[async_trait]
@@ -2759,8 +2749,9 @@ impl Tool for RequestFlareTool {
         let message = string(&args, "message").unwrap_or_else(|| "Finish this step in the tab, then click Continue".into());
         let tab_value = args.get("tab").filter(|v| !v.is_null()).ok_or_else(|| anyhow!("{}", browse_core::MISSING_TAB))?.clone();
         let tab = ctx.browser.resolve_tab(&tab_value)?;
-        // Internal single-use token (best-effort): bound to tab + origin + a short ttl, minted and spent here,
-        // never returned or logged. The visible pause is the relay handoff below.
+        // One HITL owner for a Raptor tab: the HumanControl lease (pauses the agent, audited,
+        // journaled) with the in-tab card as its human surface. The legacy relay handoff is kept
+        // only for tabs that are not Rowser Raptors (extension/profile).
         let (origin, raptor_id) = match relay() {
             Ok(relay) => {
                 let found = {
@@ -2778,17 +2769,20 @@ impl Tool for RequestFlareTool {
             }
             Err(_) => ("unknown".into(), format!("tab-{tab}")),
         };
-        mint_flare_token(tab, timeout, &origin, &raptor_id);
         let outcome = match relay() {
             Ok(relay) => {
                 relay.await_tab(tab).await;
                 relay.usable_tab(tab)?;
                 relay.note_call_tab(tab);
-                relay.run_handoff(tab, &message, timeout).await?.outcome
+                if relay.is_direct_tab(tab) {
+                    crate::human_control::run_flare(&relay, tab, &origin, &raptor_id, &message, timeout).await?
+                } else {
+                    flare_outcome(&relay.run_handoff(tab, &message, timeout).await?.outcome)
+                }
             }
-            Err(_) => ctx.browser.handoff(tab, &message).await?.outcome,
+            Err(_) => flare_outcome(&ctx.browser.handoff(tab, &message).await?.outcome),
         };
-        Ok(json_output(json!({ "outcome": flare_outcome(&outcome) })))
+        Ok(json_output(json!({ "outcome": outcome })))
     }
 }
 

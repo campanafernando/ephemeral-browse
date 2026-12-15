@@ -830,6 +830,13 @@ pub async fn call_tool_with_session(
             rlog!("tool.error", tool = request.name.clone(), tabId = tab_id, ms = 0, error = "lease refused");
             return Ok(ToolOutput::error(message));
         }
+        // A human lease on the tab pauses the agent: every page-driving tool is refused here,
+        // before the call is marked busy or any CDP command reaches the browser. The human's
+        // own stream input and the in-tab card use the ungated raw driver, not this dispatch.
+        if let Some(message) = crate::human_control::agent_pause_refusal(relay, &request.name, tab_id) {
+            rlog!("tool.error", tool = request.name.clone(), tabId = tab_id, ms = 0, error = "paused for human");
+            return Ok(ToolOutput::error(message));
+        }
     }
     if let Some(chosen) = &chosen {
         let tab = arguments["tab"].as_i64().unwrap_or_default();

@@ -10,6 +10,7 @@ async-trait.workspace = true
 base64.workspace = true
 browse-core.workspace = true
 browse-cdp.workspace = true
+browse-page.workspace = true
 browse-bidi.workspace = true
 rowser-flare = { path = "../rowser-flare" }
 rowser-imprint = { path = "../rowser-imprint" }
@@ -38,7 +39,6 @@ ureq = { version = "3", default-features = false, features = ["rustls", "platfor
 signal-hook-registry = "1"
 
 [dev-dependencies]
-browse-page.workspace = true
 tiktoken-rs = "0.5.9"
 tokio-tungstenite = { version = "0.27", default-features = false, features = ["handshake", "connect"] }
 

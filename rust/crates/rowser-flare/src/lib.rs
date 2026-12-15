@@ -18,11 +18,13 @@
 //! and the relay/MCP wiring are deferred; see the phase 4 report and `docs/rowser/FLARE-AUDIT-TUNNEL.md`.
 
 pub mod audit;
+pub mod journal;
 pub mod pause;
 pub mod token;
 pub mod tunnel;
 
 pub use audit::{EventContext, EventLog, FlareEvent, FlareEventKind};
+pub use journal::{JournalEntry, PauseJournal};
 pub use pause::{
     DEFAULT_PAUSE_TIMEOUT, DEFAULT_QUEUE, FlareAwait, FlareOutcome, FlareRequest, FlareResolver, RaptorConfig, RaptorHandle, RaptorMonitor, RaptorState,
 };

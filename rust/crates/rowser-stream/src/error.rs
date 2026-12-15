@@ -22,6 +22,10 @@ pub enum StreamError {
     BadRequest,
     #[error("human control request refused")]
     PausedForHuman,
+    /// The stream capture gate refused a frame (for example a revealed filled password, B10).
+    /// The display text is generic: the gate's reason never carries a field value or page text.
+    #[error("stream capture refused")]
+    CaptureRefused,
     #[error("human control request refused")]
     Internal,
 }
@@ -39,6 +43,7 @@ impl StreamError {
             Self::NotFound => "not_found",
             Self::BadRequest => "bad_request",
             Self::PausedForHuman => "paused_for_human",
+            Self::CaptureRefused => "capture_refused",
             Self::Internal => "internal",
         }
     }
