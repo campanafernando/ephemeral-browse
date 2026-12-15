@@ -11,8 +11,8 @@ base64.workspace = true
 browse-core.workspace = true
 browse-cdp.workspace = true
 browse-bidi.workspace = true
-chacha20poly1305 = "0.10"
 rowser-flare = { path = "../rowser-flare" }
+rowser-imprint = { path = "../rowser-imprint" }
 rowser-pack.workspace = true
 rowser-raptor.workspace = true
 rowser-stream = { path = "../rowser-stream" }
