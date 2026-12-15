@@ -42,5 +42,9 @@ browse-page.workspace = true
 tiktoken-rs = "0.5.9"
 tokio-tungstenite = { version = "0.27", default-features = false, features = ["handshake", "connect"] }
 
+[[bench]]
+name = "ax"
+harness = false
+
 [lints]
 workspace = true
