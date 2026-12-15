@@ -1,9 +1,10 @@
 # Rowser docs — índice
 
 > Índice curto de `docs/rowser/`. PT-BR; ids EN. Sem segredo/PII.
-> Estado medido 2026-12-15 (@ `803902f` na `rowser-integration`): Fase 3 com
-> critérios §12-3 medidos tecnicamente; fases 0/4/5/6 **não** declaradas fechadas;
-> P6-03 intocado. Flag Rowser OFF preserva 35 tools MCP / protocolo v3.
+> Estado medido 2026-12-15 (@ `bfc1628` na `rowser-integration`): Fase 3 preservada com
+> critérios §12-3 medidos tecnicamente; **Fase 4 com §12-4 medido tecnicamente com ressalvas
+> (aceite formal = operador)**; Fase 5 com wiring vivo e residuais; fases 0/4/5/6 **não**
+> declaradas fechadas; P6-03 intocado. Flag Rowser OFF preserva 35 tools MCP / protocolo v3.
 
 ## Núcleo
 
@@ -27,7 +28,7 @@
 ## Segredos, Vault e auditoria
 
 - [`VAULT-AUDIT.md`](VAULT-AUDIT.md) — P5-09 registry escopado com zeroize + P5-10 audit de
-  campos fechados (crate-level; wiring pendente).
+  campos fechados, **ligados no caminho vivo** (`0c1df3b`) com residuais G1/G2.
 - [`IMPRINT.md`](IMPRINT.md) · [`IMPRINT-PROFILE-COPY.md`](IMPRINT-PROFILE-COPY.md) — Imprint
   cifrado, `PartialCapture` de IndexedDB e profile-copy.
 
@@ -35,8 +36,9 @@
 
 - [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md) — contrato de produto/UX do controle humano nativo.
 - [`STREAM-RESEARCH.md`](STREAM-RESEARCH.md) — transporte, medições e ADRs.
-- [`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) — túnel/auditoria/concorrência do Flare e
-  gaps de relay fechados na lane `p4-relay` (§8).
+- [`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) — túnel/auditoria/concorrência do Flare,
+  gaps de relay fechados na lane `p4-relay` (§8) e gate no driver/TTL renewal/reconciliação nas
+  lanes `p4-core`/`p4-acceptance` (§8.8).
 
 ## Engenharia de base e pesquisa
 
@@ -57,5 +59,7 @@
 ## Produto e marca
 
 - [`PRODUCT-VISUAL.md`](PRODUCT-VISUAL.md) — conceito visual e intenção de produto (norte; UI
-  ainda não implementada); wireframe em `assets/product-visual-wireframe.svg`.
+  ainda não implementada); §8 desktop/web com correções C9–C15; wireframes em
+  `assets/product-visual-wireframe.svg` (mobile) e `assets/product-visual-desktop-wireframe.svg`
+  (desktop/web).
 - [`BRAND.md`](BRAND.md) — marca, paleta, tom e glossário.

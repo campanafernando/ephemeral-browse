@@ -4,8 +4,12 @@
 > `p4-flare-core`, base @ `c0f7030`). A lane `p4-relay` (§8) fechou os gaps de relay: B10 no
 > stream (P4-04), `request_flare` ↔ `HumanControl` unificado com auditoria integrada
 > (P4-05/P4-07), gate `protocol_send` no dispatch, reaper durável e o `expect` do
-> `audit.rs`. WebRTC/QUIC segue **não iniciado** (só gatilho ADR-2). Sem push/merge/deploy; o
-> relay vivo `:19988` e o browser do operador não foram tocados.
+> `audit.rs`. A lane `p4-core` (§8.8) fechou o gate no driver/`check_lease`, o TTL
+> token × pausa com renovação e a reconciliação das trilhas; `p4-acceptance` entregou os 4
+> testes formais do §12-4. WebRTC/QUIC segue **não iniciado** (só gatilho ADR-2). **A Fase 4
+> não é declarada fechada:** os critérios §12-4 estão medidos tecnicamente com ressalvas e o
+> aceite formal é do operador. Sem push/merge/deploy; o relay vivo `:19988` e o browser do
+> operador não foram tocados.
 >
 > Evidência marcada como **[E]** medida, **[C]** lida no código, **[P]** proposta.
 
@@ -123,12 +127,12 @@ segue decisão de produto.
 |---|---|---|---|
 | ~~**P4-04 B10 no stream/captura**~~ | **fechado na lane `p4-relay`** (§8): `FrameGate` no `rowser-stream`; o relay injeta o guard B10 antes de registrar e por frame; teste Chrome real `stream_b10` | pixel não é redigido, mas nenhum frame sai enquanto revelado | revisar custo do check por frame quando houver alvo de senha |
 | ~~**P4-05 wiring `request_flare`**~~ | **fechado na lane `p4-relay`** (§8): `FlareActor` único (`HumanControl` + `EventLog` + journal); `request_flare` de Raptor usa o lease; `run_handoff` legado só para não-Raptor/extension | — | manter o adapter legado até a extensão migrar |
-| ~~**Gate `protocol_send` no dispatch**~~ | **fechado na lane `p4-relay`** (§8): `GatedTab::protocol_send` checa o lease; `protocol_driver` recusa; gate de dispatch no relay com allowlist; teste `protocol_send_gate` | `execute` aninhado ainda alcança page tools (limite §8.4) | estender ao `GuardedTabDriver` do `browse-core` numa lane dona |
-| ~~**Ator unificado `rowser-flare` ↔ `HumanControl`**~~ | **fechado na lane `p4-relay`** (§8): dono único = `rowser-stream::HumanControl`; `EventLog` do `rowser-flare` é a trilha do flare; token do flare fica out-of-band | TTL do token × pausa segue em aberto (linha abaixo) | reduzir o `pause.rs` do crate a adapter se ninguém mais usar |
-| ~~**Crash/reaper durável**~~ | **fechado na lane `p4-relay`** (§8): `PauseJournal` atômico 0600 + reap no startup/tick/status; `destroy_raptor` limpa | arquivo local, single host, sem relógio distribuído | reaper no supervisor multi-host quando houver |
+| ~~**Ator unificado `rowser-flare` ↔ `HumanControl`**~~ | **fechado na lane `p4-relay`** (§8): dono único = `rowser-stream::HumanControl`; `EventLog` do `rowser-flare` é a trilha do flare; token do flare fica out-of-band; `p4-core` reconciliou as trilhas (§8.8) | `pause.rs` do crate ainda existe | reduzir o `pause.rs` a adapter se ninguém mais usar |
+| ~~**Gate `protocol_send` no dispatch**~~ | **fechado na lane `p4-relay`** (§8): `GatedTab::protocol_send` checa o lease; `protocol_driver` recusa; gate de dispatch no relay com allowlist; teste `protocol_send_gate`. **Fechado no driver na `p4-core`** (§8.8): `GuardedTabDriver::check_write`/`protocol_send` consultam `TabPolicy::check_paused` e `RelayBrowser::check_lease` aplica o mesmo gate ao `execute` aninhado (`nested_execute_gate`) | `execute` real não é linkado nos testes do relay (seam `check_lease` provado); `foreground`/`bringToFront` dentro de script não passa por `check_lease` (pré-existente, não dirige a página) | manter o teste do seam quando `browse-script` virar dev-dep |
+| ~~**Crash/reaper durável**~~ | **fechado na lane `p4-relay`** (§8): `PauseJournal` atômico 0600 + reap no startup/tick/status; `destroy_raptor` limpa. **Reconciliação na `p4-core`** (§8.8): `FlareActor::reconcile`/`Runtime::reconcile_terminals` fecham a pausa resolvida fora do ator com o outcome verdadeiro antes do reap | arquivo local, single host, sem relógio distribuído; lease vivo não é retomável após restart sem a chave em memória | reaper no supervisor multi-host quando houver |
 | **WebRTC/QUIC** | só ADR-2 (`docs/rowser/ROADMAP.md:220`, P4-08); **não iniciado** | latência/qualidade do WS/JPEG | não iniciar sem medição que reprove o stream atual |
-| ~~**Auditoria integrada no relay/MCP**~~ | **fechado na lane `p4-relay`** (§8): `EventLog` + audit do `HumanControl` por lease, campos fechados, sem token; `flare_audit` expõe as linhas | — | sink externo (arquivo/export) quando o produto pedir |
-| **TTL do token × pausa** | 60 s default × 600 s de pausa; no flare o token não é usado (card é a superfície) | token expira no meio do handoff em `human_control` | renovar no connect ou alinhar knobs |
+| ~~**Auditoria integrada no relay/MCP**~~ | **fechado na lane `p4-relay`** (§8): `EventLog` + audit do `HumanControl` por lease, campos fechados, sem token; `flare_audit` expõe as linhas; reconciliação de terminal na `p4-core` (§8.8) | trilhas em memória; sink externo inexistente | sink externo (arquivo/export) quando o produto pedir |
+| ~~**TTL do token × pausa**~~ | **mitigado na `p4-core`** (§8.8): `take_over` em lease `Paused` com capability expirada renova o token single-use (`view:"renewed"`/`token_renewed`, entrega OOB) e supersede o anterior; o deadline da pausa não muda | token 60 s default × pausa 600 s segue como knobs separados; renovação é sob demanda, não contínua | alinhar os knobs ou renovação automática no connect (produto Fase 7) |
 | **Chave/replay** | chave HMAC em memória (`StreamKey`), replay cache em memória; restart invalida resume | restart zera replay; rotação manual | `rowser-vault`/OpenBao + cache durável |
 
 ## 7. Próximo passo
@@ -207,9 +211,11 @@ Chrome headless próprio `/tmp/opencode/chrome/chrome-linux64/chrome`; logs
   são recusados com `paused_for_human` e a expressão canário **nunca** chega ao Chrome; irmão B
   responde; após release tudo volta e o canário roda. `GatedTab` com driver real: `protocol_send`
   recusado no lease, aceito após release.
-- Limite honesto [C]: `execute` roda page tools em processo, fora do dispatch; o gate cobre os
-  caminhos Rowser via `protocol_driver` e o dispatch HTTP/MCP, não `browse.eval` aninhado (o
-  `GuardedTabDriver::protocol_send` do `browse-core` segue delegando como leitura).
+- Limite honesto [C]: na `p4-relay` o gate cobria os caminhos Rowser via `protocol_driver` e o
+  dispatch HTTP/MCP, não `browse.eval` aninhado. **Fechado na `p4-core` (§8.8):**
+  `GuardedTabDriver::protocol_send`/`check_paused` e `RelayBrowser::check_lease` recusam o
+  `execute` aninhado no tab pausado (`nested_execute_gate`); resta que o `execute` real não é
+  linkado nos testes do relay e `foreground`/`bringToFront` não passam por `check_lease`.
 
 ### 8.5 Reaper durável
 
@@ -234,3 +240,103 @@ Chrome headless próprio `/tmp/opencode/chrome/chrome-linux64/chrome`; logs
 
 **Não iniciado** (§4): só com o gatilho ADR-2 (medição que reprove o WS/JPEG). Nenhum código,
 dependência ou doc de transporte novo nesta lane.
+
+### 8.8 Lanes `p4-core` + `p4-acceptance` — gate no driver, TTL renewal, reconciliação e §12-4 (2026-12-15)
+
+`p4-core`: worktree `/tmp/opencode/p4-core`, branch `p4-core` @ `9533637`, commit local
+**`00ddb3e`** (9 arquivos: 8 modificados + `nested_execute_gate.rs` novo, +442/−9; sem
+push/merge/deploy). `p4-acceptance`: worktree `/tmp/opencode/p4-acceptance`, branch
+`p4-acceptance` @ `9533637`, commit local **`b19010c`** (1 arquivo novo
+`browse-relay/tests/flare_acceptance.rs`, +707). Relay vivo `:19988` e browser do operador
+intocados; Chrome headless próprio de cada lane; sem segredo/PII.
+
+#### Medido [E]
+
+| Gate | Resultado |
+|---|---|
+| `p4-core`: `cargo fmt --all -- --check` | limpo |
+| `p4-core`: `cargo clippy --workspace --all-targets --locked -- -D warnings` | **0 warnings** (workspace inteiro) |
+| `p4-core`: `cargo test -p rowser-flare --locked` | **46 passed, 0 failed** |
+| `p4-core`: `cargo test -p rowser-stream --lib --locked` | **21 passed, 0 failed** (+1: `auth_renewal_supersedes_the_previous_capability`) |
+| `p4-core`: `cargo test -p browse-relay --test protocol_send_gate --locked` | **1 passed** (Chrome real) |
+| `p4-core`: `cargo test -p browse-relay --test nested_execute_gate --locked` | **1 passed** (Chrome real; arquivo novo) |
+| `p4-core`: `cargo test -p browse-relay --test human_control --locked` | **4 passed** (Chrome real; +1 `token_ttl_renewal_keeps_the_pause_and_supersedes_the_capability`) |
+| `p4-core`: `cargo test -p browse-relay --test flare_unified --locked` | **2 passed** (+1 `terminal_pause_reconciled_once_in_both_trails_with_closed_fields`) |
+| `p4-core`: `cargo test -p browse-relay --test durable_reaper --locked` | **2 passed** |
+| `p4-core`: `cargo test -p browse-relay --test rowse_e2e --locked` | **1 passed** (Chrome real) |
+| `p4-acceptance`: `cargo fmt --all -- --check` | limpo |
+| `p4-acceptance`: `cargo clippy -p browse-relay --all-targets --locked -- -D warnings` | **0 warnings** |
+| `p4-acceptance`: `cargo clippy -p rowser-stream -p rowser-flare --all-targets --locked -- -D warnings` | **0 warnings** |
+| `p4-acceptance`: `cargo test -p browse-relay --test flare_acceptance --locked -- --test-threads=1` | **4 passed / 0 failed** (2,87 s) |
+| `p4-acceptance`: `cargo test -p rowser-stream --lib --locked` | **20 passed / 0 failed** |
+| `p4-acceptance`: `cargo test -p rowser-flare --locked` | **46 passed / 0 failed** |
+
+`p4-acceptance` rodou a suíte 6× no total, todas verdes na versão final. Um run intermediário
+falhou no assert de `auth_failed` antes da correção do tamper e não foi reproduzido depois; o
+tamper agora altera o primeiro char do MAC (bits significativos), eliminando a classe de flake
+de padding do base64url.
+
+#### Gate de pausa no driver e no `execute` aninhado [E]/[C]
+
+- `TabPolicy` ganhou `check_paused(action)` (default `Ok`); `GuardedTabDriver::check_write`
+  consulta antes de read-only/`check_input` e `GuardedTabDriver::protocol_send` consulta antes
+  de delegar → raw CDP (`Runtime.evaluate`, `Page.navigate`, domínios de input) recusado com
+  `DriverError::Refused("paused_for_human: …")`.
+- `RelayTabPolicy::check_paused` usa `human_control::agent_pause_refusal`; allowlist humana
+  (`human_control`, `tabs`, `status`, `lease`, `destroy_raptor`) preservada e irmãos intactos.
+- `RelayBrowser::check_lease` (o seam exato do `execute` aninhado,
+  `browse-script/src/host.rs:386`) aplica o mesmo gate depois da checagem de lease de sessão:
+  `nested_execute_gate` prova com relay e Chrome reais que as page tools internas são recusadas
+  só no Raptor pausado.
+- O caminho humano (driver cru do `raptor_for_tab`, card in-tab, stream) nunca passa pelo
+  policy; leitura/AX normais fora da pausa ficam intactos.
+
+#### TTL token × pausa: renovação single-use [E]/[C]
+
+- `TokenService` guarda a capability `Auth` corrente por challenge (`auth_current`): renovar
+  supersede a anterior, que nunca autentica de novo mesmo não expirada; `auth_expiry` expõe só
+  a expiração (metadata) e `revoke_challenge` limpa.
+- `HumanControl::renew_auth_at`: só em lease `Paused` sem controlador e com capability
+  expirada/ausente (senão `busy`); emite novo `Auth` single-use, audita `auth_renewed` (campos
+  fechados) e **não** altera `expires_unix` da pausa.
+- `human_control` `take_over` em lease `Paused` com token expirado devolve `view:"renewed"` e
+  `token_renewed:true`; a entrega continua OOB (`take_pending_token`/webhook), nunca na
+  tool/erro/log. `timeoutSeconds` (1..300) é o TTL do capability renovado.
+
+#### Reconciliação das trilhas de auditoria [E]/[C]
+
+- `FlareActor::reconcile`: pausa resolvida fora do ator (release pelo WS, graça de desconexão,
+  deadline visto em `state()`) recebe uma única linha terminal verdadeira e o journal é
+  removido; `Runtime::reconcile_terminals` roda no reaper/status/begin. Sem isso o reaper
+  poderia auditar `timed_out` de pausa `resumed` e a aba ficaria busy para novo takeover.
+- `run_flare` registra o `resumed` verdadeiro antes do bookkeeping `cancelled` do card.
+
+#### §12-4 — mapa critério → teste formal [E]
+
+| Critério §12-4 | Teste (`flare_acceptance.rs`) | Real vs virtual |
+|---|---|---|
+| Hunt de 3: A em Flare, B/C completam, A retoma e completa | `hunt_of_three_a_flare_b_c_complete_a_resumes` | **Chrome real** (3 Raptors) |
+| Token replay/expirado/origem-trocada = 403/fecha | `token_replay_expired_wrong_origin_rejected` | crate + **WS loopback real** |
+| Túnel destruído no resolve/timeout/drop | `tunnel_destroyed_on_resolve_timeout_drop` | crate, sem Chrome |
+| Auditoria completa sem segredo/código | `audit_complete_without_secret_or_code` | crate, sem Chrome |
+| `clippy await_holding_lock` limpo | gate G1 | 0 |
+
+#### Ressalvas (não declarar a Fase 4 fechada)
+
+- `execute` real não roda nos testes do relay: `browse-script` só é linkado pelo binário
+  `browse` e não é dev-dependency de `browse-relay`; `nested_execute_gate` prova o seam
+  `check_lease` com relay/Chrome reais.
+- `foreground`/`bringToFront` dentro de script não passam por `check_lease` (pré-existente; não
+  dirige a página).
+- Chave HMAC e replay cache em memória (restart invalida resume); sink de auditoria externo
+  inexistente (trilhas em memória + `PauseJournal` local single-host).
+- WebRTC/QUIC **não iniciado** (só gatilho ADR-2).
+- `FlareBegin` de um challenge que falha no `take_over` inicial faz `release` interno (audit
+  `HumanControl` sim, `EventLog` não): o pause nunca chegou a existir para o humano.
+- Túnel do aceite usa deadline real curto (50 ms) porque `tokio/test-util` não está nas
+  dev-deps do `browse-relay`; a cobertura virtual existe em `rowser-flare/tests/tunnel.rs`.
+- Hunt de 3 do aceite = 3 Raptors do mesmo relay; o tool `hunt` (scheduler) cria/destrói os
+  próprios Raptors e não expõe tab para pausa. O card in-tab do `request_flare` não é
+  exercitado em headless (sem operador clicando Continue).
+- G2 workspace completo e `cargo doc` finais **não** rodaram nestas lanes: gate final no
+  orquestrador. Aceite formal dos critérios = operador.

@@ -100,9 +100,12 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
   audit do adapter, mint sem `jti_hash`, registry perdido em restart; Rowser deve adicionar
   `raptor_id/session_id/hunt_id/imprint_id` sem valor. **Parcial @ `2f05c8d` (p5-vault):**
   `rowser-vault` ganhou `ScopedSecretRegistry` por `(raptor,tab)` com zeroize/quotas e
-  `VaultAuditRecord` de campos fechados com `jti_hash`; **wiring pendente** (G1/G2) — o caminho
-  vivo ainda usa o `HashSet<String>` do `browse-core` e o fill ainda não emite o record
-  ([`VAULT-AUDIT.md`](VAULT-AUDIT.md)).
+  `VaultAuditRecord` de campos fechados com `jti_hash`. **Wiring @ `0c1df3b` (p5-wiring):** o
+  caminho vivo usa o registry escopado (zeroize no drop, quotas fail-closed nos fills, B10) e
+  o dispatch do relay emite 1 `VaultAuditRecord` por desfecho de `fill_secret`/`vault_fill`/
+  `vault_totp` com ids derivados do contexto, `tab_hash` e **sem valor** ([`VAULT-AUDIT.md`](VAULT-AUDIT.md)).
+  Residuais: `jti_hash` omitido no fill, `hunt_id`/`imprint_id` só se vierem nos args,
+  calls internas do `execute` não auditadas e `reason` best-effort (§6).
 
 ## 6. Gaps conhecidos (honestos)
 
@@ -111,15 +114,15 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
 | `execute` code-mode `page.evaluate`/`locator.evaluate`/`$$eval`/`evaluateAll` vs registry — **P0** | **fechado com qualificação em P0-R3** (`8c63bdb`): guarda no hospedeiro `browse-script` antes do attach, mesmo erro do `eval`, sem valor; teste `execute_secret_guard`. Tools de script fixo interno seguem com guardas próprias por crate — não afirmar "execute seguro" sem essa qualificação. |
 | Enforcement de capability não ligado em prod (relay/adapter default off) | aberto; decisão/janela do operador. |
 | Replay cache do adapter é em-processo (janela após restart dentro de `exp`) | risco conhecido. |
-| Registry por aba em memória: perdido em restart; valores em plaintext no processo | risco conhecido; `zeroize`/estado ligado à Fase 5. |
+| Registry por aba: `ScopedSecretRegistry` vivo com zeroize no drop/clear (p5-wiring `0c1df3b`) | residuais: cópias transitórias `String` de `values()` não zeroized; restart perde o registry (memória apenas) — G1-a/b/c em [`VAULT-AUDIT.md`](VAULT-AUDIT.md) §6. |
 | Screenshot/recording/HITL crops guardam só senha revelada, não campo `type=text` preenchido | pixels não são redigidos por design. |
 | `demonstrate` redige só `type=password` | usar só quando não há segredo em outros campos. |
 | Updater: sem `OPENCODE_BROWSER_RELEASE_SERVICE`, nenhuma rede/instalação (Fase 0) | implementado e testado. |
 | Imprints: persistência 0600 **só com env key estável**; sem ela, só memória do processo (restart perde) + **sem IndexedDB real** (`PartialCapture` explícito) | P2-06/P2-04 mergeados (`c7cd575`); sem env key o comportamento é memória — não afirmar persistência sem a chave (ver §7). |
 | Proxy do Flank com auth 407 via `Fetch`/`proxyRef` (sem PAC); `geolocation` concede permissão browser-level **só no processo dedicado** do Raptor (`grantPermissions`); processo confirmado loopback/`0700` | **407 autenticado via tool FECHADO** (`a373bc7`): `flank.proxyRef` resolvido via secret resolver (binding `https://proxy.invalid`), valor zeroizado/`Debug` redigido, nunca inline/argv/URL/log/`flank_public` (só `"configured"`); HTTP `proxied-ok`, HTTPS CONNECT túnel bytes>0; negativos zero-launch/canário ausente; userinfo → `ERR_NO_SUPPORTED_PROXIES`. Limites: capability-mint falha fechado, SOCKS5/Digest/NTLM não medidos, sessão filha best-effort. Egress público/STUN público/DNS intercept formal não medidos — [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md). Soak 1 h medido flat (7 passed EXIT:0) e workspace test8 EXIT 0 (1094/0/2) @ `9bef366` não alteram este contrato. |
 | `vault_totp` só atrás da flag Rowser; base32 estrito (maiúsculas, sem espaços) e sem skew/reuso além da janela de 30 s | implementado em `browse-page`; seed e código nunca no output, código registrado no registry (§7). |
-| Flare: `request_flare` unificado ao `HumanControl` (`FlareActor`, audit integrado) @ `8304a9c`; WebRTC/QUIC **não iniciado**; TTL token × pausa, chave/replay em memória e journal single-host seguem | pausa visível continua o card/`handoff` por aba; detalhe em [`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8. |
-| `human_control`: token só out-of-band; gate `protocol_send` **fechado no dispatch** @ `8304a9c` (allowlist mínima; `protocol_send_gate` Chrome real) | `execute` aninhado ainda alcança page tools fora do dispatch e o `GuardedTabDriver::protocol_send` do `browse-core` segue delegando (limite honesto, §8.4). |
+| Flare: `request_flare` unificado ao `HumanControl` (`FlareActor`, audit integrado) @ `8304a9c`; **p4-core `00ddb3e`**: gate no driver/`check_lease`, renovação de token e reconciliação; WebRTC/QUIC **não iniciado** | pausa visível continua o card/`handoff` por aba; TTL token × pausa mitigado por renovação sob demanda (knobs seguem separados), chave/replay em memória e journal single-host; detalhe em [`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8/§8.8. |
+| `human_control`: token só out-of-band; gate de pausa **fechado no dispatch** @ `8304a9c` e **no driver/`check_lease`** @ `00ddb3e` (allowlist mínima; `protocol_send_gate`/`nested_execute_gate` Chrome real) | `execute` real não é linkado nos testes do relay (seam provado); `foreground`/`bringToFront` dentro de script não passam por `check_lease` (pré-existente). |
 | B10 no stream: `FrameGate` recusa frame com senha revelada @ `8304a9c` (`stream_b10`) | a composição interna do Chrome não é impedida, só a publicação; custo por frame com alvo de senha registrado não tem contador. |
 | AX/OOPIF: `Accessibility.getFullAXTree` da sessão principal não inclui iframe/OOPIF (medido `ax_oopif_limitation`) | `snapshot`/`mode:"aria"` alcançam; `ax_snapshot`/`act`/SoM herdam a limitação — não prometer cobertura OOPIF (§7). |
 | AX token budget: `maxTokens` é heurística `chars/4` | erro medido 42,88% mediano no AX (`o200k`) → **LA-P1-03 disparado**; tokenizer real do alvo pendente de decisão ([`PERCEPTION-TOKENS.md`](PERCEPTION-TOKENS.md)). |
@@ -188,7 +191,9 @@ headless próprio do teste (nunca o Chrome do operador) e não cobre MCP stdio.
   `HumanControl` via `FlareActor` (card in-tab; irmãos seguem); o token fica
   out-of-band e é descartado no fim — **nunca retornado nem logado**. Aba
   não-Raptor/extensão usa o `handoff` legado. Sem WebRTC/QUIC: transporte
-  deferido; TTL token × pausa segue em aberto.
+  deferido. `p4-core` (`00ddb3e`) renovou a capability single-use quando expirada
+  em `Paused` (supersede, OOB; deadline da pausa intocado) e reconciliou o audit
+  terminal; os knobs de TTL seguem separados.
 - **`spawn_raptor`/`destroy_raptor`:** processo Chromium headless próprio por
   Raptor, DevTools em porta efêmera local (`--remote-debugging-port=0`, canal
   WS local sem TLS), perfil temporário único. Falha de launch ou da primeira
@@ -240,6 +245,11 @@ capability-mint falha fechado, SOCKS5/Digest/NTLM não medidos).
 - **TTL:** auth default 60 s, clamp 1–300 s; resume default 120 s (também clampado no mint).
 - **Ticket rotativo:** cada `auth`/`resume` bem-sucedido devolve um **novo** `resume_token`
   (só na resposta `auth_ok`); o anterior morre no uso. Replay é recusado.
+- **Renovação da capability (p4-core `00ddb3e`):** `take_over` em lease `Paused` sem
+  controlador com `Auth` expirado emite novo token single-use (1..300 s) e **supersede** o
+  anterior, que nunca autentica de novo mesmo não expirado; audita `auth_renewed` (campos
+  fechados) e **não** move o deadline da pausa. Entrega continua OOB; o token nunca aparece na
+  tool/erro/log.
 - **Entrega do capability pelo relay:** a tool `human_control` **nunca** devolve o token. Ele
   fica em memória para entrega out-of-band (`take_pending_token`, gancho interno de
   painel/teste, uso único; ou webhook de metadata configurado por env) e é descartado no
@@ -258,7 +268,9 @@ capability-mint falha fechado, SOCKS5/Digest/NTLM não medidos).
 
 - `AuditRecord {at_unix, challenge_id, raptor_id, tab_id, origin, event, outcome}` — **só
   metadados** (cap 10k, em memória); `event` é um rótulo fechado
-  (`start|take_over|auth|resume_auth|release|revoke|fail|expire|auth_failed`).
+  (`start|take_over|auth|resume_auth|auth_renewed|release|revoke|fail|expire|disconnect|auth_failed`).
+  O `PauseJournal` (p4-relay) guarda só ids/origin/kind/ttl/deadline em arquivo 0600 atômico,
+  sem token/segredo/texto; a reconciliação (p4-core) fecha o terminal uma vez nas duas trilhas.
 - `StatusEvent` (`protocol: 1`) carrega ids/estado/timestamp/outcome; nunca token, texto, cookie
   ou frame. `StreamMetrics` (RA-STREAM-07, `1f7f178`) expõe só contadores agregados
   (`frames_sent`/`dropped_frames`/`coalesced_frames`/`status_dropped`) no status JSON aditivo — metadata-only.
@@ -286,11 +298,11 @@ capability-mint falha fechado, SOCKS5/Digest/NTLM não medidos).
 | Token/key/lease/audit/pending em memória | restart perde replay cache, leases e capability pendente; chave HMAC é do chamador | chave via OpenBao/rotação + cache durável (H7-13) |
 | 2ª conexão de operador | `auth` com controlador ativo → `busy` **sem gastar** o token; `resume` (ticket rotativo) substitui explicitamente o controlador, a conexão antiga recebe `substituted` e é fechada | política/UX por operador e auditoria de quem assumiu (H7-04) |
 | Humano desconecta | graça default 5 s: resume dentro dela continua `human_active`; sem resume → `failed` com outcome **`human_disconnected`**, credenciais revogadas e notifier | teste de caos de rede + retomada de `seq`/credit (H7-03) |
-| Expiração | timer real no servidor é autoritativo; checagens preguiçosas de clock (segundos) podem atrasar ~1 s | deadline único em ms, sem race |
-| `GatedTab` | cobre a superfície semântica `TabDriver` (provado nos testes do crate). **Atualização p4-relay @ `8304a9c`:** `GatedTab::protocol_send` checa o lease; o dispatch do relay recusa tools de página durante a pausa (allowlist mínima: `human_control`, `tabs`, `status`, `lease`, `destroy_raptor`) e `protocol_driver` recusa o CDP cru de ax/act/imprint (`protocol_send_gate`, Chrome real) | **resta** `execute` aninhado (page tools em processo, fora do dispatch) e o `GuardedTabDriver::protocol_send` do `browse-core` delegando; lane dona do core para fechar (H7-09 parcial) |
+| Expiração | timer real no servidor é autoritativo; checagens preguiçosas de clock (segundos) podem atrasar ~1 s; **p4-core:** a renovação do `Auth` no `take_over` não move o deadline da pausa | deadline único em ms, sem race |
+| `GatedTab` | cobre a superfície semântica `TabDriver` (provado nos testes do crate). **p4-relay @ `8304a9c`:** `GatedTab::protocol_send` checa o lease; o dispatch do relay recusa tools de página durante a pausa (allowlist mínima: `human_control`, `tabs`, `status`, `lease`, `destroy_raptor`) e `protocol_driver` recusa o CDP cru de ax/act/imprint (`protocol_send_gate`, Chrome real). **p4-core @ `00ddb3e`:** `GuardedTabDriver::protocol_send`/`check_paused` fecham o raw CDP no driver e `RelayBrowser::check_lease` fecha o `execute` aninhado (`nested_execute_gate`, Chrome real) | **resta** que o `execute` real não é linkado nos testes do relay (`browse-script` não é dev-dep) e `foreground`/`bringToFront` dentro de script não passam por `check_lease` (pré-existente; H7-09 parcial) |
 | Transporte | WS loopback/JPEG, sem TLS; sem WebRTC/QUIC | ingress autenticado/WebRTC só com gatilho |
 | Captura | full screencast por default; `register_tab_cropped` usa `Page.captureScreenshot` com `clip` (piso do compositor ~46 ms, não é vídeo contínuo) | pipelining/medição de fps do crop (H7-02) |
-| `rowser-flare` | unificado ao `HumanControl` via `FlareActor` @ `8304a9c` (dono único do lease; `EventLog` é a trilha; token do flare out-of-band) | TTL token × pausa segue em aberto; sink de auditoria exportável pendente |
+| `rowser-flare` | unificado ao `HumanControl` via `FlareActor` @ `8304a9c` (dono único do lease; `EventLog` é a trilha; token do flare out-of-band); **p4-core:** `reconcile` fecha o terminal verdadeiro nas duas trilhas | TTL token × pausa mitigado por renovação sob demanda; sink de auditoria exportável pendente |
 
 O `handoff` por aba (§3) continua sendo o fallback operacional enquanto a fase 7 não estiver
 integrada; nada nesta seção liga capability/lease/registry por conta própria.

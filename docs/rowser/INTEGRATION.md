@@ -368,6 +368,16 @@ o `spawn_raptor` isolado continua usando `launch_raptor` direto.
 - Pausa do agente: `GatedTab` cobre a superfície semântica do `TabDriver` e é provado nos testes
   do crate; as tools do relay usam o driver cru/`GuardedTabDriver`, então `protocol_send` e as
   demais tools **não** são bloqueadas por este lease nesta entrega (limite honesto, §8).
+- **Atualização pós-p4-relay/p4-core (2026-12-15, `8304a9c`/`00ddb3e`; supersede o limite acima
+  e os itens correspondentes da §9):** o gate de pausa foi fechado no dispatch do relay, no
+  `GatedTab::protocol_send`, no `GuardedTabDriver::protocol_send`/`check_paused` e no
+  `RelayBrowser::check_lease` do `execute` aninhado (`nested_execute_gate`); B10 está no stream
+  (`FrameGate`); `take_over` em lease `Paused` com capability expirada **renova** o token
+  single-use (`view:"renewed"`/`token_renewed`, o anterior é superseded, entrega OOB, deadline da
+  pausa intocado); o audit ganhou `auth_renewed`/`disconnect` e o terminal é reconciliado.
+  **Restam:** `execute` real não linkado nos testes do relay, `foreground`/`bringToFront` fora do
+  `check_lease`, estado em memória, journal single-host, WS/JPEG sem TLS e WebRTC/QUIC não
+  iniciado. Detalhe em [`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8/§8.8.
 
 ### `vault_fill` delega `fill_secret`; `vault_totp` preenche TOTP; `rowser-vault` como lib
 
@@ -458,6 +468,12 @@ retry verde) e o watchdog de trabalho paralelo pode matar Chrome de teste sob
 pressão de memória.
 
 ## 8. Limitações e pendências honestas
+
+> **Atualização 2026-12-15 (`8304a9c`/`00ddb3e`):** os itens desta seção sobre Flare/HumanControl
+> (`protocol_send` sem gate, B10 não wired, TTL token×pausa, ator de pausa não wired) estão
+> **superados** pelo p4-relay + p4-core; ver §5 e [`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md)
+> §8/§8.8. Continuam valendo os limites de memória/durabilidade, WS sem TLS, OOPIF/IME/touch real,
+> WebRTC não iniciado e `execute` real não linkado nos testes do relay.
 
 - **Sem pool multi-contexto compartilhado:** um processo Chromium por Raptor.
   `Target.createBrowserContext` foi provado em protótipo (fase 1) e é recusado

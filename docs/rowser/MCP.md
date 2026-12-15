@@ -142,7 +142,10 @@ registradas.**
 **`outputSchema` (LA-P0-01, `c00ac0f`):** `ax_snapshot` descreve o objeto JSON de
 `mode:"ax"` (`compact`/`aria` são texto puro, sem `structuredContent`, sem virar erro);
 `vault_fill` espelha o schema de `fill_secret`; `human_control` tem schema único e
-frouxo (sem `required`, token nunca tem campo). Erro de tool é sempre resultado
+frouxo (sem `required`, token nunca tem campo). **Pós-p4-core (`00ddb3e`):** em
+`take_over` de lease `Paused` com capability expirada o output metadata ganha
+`view:"renewed"` e `token_renewed:true`; o schema segue frouxo e **nenhuma tool nova**
+entra — contagens OFF 35/36 e ON 46/47 intactas. Erro de tool é sempre resultado
 `isError:true`; só erros de protocolo (parse `-32700`, método `-32601`, resource
 `-32602`) são erros JSON-RPC (LA-P0-02 auditado, teste `mcp_protocol`).
 
