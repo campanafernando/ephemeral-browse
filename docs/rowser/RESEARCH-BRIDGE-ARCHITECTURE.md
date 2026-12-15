@@ -13,13 +13,18 @@
 > **[P]** proposta/julgamento (não é fato nem medição).
 > Sem PII, sem segredo, sem handle real — só placeholders.
 >
-> **Atualização pós-`p4-relay` (2026-12-15, @ `8304a9c`/`716a331`):** o gate `protocol_send` no
-> dispatch do relay e o B10 no stream **foram fechados no relay** ([`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md)
-> §8; [`SECURITY.md`](SECURITY.md) §8.4). O corpo abaixo preserva o estado em que a pesquisa foi
-> escrita; onde ele diz "B10 não wired"/"gate cru pendente", ler **fechado no dispatch em
-> `8304a9c`**, com as ressalvas restantes: `execute` aninhado ainda alcança page tools fora do
-> dispatch e o `GuardedTabDriver::protocol_send` do `browse-core` segue delegando. WebRTC/QUIC,
-> TTL token×pausa, chave/replay em memória e journal single-host continuam abertos.
+> **Atualização pós-`p4-relay`/`p4-core` (2026-12-15, @ `8304a9c`/`00ddb3e`):** o gate
+> `protocol_send` no dispatch do relay e o B10 no stream **foram fechados no relay**
+> ([`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8; [`SECURITY.md`](SECURITY.md) §8.4); a
+> `p4-core` (`00ddb3e`, §8.8) fechou também o gate no driver (`GuardedTabDriver::protocol_send`/
+> `check_paused`) e no `check_lease` do `execute` aninhado, renovou a capability expirada em
+> `Paused` (`view:"renewed"`/`token_renewed`, supersede OOB, deadline da pausa intocado) e
+> reconciliou as trilhas de audit. O corpo abaixo preserva o estado em que a pesquisa foi
+> escrita; onde ele diz "B10 não wired"/"gate cru pendente", ler **fechado** (dispatch +
+> driver/seam), com as ressalvas restantes: `execute` real não é linkado nos testes do relay
+> (seam `check_lease` provado), `foreground`/`bringToFront` não passam por `check_lease`,
+> chave/replay HMAC em memória, sink de audit externo inexistente/journal single-host e
+> WebRTC/QUIC só ADR-2 continuam abertos.
 
 ## 1. Decisão preservada (research note do operador)
 
@@ -247,11 +252,14 @@ qualquer "no-go" mantém o desenho atual (motor + `human_control` sem UI):
       (banner fora). Sem decisão, banner nasce desabilitado/rotulado como gap.
 - [ ] **Auth da ponte definida**: quem aprova em nome de qual operador; entrega do
       token OOB com painel sem vazar para output/log; `busy`/`substituted` preservados.
-- [ ] **Gate cru fechado**: `protocol_send` (e tools de escrita do relay) recusados
+- [x] **Gate cru fechado**: `protocol_send` (e tools de escrita do relay) recusados
       durante o lease — fechar H7-09 parcial antes de prometer "agente pausado".
       > Pós-`p4-relay` (`8304a9c`): fechado **no dispatch** (`GatedTab::protocol_send`,
-      > `protocol_driver`, allowlist mínima; teste `protocol_send_gate`). Restam `execute`
-      > aninhado e o `GuardedTabDriver::protocol_send` do `browse-core` → item segue parcial.
+      > `protocol_driver`, allowlist mínima; teste `protocol_send_gate`). Pós-`p4-core`
+      > (`00ddb3e`): fechado também no `GuardedTabDriver::protocol_send`/`check_paused` e no
+      > `RelayBrowser::check_lease` do `execute` aninhado (`nested_execute_gate` Chrome real).
+      > Ressalva: `execute` real não é linkado nos testes do relay e `foreground`/`bringToFront`
+      > não passam por `check_lease` (pré-existente, não dirige a página).
 - [x] **B10 wired no stream**: nenhuma captura com campo revelado; teste com senha visível
       (feito na lane `p4-relay`, `8304a9c`: `FrameGate` + `stream_b10` em Chrome real; a
       composição interna do Chrome não é impedida, só a publicação do frame).

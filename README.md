@@ -124,16 +124,19 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
 - [`docs/rowser/SOM.md`](docs/rowser/SOM.md) — Set-of-Mark sob demanda `screenshot{som:true}`
   (P3-08; B10 primeiro; nunca percepção primária).
 - [`docs/rowser/VAULT-AUDIT.md`](docs/rowser/VAULT-AUDIT.md) — P5-09 registry escopado zeroize +
-  P5-10 audit de campos fechados (crate-level; wiring pendente).
+  P5-10 audit de campos fechados (wiring vivo `0c1df3b`; residuais G1/G2 documentados).
 - [`docs/rowser/PF-P0-BASELINE.md`](docs/rowser/PF-P0-BASELINE.md) — baseline PF-P0-01/PF-P0-02
   (dhat bloqueado) + estado P6-01.
 - [`docs/rowser/PRODUCT-VISUAL.md`](docs/rowser/PRODUCT-VISUAL.md) — conceito visual e intenção
-  de produto (Intent Launch → Parallel Swarm → Automated Packs; wireframe em
-  `docs/rowser/assets/product-visual-wireframe.svg`; UI ainda não implementada).
+  de produto (Intent Launch → Parallel Swarm → Automated Packs; §8 desktop/web com C9–C15;
+  wireframes em `docs/rowser/assets/product-visual-wireframe.svg` e
+  `product-visual-desktop-wireframe.svg`; UI ainda não implementada).
 - [`docs/rowser/RESEARCH-INTERVENTION-BRIDGE.md`](docs/rowser/RESEARCH-INTERVENTION-BRIDGE.md) ·
-  [`docs/rowser/RESEARCH-BRIDGE-ARCHITECTURE.md`](docs/rowser/RESEARCH-BRIDGE-ARCHITECTURE.md) —
-  research da ponte de intervenção humana mínima (Human Relay; imagem Gemini vs escopo real;
-  handoff/observabilidade; gaps C1–C8/C3).
+  [`docs/rowser/RESEARCH-BRIDGE-ARCHITECTURE.md`](docs/rowser/RESEARCH-BRIDGE-ARCHITECTURE.md) ·
+  [`docs/rowser/RESEARCH-WORKFLOW-LEARNER-UX.md`](docs/rowser/RESEARCH-WORKFLOW-LEARNER-UX.md) —
+  research da ponte de intervenção humana mínima/Human Relay e workflow Rust × automação ×
+  UI/UX para leigos (tradução determinística de estado, fila anti-fadiga, alto impacto, handoff;
+  C1–C8/C3/UX-01..07).
 - [`docs/rowser/INTEGRATION.md`](docs/rowser/INTEGRATION.md) — integração atrás de flag:
   como habilitar, contratos das tools atrás da flag (`hunt`/`human_control` incluídas),
   arquitetura e pendências.

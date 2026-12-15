@@ -52,6 +52,9 @@
 - [`RESEARCH-BRIDGE-ARCHITECTURE.md`](RESEARCH-BRIDGE-ARCHITECTURE.md) ·
   [`RESEARCH-INTERVENTION-BRIDGE.md`](RESEARCH-INTERVENTION-BRIDGE.md) — pesquisa da ponte de
   intervenção humana mínima (architecture + wireframe).
+- [`RESEARCH-WORKFLOW-LEARNER-UX.md`](RESEARCH-WORKFLOW-LEARNER-UX.md) — research workflow
+  Rust × automação × UI/UX para leigos: tradução determinística de estados, alto impacto
+  (gap UX-03), fila anti-fadiga, handoff/retorno, escala honesta, UX-01..07.
 - [`RUST-ENGINES.md`](RUST-ENGINES.md) · [`RUST-STYLE-STREAMING.md`](RUST-STYLE-STREAMING.md) ·
   [`RUST-PERF-LOWLEVEL.md`](RUST-PERF-LOWLEVEL.md) · [`RUST-LLM-AGENTS.md`](RUST-LLM-AGENTS.md) —
   pesquisas consolidadas (engines, style/streaming, perf/low-level, LLM/agents/MCP).
