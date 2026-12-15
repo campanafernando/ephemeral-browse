@@ -12,7 +12,7 @@ use crate::pixeldiff::{self, decode_png, encode_png};
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::{arg_bool, arg_f64, arg_int, arg_str, bail_user, files, labels, respond, tab_schema, target_tab};
+use crate::{arg_bool, arg_f64, arg_int, arg_str, bail_user, files, labels, respond, som, tab_schema, target_tab};
 
 type Format = ImageFormat;
 
@@ -198,7 +198,10 @@ impl Tool for ScreenshotTool {
                 viewport, and clips reaching outside it, make Chrome briefly resize the page (pages see resize \
                 events); elements are scrolled into view instead when they fit. labels: true numbers the visible interactive elements on the image \
                 (drawn on the PNG, nothing is added to the page) and returns [{label, role, text, context, selector, \
-                rect:[x,y,w,h]}] so an element seen in the image can be targeted by selector or by its rect's center."
+                rect:[x,y,w,h]}] so an element seen in the image can be targeted by selector or by its rect's center. \
+                som: true (viewport PNG only) numbers the visible interactive elements from the accessibility tree and \
+                returns [{n, backend_node_id, role, name, bounds:{x,y,width,height}}] (viewport CSS pixels); it is an \
+                on-demand aid, not a replacement for snapshot."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -219,6 +222,7 @@ impl Tool for ScreenshotTool {
                     "scale": { "type": "string", "enum": ["css", "device"], "description": "css (default): one image pixel per CSS pixel. device: full device resolution (e.g. 2x on Retina)." },
                     "labels": { "type": "boolean", "description": "Number visible interactive elements on a viewport PNG and list them." },
                     "maxLabels": { "type": "integer", "minimum": 1, "maximum": 300, "description": "Most elements to label (default 80)." },
+                    "som": { "type": "boolean", "description": "Number visible interactive elements on a viewport PNG from the accessibility tree and return the number → backendNodeId/role/name/bounds map (on demand; not a replacement for snapshot)." },
                     "path": { "type": "string", "description": "Save here instead of returning the image: absolute inside the file roots (in a private folder you own, not directly in a shared temp folder), or relative (saved in a private folder in the first root). Replaces an existing file." }
                 },
                 "required": ["tab"],
@@ -235,6 +239,7 @@ impl Tool for ScreenshotTool {
                 browse_page::refuse_if_password_revealed(&ctx, target_tab(&args)?).await?;
                 let region = region(&args)?;
                 let with_labels = arg_bool(&args, "labels")?.unwrap_or(false);
+                let with_som = arg_bool(&args, "som")?.unwrap_or(false);
                 let format = match arg_str(&args, "format")? {
                     None | Some("png") => Format::Png,
                     Some("jpeg" | "jpg") => Format::Jpeg,
@@ -249,6 +254,12 @@ impl Tool for ScreenshotTool {
                 };
                 if with_labels && (format != Format::Png || !matches!(region, Region::Viewport)) {
                     bail_user!("labels work on viewport PNG screenshots only");
+                }
+                if with_som && with_labels {
+                    bail_user!("use either labels or som, not both");
+                }
+                if with_som && (format != Format::Png || !matches!(region, Region::Viewport)) {
+                    bail_user!("som works on viewport PNG screenshots only");
                 }
                 let path = match arg_str(&args, "path")?.map(str::to_string) {
                     Some(raw) => {
@@ -282,6 +293,24 @@ impl Tool for ScreenshotTool {
                     .await
                     .map_err(|e| anyhow::anyhow!("screenshot labeling failed: {e}"))??;
                 }
+                // SoM: B10 already ran above; read the AX tree only now, then draw the numbers in Rust.
+                let marked = if with_som {
+                    let viewport = page::viewport(driver.as_ref()).await?;
+                    let nodes = som::collect(driver.as_ref(), &viewport).await?;
+                    let bytes = std::mem::take(&mut shot.bytes);
+                    let scale = shot.scale;
+                    let drawn = nodes.clone();
+                    shot.bytes = tokio::task::spawn_blocking(move || -> anyhow::Result<Vec<u8>> {
+                        let mut image = decode_png(&bytes)?;
+                        som::draw(&mut image, &drawn, scale);
+                        encode_png(&image)
+                    })
+                    .await
+                    .map_err(|e| anyhow::anyhow!("screenshot marking failed: {e}"))??;
+                    Some(nodes)
+                } else {
+                    None
+                };
                 let mut summary = json!({
                     "width": shot.width,
                     "height": shot.height,
@@ -299,6 +328,9 @@ impl Tool for ScreenshotTool {
                 }
                 if let Some(found) = found {
                     summary["labels"] = json!(found);
+                }
+                if let Some(nodes) = marked {
+                    summary["som"] = json!(nodes);
                 }
                 match path {
                     Some(path) => {

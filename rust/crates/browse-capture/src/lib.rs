@@ -27,6 +27,7 @@ pub mod redaction;
 mod scrape;
 mod screencast;
 mod screenshot;
+mod som;
 mod state;
 #[cfg(test)]
 mod testing;
