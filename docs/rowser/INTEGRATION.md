@@ -272,7 +272,9 @@ o `spawn_raptor` isolado continua usando `launch_raptor` direto.
 - Filtros: `ignored` fora; `interactive` (papéis acionáveis); `find`
   case-insensitive em role/name; `depth` via BFS por `childIds/nodeId`.
   Names truncados a 100 chars; budgets `maxItems` (default 200, clamp 1..1000)
-  e `maxTokens` (default 2000, clamp 100..20000; `maxTokens*4` — LA-P0-03 pendente) com
+  e `maxTokens` (default 2000, clamp 100..20000; `maxTokens*4` heurística declarada —
+  LA-P0-03 **medido** na Fase 3 com alvo provisório `o200k`/GPT-4o; erro AX 42,88% →
+  LA-P1-03 disparado; ver [`PERCEPTION-TOKENS.md`](PERCEPTION-TOKENS.md)) com
   `truncated`. Bounds por nó mantido via `DOM.getBoxModel` (fallback
   `DOM.getContentQuads`), `includeBounds` default `true`.
 - **Nunca emite `value`** de campo: o nó coletado nem carrega o valor
@@ -319,6 +321,13 @@ o `spawn_raptor` isolado continua usando `launch_raptor` direto.
 ## 5. Flare e Vault
 
 ### `request_flare` → handoff atual + token interno
+
+> **Atualizado pós-p4-relay (2026-12-15, `8304a9c`; ver [`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8):**
+> em aba **Raptor**, `request_flare` usa o lease `HumanControl` via `FlareActor` (pausa o
+> agente, card in-tab como superfície humana, `EventLog` de campos fechados + `PauseJournal`;
+> token out-of-band descartado no fim, nunca em output/audit/log). `run_handoff` legado fica só
+> para aba não-Raptor/extensão; `mint_flare_token` foi removido. O texto histórico abaixo é
+> preservado como retrato da lane anterior.
 
 - A pausa visível é o `handoff` do relay por aba (card + Continue; irmãos não
   param). Sem relay: `ctx.browser.handoff`.

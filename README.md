@@ -114,10 +114,26 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
 - [`docs/rowser/TOOLS.md`](docs/rowser/TOOLS.md) — contrato das 9 tools-alvo
   (`spawn_raptor`, `hunt`, `navigate`, `ax_snapshot`, `act`, `vault_fill`, `request_flare`,
   `imprint_save`, `imprint_clone`) + `destroy_raptor`, `vault_totp`, `human_control`.
+- [`docs/rowser/README.md`](docs/rowser/README.md) — índice curto de `docs/rowser/`.
 - [`docs/rowser/BRAND.md`](docs/rowser/BRAND.md) — marca, paleta, tom e glossário.
+- [`docs/rowser/PERCEPTION.md`](docs/rowser/PERCEPTION.md) — **Fase 3 consolidada**: AX/`act`/
+  SoM, segurança, medições §12-3 (corpus/tokens, round-trip, poda, p95 5k, caps, aria
+  byte-idêntico, OOPIF), gaps.
+- [`docs/rowser/PERCEPTION-TOKENS.md`](docs/rowser/PERCEPTION-TOKENS.md) — corpus real de 12
+  páginas + tokenizers (LA-P0-03 medido; LA-P1-03 disparado).
+- [`docs/rowser/SOM.md`](docs/rowser/SOM.md) — Set-of-Mark sob demanda `screenshot{som:true}`
+  (P3-08; B10 primeiro; nunca percepção primária).
+- [`docs/rowser/VAULT-AUDIT.md`](docs/rowser/VAULT-AUDIT.md) — P5-09 registry escopado zeroize +
+  P5-10 audit de campos fechados (crate-level; wiring pendente).
+- [`docs/rowser/PF-P0-BASELINE.md`](docs/rowser/PF-P0-BASELINE.md) — baseline PF-P0-01/PF-P0-02
+  (dhat bloqueado) + estado P6-01.
 - [`docs/rowser/PRODUCT-VISUAL.md`](docs/rowser/PRODUCT-VISUAL.md) — conceito visual e intenção
   de produto (Intent Launch → Parallel Swarm → Automated Packs; wireframe em
   `docs/rowser/assets/product-visual-wireframe.svg`; UI ainda não implementada).
+- [`docs/rowser/RESEARCH-INTERVENTION-BRIDGE.md`](docs/rowser/RESEARCH-INTERVENTION-BRIDGE.md) ·
+  [`docs/rowser/RESEARCH-BRIDGE-ARCHITECTURE.md`](docs/rowser/RESEARCH-BRIDGE-ARCHITECTURE.md) —
+  research da ponte de intervenção humana mínima (Human Relay; imagem Gemini vs escopo real;
+  handoff/observabilidade; gaps C1–C8/C3).
 - [`docs/rowser/INTEGRATION.md`](docs/rowser/INTEGRATION.md) — integração atrás de flag:
   como habilitar, contratos das tools atrás da flag (`hunt`/`human_control` incluídas),
   arquitetura e pendências.
@@ -127,8 +143,9 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
   [`RUST-LLM-AGENTS.md`](docs/rowser/RUST-LLM-AGENTS.md) (LLM/agents/MCP, IDs `LA-*`, spikes S1–S7),
   [`RESEARCH-SYNTHESIS.md`](docs/rowser/RESEARCH-SYNTHESIS.md) (síntese/ADRs, §1A pesquisas 5–6),
   [`RESEARCH-ACTIONS.md`](docs/rowser/RESEARCH-ACTIONS.md) (backlog RA-*/PF-*/LA-* com status aplicado;
-  LA-P0-01/02/04/05 aplicados @ `eee9661`, PF-* nada, LA-P0-03 pendente)
-  e [`P6-01-HEADLESS-TELLS.md`](docs/rowser/P6-01-HEADLESS-TELLS.md) (baseline de tells).
+  LA-P0-01/02/04/05 aplicados @ `eee9661`, LA-P0-03 medido @ `2a20502`, PF-P0-01 medido e
+  PF-P0-02 bloqueado @ `4556f9c`, PF-P1/PF-P2 nada aplicado)
+  e [`P6-01-HEADLESS-TELLS.md`](docs/rowser/P6-01-HEADLESS-TELLS.md) (baseline de tells; corpus ≥200 pendente).
 - [`docs/rowser/CDP-LIMITS.md`](docs/rowser/CDP-LIMITS.md) — limites medidos do relay/extensão
   (`chrome.debugger`) e a decisão processo-por-Raptor (P1-11); 100 browser-contexts
   browser-level dentro do processo do Raptor medidos (`browser_context_lifecycle`, `ace2d10`).
@@ -148,8 +165,8 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
   (P2-10) como fallback para IndexedDB/Cache/service workers; decisão, limites e por que ainda
   **não** está wired no relay.
 - [`docs/rowser/FLARE-AUDIT-TUNNEL.md`](docs/rowser/FLARE-AUDIT-TUNNEL.md) — P4-03/06/07 no crate
-  `rowser-flare` (túnel RAII/registry, auditoria de campos fechados, concorrência/TTL) e gaps de
-  integração com o relay.
+  `rowser-flare` (túnel RAII/registry, auditoria de campos fechados, concorrência/TTL) e p4-relay
+  §8 (B10 stream, `request_flare`↔`HumanControl`, gate `protocol_send`, `PauseJournal`).
 - [`docs/rowser/RESEARCH-REUSE.md`](docs/rowser/RESEARCH-REUSE.md) — adendo de
   reaproveitamento das 6 pesquisas nas próximas fases (Fase 1 residual/Fase 2/3+,
   gatilhos e “não fazer”); handoff primário da próxima sessão em

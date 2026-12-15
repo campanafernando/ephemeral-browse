@@ -12,9 +12,12 @@
 > (`register_tab_cropped` + `Page.captureScreenshot{clip}`), `WebhookNotifier` + CLI
 > `rowse-stream`/`contract_json`, entrega do token **out-of-band**
 > (`take_pending_token`/webhook — nunca no output/audit/erro da tool) e StreamServer
-> loopback. Limites honestos seguem em §13: gate `protocol_send` no dispatch do relay
-> não fechado, token out-of-band sem painel, B10 não wired, estado em memória,
-> WS/JPEG sem TLS (sem WebRTC), OOPIF/IME/touch real não exercitados.
+> loopback. Pós-p4-relay (`8304a9c`, ver [`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8):
+> B10 wired no stream (`FrameGate`), gate `protocol_send` fechado no dispatch do relay
+> (allowlist; limite `execute` aninhado/`GuardedTabDriver`), `request_flare` unificado ao
+> `HumanControl` (`FlareActor`), `PauseJournal` durável 0600 local para pausas.
+> Limites honestos seguem em §13: token out-of-band sem painel, lease/audit em memória
+> (+ journal single-host), WS/JPEG sem TLS (sem WebRTC), OOPIF/IME/touch real não exercitados.
 > Evidência marcada como **[E]** medida, **[C]** lida no código ou **[P]**
 > proposta — o mesmo critério da nota [`STREAM-RESEARCH.md`](STREAM-RESEARCH.md).
 >
@@ -268,9 +271,10 @@ Raptor pausado retoma no release/expiração.
 - **Revogação e rate-limit:** release/revoke/expire/fail revogam na hora; > 5 falhas/10 s por
   challenge → `rate_limited`.
 - **Campos sensíveis:** `type=password` renderiza mascarado pelo browser; **B10** (senha
-  revelada bloqueia captura) é gate do relay e **não** está integrado ao crate P0 — o frame é do
-  screencast do driver, como no fallback atual. Integração deve consultar B10 antes de
-  stream/gravar e nunca mascarar pixels "por conta" (pixel não é redigido).
+  revelada bloqueia captura) é gate do relay e foi integrado ao stream no p4-relay
+  (`8304a9c`, `FrameGate` consultado antes da captura no poll/crop e antes da publicação no
+  screencast nativo; `stream_b10` Chrome real). No screencast nativo o Chrome já compôs o frame
+  internamente — o gate limita a publicação, não a composição; pixel não é redigido.
 - **Frames são pixels, não DOM:** não serializar cookies/URLs com credencial; registry
   anti-egresso/scrub do relay continuam valendo fora do crate.
 - **Rede:** bind loopback `127.0.0.1:0`, porta efêmera, sem TLS; nada exposto à rede. A tool
@@ -324,15 +328,20 @@ Limitações honestas pós-merge (todas verificáveis no código/testes; a integ
   modo `view=full`. DPR>1 no crop é só metadata hoje (Flank força `deviceScaleFactor 1`).
 - `.getCoalescedEvents` não é usado; a contagem de moves é do evento top-level.
 - Transporte só WS/JPEG; sem WebRTC/QUIC, gravação/replay ou resize dinâmico de viewport.
-- Sem SDK/UI web/mobile ou acessibilidade; sem mascaramento de pixel de senha revelada (B10 não
-  wired no crate).
-- `protocol_send` cru e as tools do relay continuam delegados (a camada relay **ainda não
-  fecha o gate no dispatch**, mesmo com a tool `human_control` wired); `GatedTab` cobre só a
-  superfície semântica `TabDriver`. Pausa do lease ≠ sandbox total do agente.
+- Sem SDK/UI web/mobile ou acessibilidade; sem mascaramento de pixel de senha revelada (B10
+  wired no stream limita captura/publicação; pixel não é redigido).
+- Pós-p4-relay (`8304a9c`): `GatedTab::protocol_send` checa o lease; o dispatch do relay recusa
+  tools que dirigem o tab durante a pausa (allowlist `human_control`/`tabs`/`status`/`lease`/
+  `destroy_raptor`); `protocol_driver` recusa raw CDP. **Limites:** `execute` aninhado roda page
+  tools fora do dispatch e `GuardedTabDriver::protocol_send` do `browse-core` segue delegando —
+  pausa do lease ≠ sandbox total do agente.
 - Entrega do token é out-of-band: sem painel integrado, o operador depende do webhook de
   metadata ou do gancho interno `take_pending_token` (o tool nunca devolve o capability).
 - Token/lease/audit em memória: restart perde replay cache e leases; chave HMAC é do chamador
-  (rotação/OpenBao é integração futura).
+  (rotação/OpenBao é integração futura). Pós-p4-relay, `PauseJournal` persiste metadados mínimos
+  das pausas (`challenge_id`/ids/origin/kind/ttl/deadline, 0600 atômico; sem token/segredo) para
+  reapós-expiração após restart — arquivo local/single-host, sem relógio distribuído; lease vivo
+  não é retomável após restart sem a chave em memória.
 - OOPIF/captcha em iframe cross-origin não exercitado; drag HTML5 nativo
   (`Input.setInterceptDrags`) não usado; composição real de IME do SO e touch/pinch em device
   real não testados.

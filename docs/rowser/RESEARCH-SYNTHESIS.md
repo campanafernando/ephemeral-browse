@@ -74,7 +74,7 @@ proposta [P] sobre [E]/[C] até a medição da própria tarefa.
 | Perf: cópias | Cadeia `text.to_string()` → `Value` parse → `params.cloned()` → base64 decode → `encode_frame` copia JPEG; `broadcast` de `CdpEvent{Value}` clona por subscriber [C] | Cortes seguros sem `unsafe`: PF-P1-01 (parse `&text`/mover `params`), PF-P1-02 (`Arc<Value>` fan-out O(1)), PF-P1-03 (`BytesMut`+prefixo), PF-P1-04 (base64 HITL fora da worker) — cada um com dhat/p99 |
 | Perf: build/alocador | Release já LTO fat+codegen-units 1+panic abort+strip; workspace em `opt-level="z"` (deps quentes em 3) [C]; o gargalo de RSS é o Chrome por Raptor, não o alocador do relay [C] | `opt-level=3` por pacote quente (PF-P1-05) e alocador global (PF-P1-06) só com ≥1,1×/−10% medidos; `Arc<Vec<u8>>` JPEG segue correto, `Bytes` só com fatiamento; `std::simd` nightly em 2026 [E], SIMD custom onde `base64`/`sha2`/`png` já cobrem = desperdício; io_uring bloqueado por seccomp default [E] |
 | LLM/MCP: plataforma | Server próprio stdio 2 eras + skills SEP-2640 + instalador opencode/Claude/Codex já é a superfície única [C]; sem HTTP/OAuth; contagens 35/36 e 47/46 **medidas** via `tools/list` real `all` (LA-P0-04, `c00ac0f`; `plain` tem menos, não medida) | **Manter o server próprio** (LA-P0-05); Rig/Swarms/`llm` não substituem opencode+FEFO (Rowser é ferramenta MCP, não o loop do agente) [P]. Spikes isolados `rmcp` 3.14.0 (LA-P1-01/S1) e `rust-mcp-sdk` 2.1.1 (LA-P1-02/S2): escolher 0 ou 1 SDK HTTP, nunca os dois, só com paridade LA-P0-04/S7 |
-| LLM/MCP: contrato | **LA-P0-01 aplicado** (`outputSchema` nos 3 tools, `c00ac0f`); **LA-P0-02 auditado** (tool errors já `isError:true`); **LA-P0-04 medido** (`tools/list` 35/36/46/47 via stdio `all`); budget `maxTokens*4` sem tokenizer segue (LA-P0-03 pendente) | LA-P0-03 (declarar modelo-alvo + bench S3) pendente. Tokenizer real (LA-P1-03) só se erro mediano >15% [P limiar da nota]; `rstructor` só harness derive (LA-P1-04); gateway só multi-provider+redação (LA-P1-05/S6) |
+| LLM/MCP: contrato | **LA-P0-01 aplicado** (`outputSchema` nos 3 tools, `c00ac0f`); **LA-P0-02 auditado** (tool errors já `isError:true`); **LA-P0-04 medido** (`tools/list` 35/36/46/47 via stdio `all`); **LA-P0-03 medido @ `2a20502`** (corpus 12 páginas, alvo provisório `o200k`; redução mediana 92,30%; erro `chars/4` AX 42,88%) — `maxTokens*4` segue até decisão do alvo ([`PERCEPTION-TOKENS.md`](PERCEPTION-TOKENS.md)) | LA-P0-03 medido; tokenizer real (**LA-P1-03**) **gatilho disparado** (>15%) — só com modelo-alvo decidido e p95 <~1% do snapshot; `rstructor` só harness derive (LA-P1-04); gateway só multi-provider+redação (LA-P1-05/S6) |
 | LLM/MCP: nunca | LangDB→vLLora ELv2≠OSI, cache semântico incompatível com segredo/dado de página [E]; Candle/mistral.rs são engine de inferência, não browser [E]; sampling/roots/logging deprecated (SEP-2577) [E] | LA-P2-*: nunca furar P6-03, nunca trocar 35 default/flag OFF, nunca chave de provedor LLM em contexto/log, nunca cache semântico com dado de página; Candle/mistral fora do browser sem caso offline medido |
 
 Mapa aplicado × pendente (atualizado; supersede retratos @ `0e3ce14`/`3cc43c1` onde divergirem):
@@ -211,18 +211,22 @@ numérico de RA-STREAM-02 segue sem medição. Restam pendentes:
 - `MAX_AX_BYTES`/`MAX_AX_NODES` por aba/snapshot e pool de memória RAII: propostos.
 - Criterion baselines (base64, crop JPEG, AX prune, imprint encrypt): propostos.
 
-### Pesquisas 5–6 pendentes — PF/LA **[P]** (PF nada; LA-P0-03/LA-P1 pendentes @ `eee9661`)
+### Pesquisas 5–6 — PF/LA **[P]** (status @ `4556f9c`/`803902f`: PF-P0-01 medido, PF-P0-02 bloqueado; LA-P0-03 medido, LA-P1-03 gatilho disparado)
 
-- **PF-P0:** baseline criterion 5 hotspots + p99 (PF-P0-01) e dhat frame/drag/AX
-  (PF-P0-02) — sem isto, PF-P1-* não abre. **PF-P1:** cópias do frame
+- **PF-P0:** baseline 5 hotspots p50/p95/p99/p999 **medido @ `4556f9c`** (`PF-P0-01`:
+  [`PF-P0-BASELINE.md`](PF-P0-BASELINE.md); `jpeg_crop_encode` 1280×720 p50 12,28 ms,
+  `ax_prune` 5k p50 3,04 ms, `frame_encode` 1 MiB p50 21,41 µs); **PF-P0-02 (dhat) bloqueado**
+  (crate fora do cache offline, sem valgrind/heaptrack/perf; proxy de bytes retidos rotulado,
+  nunca chamado de dhat) — sem isto, PF-P1-* que depende de alocação não abre. **PF-P1:** cópias do frame
   (PF-P1-01..04), `opt-level=3` pacote quente (PF-P1-05), alocador global medido
   (PF-P1-06), layout AX/header (PF-P1-07), caps AX+RAII (PF-P1-08). **PF-P2:**
   SmallVec/FxHash/sha2-SHA-NI/zerocopy/rkyv/bumpalo/rtrb-memfd/io_uring — só com
   perfil/gatilho; ver `RESEARCH-ACTIONS.md` §6.
 - **LA-P0:** LA-P0-01 `outputSchema` **aplicado**, LA-P0-02 **auditado sem mudança**,
   LA-P0-04 **medido** (`tools/list` real 35/36/46/47) e LA-P0-05 **mantido** (`c00ac0f`);
-  resta LA-P0-03 (modelo-alvo+bench tokenizer S3; `maxTokens*4` continua). **LA-P1:** spikes `rmcp` S1 (LA-P1-01) e `rust-mcp-sdk` S2
-  (LA-P1-02, escolher ≤1), tokenizer real se erro >15% (LA-P1-03), `rstructor`
+  **LA-P0-03 medido @ `2a20502`** (corpus 12 páginas, alvo provisório `o200k`, mediana 92,30%,
+  erro `chars/4` 42,88% no AX; `maxTokens*4` continua até decisão do alvo). **LA-P1:** spikes `rmcp` S1 (LA-P1-01) e `rust-mcp-sdk` S2
+  (LA-P1-02, escolher ≤1), tokenizer real (LA-P1-03, **gatilho disparado** >15%, só com alvo decidido), `rstructor`
   harness derive (LA-P1-04), gateway só multi-provider+redação (LA-P1-05), fuzz
   prompt-injection S5 (LA-P1-06). **LA-P2:** nunca Candle/mistral no browser,
   nunca furar P6-03/trocar default/cache semântico/chave em contexto, nada sobre
