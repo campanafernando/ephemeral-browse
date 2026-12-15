@@ -1,6 +1,7 @@
 //! Rowser tools, behind `OPENCODE_BROWSER_ROWSER_TOOLS`: Raptor lifecycle (`spawn_raptor`/`destroy_raptor`),
-//! AX-tree perception (`ax_snapshot`), encrypted session imprints (`imprint_save`/`imprint_clone`), human flare
-//! (`request_flare`) and blind secret fill delegation (`vault_fill`). Off by default; `crate::tools::tools()`
+//! AX-tree perception (`ax_snapshot`), element actions by AX ref/backend node id (`act`), encrypted session
+//! imprints (`imprint_save`/`imprint_clone`), human flare (`request_flare`) and blind secret fill delegation
+//! (`vault_fill`). Off by default; `crate::tools::tools()`
 //! only adds them when [rowse_enabled] holds.
 //!
 //! Secrets never leave a tool here: imprint plaintext exists only between capture/decrypt and the cipher (in
@@ -15,7 +16,7 @@ use anyhow::{Context, anyhow, bail};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
-use browse_core::{TabDriver, TabOptions, Tool, ToolContext, ToolOutput, ToolSpec};
+use browse_core::{KeyEvent, Modifiers, MouseButton, PointerEvent, TabDriver, TabOptions, Tool, ToolContext, ToolOutput, ToolSpec};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
 use serde::{Deserialize, Serialize};
@@ -841,11 +842,1633 @@ impl Tool for AxSnapshotTool {
         }
         let driver = protocol_driver(&ctx, tab).await?;
         let result = collect_ax(&*driver, &opts).await?;
+        // Seed the act ref cache: `act` resolves an `eN` ref only against the last ax_snapshot of its tab.
+        let document = driver.frames().await.ok().and_then(|frames| frames.first().map(|frame| frame.document.0));
+        store_ax_refs(tab, &result, document);
         Ok(if opts.mode == "ax" {
             json_output(render_ax_json(&result))
         } else {
             ToolOutput::text(render_ax_compact(&result))
         })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Act by AX ref / backendNodeId
+//
+// `act` is the Rowser composite over the granular page tools (click/fill/type/press/select/hover/scroll), but
+// its target is never a CSS selector: a caller names the element by the `backend_node_id` an ax_snapshot
+// reported, or by that snapshot's `ref` (`eN`), resolved through the per-tab cache below. No CSS is ever
+// derived from a page name/id/label, and no caller JavaScript is accepted: the only scripts sent are the fixed
+// function declarations in this section, run with `Runtime.callFunctionOn` on an isolated-world handle of the
+// target node, with caller text passed as CDP arguments (never spliced into a declaration). Input itself goes
+// through the driver's trusted pointer/key/insert pipeline, like the granular tools.
+// Text typed by `act` fill/type is plain caller text (the caller already knows it); it is never echoed in the
+// result or in errors. Secrets keep their blind path: `vault_fill`/`fill_secret` (and `vault_totp`) stay the
+// only secret fills, and `act` registers nothing in the tab's secret registry, exactly like granular `fill`.
+
+/// One tab's last ax_snapshot refs: `ref -> (backend_node_id, role)`, plus the main document they were minted
+/// in. A new ax_snapshot replaces the map wholesale; a document change retires it (checked at act time).
+#[derive(Debug, Clone)]
+struct AxRefCache {
+    generation: u64,
+    document: Option<u64>,
+    refs: HashMap<String, (i64, String)>,
+}
+
+static AX_REF_CACHE: OnceLock<Mutex<HashMap<i64, AxRefCache>>> = OnceLock::new();
+
+fn ax_ref_cache() -> &'static Mutex<HashMap<i64, AxRefCache>> {
+    AX_REF_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Replaces tab `tab`'s ref cache with `result`'s refs (nodes without a backend id cannot be acted on and are
+/// not cached), stamped with the snapshot's main document when the driver could name one.
+fn store_ax_refs(tab: i64, result: &AxResult, document: Option<u64>) {
+    let refs: HashMap<String, (i64, String)> = result
+        .nodes
+        .iter()
+        .filter_map(|node| {
+            node.backend_node_id
+                .map(|backend| (node.reference.clone(), (backend, node.role.clone())))
+        })
+        .collect();
+    let mut cache = ax_ref_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let generation = cache
+        .get(&tab)
+        .map(|entry| entry.generation + 1)
+        .unwrap_or(1);
+    cache.insert(
+        tab,
+        AxRefCache {
+            generation,
+            document,
+            refs,
+        },
+    );
+}
+
+/// The backend id (and role) `reference` stood for in tab `tab`'s last ax_snapshot, or why it cannot be used.
+fn lookup_ax_ref(tab: i64, reference: &str) -> anyhow::Result<(i64, String, Option<u64>)> {
+    let cache = ax_ref_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let entry = cache.get(&tab).ok_or_else(|| {
+        anyhow!("Unknown ax ref {reference} for tab {tab}: no ax_snapshot has run for this tab in this relay; call ax_snapshot first, then act on one of its refs or backend_node_id values")
+    })?;
+    entry
+        .refs
+        .get(reference)
+        .map(|(backend, role)| (*backend, role.clone(), entry.document))
+        .ok_or_else(|| anyhow!("Unknown ax ref {reference} for tab {tab}: the last ax_snapshot for this tab has no such ref (it may have been truncated or replaced by a newer snapshot); call ax_snapshot again"))
+}
+
+/// Drops tab `tab`'s ref cache (its refs are stale after a page change).
+fn clear_ax_refs(tab: i64) {
+    ax_ref_cache()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .remove(&tab);
+}
+
+/// The `act` sub-actions; `dblclick` is a click with count 2, `setValue` and `key` are aliases.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActKind {
+    Click,
+    DoubleClick,
+    Fill,
+    Type,
+    Press,
+    Hover,
+    Select,
+    Scroll,
+    ScrollIntoView,
+    Focus,
+}
+
+impl ActKind {
+    fn canonical(self) -> &'static str {
+        match self {
+            ActKind::Click => "click",
+            ActKind::DoubleClick => "dblclick",
+            ActKind::Fill => "fill",
+            ActKind::Type => "type",
+            ActKind::Press => "press",
+            ActKind::Hover => "hover",
+            ActKind::Select => "select",
+            ActKind::Scroll => "scroll",
+            ActKind::ScrollIntoView => "scrollIntoView",
+            ActKind::Focus => "focus",
+        }
+    }
+
+    /// The granular tool whose lease/read-only gating `act` inherits for this sub-action. (`act` itself is not
+    /// in the relay's lease lists yet, so the check runs under the sub-action's name: same refusal, same gate.)
+    fn granular(self) -> &'static str {
+        match self {
+            ActKind::Click | ActKind::DoubleClick => "click",
+            ActKind::Fill => "fill",
+            ActKind::Type => "type",
+            ActKind::Press | ActKind::Focus => "press",
+            ActKind::Hover => "hover",
+            ActKind::Select => "select",
+            ActKind::Scroll | ActKind::ScrollIntoView => "scroll",
+        }
+    }
+
+    /// Granular `scroll` may run on a read-only tab (wheel-only input); every other sub-action may not.
+    fn allow_read_only(self) -> bool {
+        matches!(self, ActKind::Scroll | ActKind::ScrollIntoView)
+    }
+}
+
+fn parse_act_action(args: &Value) -> anyhow::Result<ActKind> {
+    let action = string(args, "action").ok_or_else(|| anyhow!("act needs an action: click, dblclick, fill, type, press, hover, select, scroll, scrollIntoView or focus"))?;
+    let normalized: String = action
+        .chars()
+        .filter(|c| *c != '-' && *c != '_')
+        .collect::<String>()
+        .to_ascii_lowercase();
+    match normalized.as_str() {
+        "click" => Ok(ActKind::Click),
+        "dblclick" | "doubleclick" => Ok(ActKind::DoubleClick),
+        "fill" | "setvalue" => Ok(ActKind::Fill),
+        "type" => Ok(ActKind::Type),
+        "press" | "key" | "keypress" => Ok(ActKind::Press),
+        "hover" => Ok(ActKind::Hover),
+        "select" => Ok(ActKind::Select),
+        "scroll" => Ok(ActKind::Scroll),
+        "scrollintoview" => Ok(ActKind::ScrollIntoView),
+        "focus" => Ok(ActKind::Focus),
+        _ => bail!(
+            "Unknown act action {action:?}; use click, dblclick, fill, type, press, hover, select, scroll, scrollIntoView or focus"
+        ),
+    }
+}
+
+/// Refuses the targeting/input shapes `act` deliberately does not take: a CSS `selector`, a raw `expression`
+/// (JS), or bare `x`/`y` coordinates. Targets are an ax_snapshot `ref` or a `backend_node_id`, never derived
+/// from page text; `null` values (as in the contract's example args) are ignored.
+fn act_refusals(args: &Value) -> anyhow::Result<()> {
+    for key in ["selector", "expression"] {
+        if args.get(key).is_some_and(|value| !value.is_null()) {
+            bail!(
+                "act does not take a `{key}`: target by an ax_snapshot `ref` (like \"e12\") or by `backend_node_id`, never by CSS or a JavaScript expression"
+            );
+        }
+    }
+    if ["x", "y"]
+        .iter()
+        .any(|key| args.get(key).is_some_and(Value::is_number))
+    {
+        bail!(
+            "act does not take bare x/y coordinates: target by an ax_snapshot `ref` (like \"e12\") or by `backend_node_id` (an optional `position` offsets the click inside the target element)"
+        );
+    }
+    Ok(())
+}
+
+/// The `backendNodeId`/`backend_node_id` argument when present: a positive whole number (or its digit string).
+fn backend_node_arg(args: &Value) -> anyhow::Result<Option<i64>> {
+    for key in ["backendNodeId", "backend_node_id"] {
+        match args.get(key) {
+            None | Some(Value::Null) => {}
+            Some(Value::Number(number)) => {
+                return match number.as_i64().filter(|id| *id > 0) {
+                    Some(id) => Ok(Some(id)),
+                    None => bail!(
+                        "{key} must be a positive whole number (a backend node id from ax_snapshot)"
+                    ),
+                };
+            }
+            Some(Value::String(text)) => {
+                let text = text.trim();
+                return match text.parse::<i64>().ok().filter(|id| *id > 0) {
+                    Some(id) => Ok(Some(id)),
+                    None => bail!(
+                        "{key} must be a positive whole number (a backend node id from ax_snapshot)"
+                    ),
+                };
+            }
+            Some(other) => bail!(
+                "{key} must be a positive whole number (a backend node id from ax_snapshot), not {other}"
+            ),
+        }
+    }
+    Ok(None)
+}
+
+/// The ax_snapshot ref argument (`ref`, or `target_ref` as in `vault_fill`), `@` stripped, when present.
+fn act_ref_arg(args: &Value) -> Option<String> {
+    for key in ["ref", "target_ref"] {
+        if let Some(text) = args
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|text| !text.is_empty())
+        {
+            return Some(text.strip_prefix('@').unwrap_or(text).to_string());
+        }
+    }
+    None
+}
+
+/// Whether `reference` looks like an ax_snapshot ref (`e12`).
+fn is_ax_ref(reference: &str) -> bool {
+    reference.len() > 1
+        && reference.starts_with('e')
+        && reference[1..].chars().all(|c| c.is_ascii_digit())
+}
+
+/// An act target after resolution and the detached recheck: the node DOM.describeNode still reports today.
+struct ActTarget {
+    backend_node_id: i64,
+    reference: Option<String>,
+    label: String,
+    node_name: String,
+    attributes: HashMap<String, String>,
+}
+
+/// Resolves the target (ref cache and/or direct backend id; both must agree when both are given), rechecks
+/// that the node is still attached via `DOM.describeNode`, and reads its attributes. A ref whose snapshot was
+/// minted in a different main document is stale and retired here, before anything is dispatched.
+async fn resolve_act_target(
+    driver: &dyn TabDriver,
+    tab: i64,
+    args: &Value,
+) -> anyhow::Result<ActTarget> {
+    let direct = backend_node_arg(args)?;
+    let reference = act_ref_arg(args);
+    let mut backend = direct;
+    if let Some(reference) = &reference {
+        if !is_ax_ref(reference) {
+            bail!(
+                "act ref {reference:?} doesn't look like an ax_snapshot ref (like \"e12\"); target by an ax_snapshot ref or a backend_node_id, never by CSS, name or id from the page"
+            );
+        }
+        let (cached, _cached_role, cached_document) = lookup_ax_ref(tab, reference)?;
+        if let Some(document) = cached_document
+            && let Some(current) = driver
+                .frames()
+                .await
+                .ok()
+                .and_then(|frames| frames.first().map(|frame| frame.document.0))
+            && current != document
+        {
+            clear_ax_refs(tab);
+            bail!(
+                "ax ref {reference} is stale: the page changed (a new document) since the ax_snapshot that minted it; call ax_snapshot again"
+            );
+        }
+        match backend {
+            Some(given) if given != cached => {
+                bail!(
+                    "act ref {reference} and backend_node_id {given} disagree (that ref now stands for backend node {cached}); call ax_snapshot again and pass one consistent target"
+                )
+            }
+            _ => {
+                backend = Some(cached);
+            }
+        }
+    }
+    let backend = backend.ok_or_else(|| anyhow!("act needs a target: an ax_snapshot `ref` (like \"e12\") or a `backend_node_id` from ax_snapshot"))?;
+    let label = reference
+        .clone()
+        .unwrap_or_else(|| format!("backendNodeId {backend}"));
+    let (node_name, attributes) = describe_act_node(driver, backend, &label).await?;
+    Ok(ActTarget {
+        backend_node_id: backend,
+        reference,
+        label,
+        node_name,
+        attributes,
+    })
+}
+
+/// `DOM.describeNode` for `backend`: the detached/TOCTOU recheck. A node that is gone, was replaced, or is not
+/// an element fails here, before any input is dispatched.
+async fn describe_act_node(
+    driver: &dyn TabDriver,
+    backend: i64,
+    label: &str,
+) -> anyhow::Result<(String, HashMap<String, String>)> {
+    let stale = |reason: String| {
+        anyhow!(
+            "act target {label} (backendNodeId {backend}) is stale or detached: {reason}; call ax_snapshot again for fresh refs"
+        )
+    };
+    let described = driver
+        .protocol_send("DOM.describeNode", json!({ "backendNodeId": backend }))
+        .await
+        .map_err(|error| stale(format!("DOM.describeNode failed ({error})")))?;
+    let node = described
+        .get("node")
+        .ok_or_else(|| stale("the browser described no node".into()))?;
+    if let Some(reported) = node.get("backendNodeId").and_then(Value::as_i64)
+        && reported != backend
+    {
+        return Err(stale(format!(
+            "the browser now reports backend node {reported} for it"
+        )));
+    }
+    if let Some(node_type) = node.get("nodeType").and_then(Value::as_i64)
+        && node_type != 1
+    {
+        bail!(
+            "act target {label} (backendNodeId {backend}) is not an element node (nodeType {node_type}); act needs the element's backend_node_id from ax_snapshot"
+        );
+    }
+    let node_name = node
+        .get("nodeName")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let mut attributes = parse_attributes(node.get("attributes"));
+    if attributes.is_empty()
+        && let Ok(result) = driver
+            .protocol_send("DOM.getAttributes", json!({ "backendNodeId": backend }))
+            .await
+    {
+        attributes = parse_attributes(result.get("attributes"));
+    }
+    Ok((node_name, attributes))
+}
+
+/// A CDP attribute list (`[name, value, name, value, ...]`) as a lowercase-name map.
+fn parse_attributes(value: Option<&Value>) -> HashMap<String, String> {
+    let mut out = HashMap::new();
+    if let Some(items) = value.and_then(Value::as_array) {
+        let mut index = 0;
+        while index + 1 < items.len() {
+            if let (Some(name), Some(value)) = (items[index].as_str(), items[index + 1].as_str()) {
+                out.insert(name.to_ascii_lowercase(), value.to_string());
+            }
+            index += 2;
+        }
+    }
+    out
+}
+
+/// Whether the target's attributes disable it (`disabled`, or `aria-disabled="true"`).
+fn act_disabled(target: &ActTarget) -> bool {
+    target.attributes.contains_key("disabled")
+        || target
+            .attributes
+            .get("aria-disabled")
+            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+}
+
+/// The point to send pointer input to: the center of `bounds`, or `position` offset from its top-left corner.
+/// A zero-area or missing box has no point.
+fn bounds_point(bounds: &Value, position: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    let x = bounds.get("x").and_then(Value::as_f64)?;
+    let y = bounds.get("y").and_then(Value::as_f64)?;
+    let width = bounds.get("width").and_then(Value::as_f64)?;
+    let height = bounds.get("height").and_then(Value::as_f64)?;
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    Some(match position {
+        Some((dx, dy)) => (x + dx, y + dy),
+        None => (x + width / 2.0, y + height / 2.0),
+    })
+}
+
+fn position_arg(args: &Value) -> Option<(f64, f64)> {
+    let position = args.get("position")?;
+    Some((position.get("x")?.as_f64()?, position.get("y")?.as_f64()?))
+}
+
+/// Runs one fixed `functionDeclaration` on the target element in an isolated world and returns its value.
+/// The declaration is always a literal from this module; `arguments` travel as CDP values, never as source.
+async fn act_call_on_node(
+    driver: &dyn TabDriver,
+    target: &ActTarget,
+    declaration: &str,
+    arguments: Vec<Value>,
+) -> anyhow::Result<Value> {
+    let stale = |reason: String| {
+        anyhow!(
+            "act target {} (backendNodeId {}) is stale or detached: {reason}; call ax_snapshot again for fresh refs",
+            target.label,
+            target.backend_node_id
+        )
+    };
+    let frame_id = driver
+        .frames()
+        .await
+        .ok()
+        .and_then(|frames| frames.first().map(|frame| frame.id.as_str().to_string()))
+        .ok_or_else(|| stale("the driver could not name the main frame".into()))?;
+    let created = driver
+        .protocol_send(
+            "Page.createIsolatedWorld",
+            json!({ "frameId": frame_id, "worldName": "__rowse_act", "grantUniveralAccess": true }),
+        )
+        .await
+        .map_err(|error| stale(format!("no isolated world could be created ({error})")))?;
+    let context_id = created
+        .get("executionContextId")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| stale("the browser created no isolated world".into()))?;
+    let resolved = driver
+        .protocol_send(
+            "DOM.resolveNode",
+            json!({ "backendNodeId": target.backend_node_id, "executionContextId": context_id }),
+        )
+        .await
+        .map_err(|error| stale(format!("DOM.resolveNode failed ({error})")))?;
+    let object_id = resolved
+        .get("object")
+        .and_then(|object| object.get("objectId"))
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| stale("the browser could not resolve the node".into()))?
+        .to_string();
+    let called = driver
+        .protocol_send(
+            "Runtime.callFunctionOn",
+            json!({
+                "objectId": object_id,
+                "functionDeclaration": declaration,
+                "arguments": arguments.into_iter().map(|value| json!({ "value": value })).collect::<Vec<_>>(),
+                "returnByValue": true,
+                "awaitPromise": false,
+            }),
+        )
+        .await
+        .map_err(|error| stale(format!("Runtime.callFunctionOn failed ({error})")))?;
+    let _ = driver
+        .protocol_send("Runtime.releaseObject", json!({ "objectId": object_id }))
+        .await;
+    if called
+        .get("exceptionDetails")
+        .is_some_and(|details| !details.is_null())
+    {
+        bail!(
+            "act target {} (backendNodeId {}) errored in the page while acting on it; the node may have detached or its page APIs may be unavailable",
+            target.label,
+            target.backend_node_id
+        );
+    }
+    Ok(called
+        .get("result")
+        .and_then(|result| result.get("value"))
+        .cloned()
+        .unwrap_or(Value::Null))
+}
+
+const ACT_SCROLL_DECLARATION: &str = "function() { /*rowse-act-scroll*/ if (this.scrollIntoView) this.scrollIntoView({block:\"center\", inline:\"center\"}); return true; }";
+const ACT_FOCUS_DECLARATION: &str = "function() { /*rowse-act-focus*/ if (this.focus) this.focus(); return !!(this.ownerDocument && this.ownerDocument.activeElement === this); }";
+const ACT_PROBE_DECLARATION: &str = "function() { /*rowse-act-probe*/ return { \
+    tag: this.tagName ? String(this.tagName).toUpperCase() : \"\", \
+    type: String(this.getAttribute ? (this.getAttribute(\"type\") || \"\") : \"\").toLowerCase(), \
+    disabled: this.disabled === true, \
+    readOnly: this.readOnly === true, \
+    editable: this.isContentEditable === true || this.tagName === \"INPUT\" || this.tagName === \"TEXTAREA\", \
+    checked: this.checked === true, \
+    multiple: this.multiple === true }; }";
+const ACT_CHECKED_DECLARATION: &str =
+    "function() { /*rowse-act-checked*/ return this.checked === true; }";
+const ACT_VERIFY_DECLARATION: &str = "function(expected) { /*rowse-act-verify*/ if (\"value\" in this) return String(this.value) === expected; return this.textContent === expected; }";
+const ACT_SELECT_DECLARATION: &str = "function(spec) { /*rowse-act-select*/ \
+    if (!this || this.tagName !== \"SELECT\") return { status: \"notselect\", selected: [], options: [] }; \
+    var wanted = spec.wanted; var by = spec.by; \
+    var norm = function(s) { return String(s == null ? \"\" : s).replace(/\\s+/g, \" \").trim(); }; \
+    var options = []; var i; for (i = 0; i < this.options.length; i++) { var o = this.options[i]; options.push({ value: o.value, label: o.label, disabled: o.disabled === true }); } \
+    var matches = function(option, index) { \
+        if (by === \"index\") return wanted.indexOf(index) !== -1; \
+        if (by === \"value\") return wanted.some(function(w) { return String(option.value) === String(w); }); \
+        if (by === \"label\") return wanted.some(function(w) { return norm(option.label) === norm(w); }); \
+        return wanted.some(function(w) { return String(option.value) === String(w) || norm(option.label) === norm(w); }); }; \
+    var hits = []; for (i = 0; i < this.options.length; i++) if (matches(this.options[i], i)) hits.push(i); \
+    var covered = function(w) { for (var j = 0; j < this.options.length; j++) { var oo = this.options[j]; \
+        var hit = by === \"index\" ? j === w : by === \"value\" ? String(oo.value) === String(w) : by === \"label\" ? norm(oo.label) === norm(w) : (String(oo.value) === String(w) || norm(oo.label) === norm(w)); \
+        if (hit) return true; } return false; }.bind(this); \
+    if (wanted.some(function(w) { return !covered(w); })) return { status: \"missing\", selected: [], options: options }; \
+    if (hits.some(function(idx) { return this.options[idx].disabled; }.bind(this))) return { status: \"disabled\", selected: [], options: options }; \
+    if (this.multiple) { for (i = 0; i < this.options.length; i++) this.options[i].selected = hits.indexOf(i) !== -1; } \
+    else this.selectedIndex = hits[0]; \
+    this.dispatchEvent(new Event(\"input\", { bubbles: true })); \
+    this.dispatchEvent(new Event(\"change\", { bubbles: true })); \
+    var selected = []; for (i = 0; i < this.selectedOptions.length; i++) selected.push(this.selectedOptions[i].value); \
+    return { status: \"ok\", selected: selected, options: options }; }";
+
+/// What the isolated-world probe says about the target (never a field value).
+struct ActProbe {
+    tag: String,
+    input_type: String,
+    disabled: bool,
+    read_only: bool,
+    editable: bool,
+    checked: bool,
+}
+
+async fn act_probe(driver: &dyn TabDriver, target: &ActTarget) -> anyhow::Result<ActProbe> {
+    let value = act_call_on_node(driver, target, ACT_PROBE_DECLARATION, Vec::new()).await?;
+    let text = |key: &str| {
+        value
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    Ok(ActProbe {
+        tag: {
+            let tag = text("tag");
+            if tag.is_empty() {
+                target.node_name.clone()
+            } else {
+                tag
+            }
+        },
+        input_type: text("type").to_ascii_lowercase(),
+        disabled: value
+            .get("disabled")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || act_disabled(target),
+        read_only: value
+            .get("readOnly")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || target.attributes.contains_key("readonly"),
+        editable: value
+            .get("editable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+            || target
+                .attributes
+                .get("contenteditable")
+                .is_some_and(|value| !value.eq_ignore_ascii_case("false")),
+        checked: value
+            .get("checked")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+/// Scrolls the target into view (its own call, so a detached node fails here rather than at dispatch).
+async fn act_scroll_into_view(driver: &dyn TabDriver, target: &ActTarget) -> anyhow::Result<()> {
+    act_call_on_node(driver, target, ACT_SCROLL_DECLARATION, Vec::new()).await?;
+    Ok(())
+}
+
+/// Focuses the target and reports whether it now holds focus.
+async fn act_focus(driver: &dyn TabDriver, target: &ActTarget) -> anyhow::Result<bool> {
+    let value = act_call_on_node(driver, target, ACT_FOCUS_DECLARATION, Vec::new()).await?;
+    Ok(value.as_bool().unwrap_or(false))
+}
+
+/// The target's box point after scrolling it into view (fresh bounds: layout may have moved).
+async fn act_point(
+    driver: &dyn TabDriver,
+    target: &ActTarget,
+    position: Option<(f64, f64)>,
+) -> anyhow::Result<(f64, f64)> {
+    act_scroll_into_view(driver, target).await?;
+    let bounds = ax_bounds(driver, target.backend_node_id).await;
+    bounds
+        .as_ref()
+        .and_then(|bounds| bounds_point(bounds, position))
+        .ok_or_else(|| anyhow!("{} has no visible box to act on (backendNodeId {}); it may be hidden or detached, so no input was sent", target.label, target.backend_node_id))
+}
+
+/// Clicks the target `count` times at its (fresh) center/`position`, with `button` and held `modifiers`.
+async fn act_click(
+    driver: &dyn TabDriver,
+    target: &ActTarget,
+    button: &str,
+    count: i64,
+    modifiers: Modifiers,
+    position: Option<(f64, f64)>,
+) -> anyhow::Result<()> {
+    let (x, y) = act_point(driver, target, position).await?;
+    let mouse = MouseButton::from_name(button).unwrap_or(MouseButton::Left);
+    driver
+        .pointer(PointerEvent::Move { x, y, modifiers })
+        .await
+        .map_err(|error| {
+            anyhow!(
+                "act could not move the pointer to {}: {error}",
+                target.label
+            )
+        })?;
+    for n in 1..=count.max(1) {
+        driver
+            .pointer(PointerEvent::Down {
+                x,
+                y,
+                button: mouse,
+                click_count: n as u32,
+                modifiers,
+            })
+            .await
+            .map_err(|error| anyhow!("act could not click {}: {error}", target.label))?;
+        driver
+            .pointer(PointerEvent::Up {
+                x,
+                y,
+                button: mouse,
+                click_count: n as u32,
+                modifiers,
+            })
+            .await
+            .map_err(|error| anyhow!("act could not click {}: {error}", target.label))?;
+    }
+    Ok(())
+}
+
+// --- Keys: a small mirror of browse-page's US-layout definitions (that crate is only a dev-dependency here).
+
+/// A key definition: DOM `key`/`code`/`text` for one named or single-character key.
+#[derive(Debug, Clone)]
+struct ActKeyDef {
+    key: String,
+    code: String,
+    text: String,
+}
+
+fn act_def(key: &str, code: &str, text: &str) -> ActKeyDef {
+    ActKeyDef {
+        key: key.into(),
+        code: code.into(),
+        text: text.into(),
+    }
+}
+
+fn act_key_definition(name: &str) -> Option<ActKeyDef> {
+    let named = match name {
+        "Enter" | "Return" => Some(act_def("Enter", "Enter", "\r")),
+        "Tab" => Some(act_def("Tab", "Tab", "")),
+        "Backspace" => Some(act_def("Backspace", "Backspace", "")),
+        "Escape" | "Esc" => Some(act_def("Escape", "Escape", "")),
+        "Delete" => Some(act_def("Delete", "Delete", "")),
+        "Insert" => Some(act_def("Insert", "Insert", "")),
+        "Home" => Some(act_def("Home", "Home", "")),
+        "End" => Some(act_def("End", "End", "")),
+        "PageUp" => Some(act_def("PageUp", "PageUp", "")),
+        "PageDown" => Some(act_def("PageDown", "PageDown", "")),
+        "ArrowLeft" => Some(act_def("ArrowLeft", "ArrowLeft", "")),
+        "ArrowUp" => Some(act_def("ArrowUp", "ArrowUp", "")),
+        "ArrowRight" => Some(act_def("ArrowRight", "ArrowRight", "")),
+        "ArrowDown" => Some(act_def("ArrowDown", "ArrowDown", "")),
+        "Space" | " " => Some(act_def(" ", "Space", " ")),
+        "CapsLock" => Some(act_def("CapsLock", "CapsLock", "")),
+        "ContextMenu" => Some(act_def("ContextMenu", "ContextMenu", "")),
+        "Shift" => Some(act_def("Shift", "ShiftLeft", "")),
+        "Control" => Some(act_def("Control", "ControlLeft", "")),
+        "Alt" => Some(act_def("Alt", "AltLeft", "")),
+        "Meta" => Some(act_def("Meta", "MetaLeft", "")),
+        _ => None,
+    };
+    if named.is_some() {
+        return named;
+    }
+    if let Some(number) = name.strip_prefix('F').and_then(|n| n.parse::<i64>().ok())
+        && (1..=12).contains(&number)
+    {
+        return Some(act_def(name, name, ""));
+    }
+    if let Some(rest) = name.strip_prefix("Key")
+        && rest.len() == 1
+        && rest.chars().all(|c| c.is_ascii_uppercase())
+    {
+        return act_key_definition(&rest.to_ascii_lowercase());
+    }
+    if let Some(rest) = name.strip_prefix("Digit")
+        && rest.len() == 1
+        && rest.chars().all(|c| c.is_ascii_digit())
+    {
+        return act_key_definition(rest);
+    }
+    let mut chars = name.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    act_char_definition(c).map(|(def, _)| def)
+}
+
+/// The key for a typed character and whether it needs Shift held.
+fn act_char_definition(c: char) -> Option<(ActKeyDef, bool)> {
+    let s = c.to_string();
+    if c.is_ascii_lowercase() {
+        let upper = c.to_ascii_uppercase();
+        return Some((act_def(&s, &format!("Key{upper}"), &s), false));
+    }
+    if c.is_ascii_uppercase() {
+        return Some((act_def(&s, &format!("Key{c}"), &s), true));
+    }
+    if c.is_ascii_digit() {
+        return Some((act_def(&s, &format!("Digit{c}"), &s), false));
+    }
+    let shifted_digits = [
+        (')', '0'),
+        ('!', '1'),
+        ('@', '2'),
+        ('#', '3'),
+        ('$', '4'),
+        ('%', '5'),
+        ('^', '6'),
+        ('&', '7'),
+        ('*', '8'),
+        ('(', '9'),
+    ];
+    if let Some((_, digit)) = shifted_digits.iter().find(|(symbol, _)| *symbol == c) {
+        return Some((act_def(&s, &format!("Digit{digit}"), &s), true));
+    }
+    let punctuation: [(char, char, &str); 11] = [
+        ('`', '~', "Backquote"),
+        ('-', '_', "Minus"),
+        ('=', '+', "Equal"),
+        ('[', '{', "BracketLeft"),
+        (']', '}', "BracketRight"),
+        ('\\', '|', "Backslash"),
+        (';', ':', "Semicolon"),
+        ('\'', '"', "Quote"),
+        (',', '<', "Comma"),
+        ('.', '>', "Period"),
+        ('/', '?', "Slash"),
+    ];
+    for (plain, shifted, code) in punctuation {
+        if c == plain {
+            return Some((act_def(&s, code, &s), false));
+        }
+        if c == shifted {
+            return Some((act_def(&s, code, &s), true));
+        }
+    }
+    match c {
+        ' ' => Some((act_def(" ", "Space", " "), false)),
+        '\n' | '\r' => Some((act_def("Enter", "Enter", "\r"), false)),
+        '\t' => Some((act_def("Tab", "Tab", ""), false)),
+        _ => None,
+    }
+}
+
+fn act_modifier_flag(key: &str) -> Modifiers {
+    match key {
+        "Alt" => Modifiers::ALT,
+        "Control" => Modifiers::CONTROL,
+        "Meta" => Modifiers::META,
+        "Shift" => Modifiers::SHIFT,
+        _ => Modifiers::NONE,
+    }
+}
+
+/// Splits "Control+Shift+K" into modifiers and the key, like the granular press tool ("Shift++" keeps "+").
+fn parse_act_combo(combo: &str) -> anyhow::Result<(Vec<String>, String)> {
+    let combo = combo.trim();
+    if combo.is_empty() {
+        bail!("Empty key");
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut current = String::new();
+    for c in combo.chars() {
+        if c == '+' && !current.is_empty() {
+            parts.push(std::mem::take(&mut current));
+        } else {
+            current.push(c);
+        }
+    }
+    if !current.is_empty() {
+        parts.push(current);
+    }
+    let key = parts.pop().ok_or_else(|| anyhow!("Empty key"))?;
+    let mut modifiers = Vec::new();
+    for part in parts {
+        let name = match part.as_str() {
+            "ControlOrMeta" | "CmdOrCtrl" => "Control",
+            "Ctrl" => "Control",
+            "Cmd" | "Command" | "Super" => "Meta",
+            "Option" => "Alt",
+            other => other,
+        };
+        if act_modifier_flag(name) == Modifiers::NONE {
+            bail!(
+                "Unknown modifier {part:?} in {combo:?}; use Shift, Control, Alt, Meta or ControlOrMeta"
+            );
+        }
+        modifiers.push(name.to_string());
+    }
+    if act_key_definition(&key).is_none() {
+        let mut chars = key.chars();
+        let single_char = chars.next().is_some() && chars.next().is_none();
+        if !single_char {
+            bail!(
+                "Unknown key {key:?}. Use a character, or a name such as Enter, Tab, Escape, Backspace, ArrowDown, PageDown, F5"
+            );
+        }
+    }
+    Ok((modifiers, key))
+}
+
+async fn act_key_send(
+    driver: &dyn TabDriver,
+    def: &ActKeyDef,
+    down: bool,
+    modifiers: Modifiers,
+) -> anyhow::Result<()> {
+    driver
+        .key(KeyEvent {
+            down,
+            key: def.key.clone(),
+            code: def.code.clone(),
+            text: if down {
+                def.text.clone()
+            } else {
+                String::new()
+            },
+            modifiers,
+            mac: false,
+        })
+        .await
+        .map_err(|error| anyhow!("act could not send key {}: {error}", def.key))
+}
+
+/// Presses one combo (modifiers down, key down/up, modifiers up): the granular press semantics, without pacing.
+async fn act_press_combo(driver: &dyn TabDriver, combo: &str) -> anyhow::Result<()> {
+    let mut chars = combo.chars();
+    if let (Some(c), None) = (chars.next(), chars.next())
+        && act_char_definition(c).is_none()
+        && act_key_definition(combo).is_none()
+    {
+        return driver
+            .insert_text(combo)
+            .await
+            .map_err(|error| anyhow!("act could not type text: {error}"));
+    }
+    let (modifiers, key) = parse_act_combo(combo)?;
+    let mut held: Vec<ActKeyDef> = Vec::new();
+    let mut mask = Modifiers::NONE;
+    for name in &modifiers {
+        let def = act_key_definition(name).expect("parse_act_combo validated the modifier");
+        mask.insert(act_modifier_flag(name));
+        act_key_send(driver, &def, true, mask).await?;
+        held.push(def);
+    }
+    let mut def = act_key_definition(&key).expect("parse_act_combo validated the key");
+    if mask.contains(Modifiers::SHIFT)
+        && def.key.chars().count() == 1
+        && def
+            .key
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase())
+    {
+        let upper = def.key.to_ascii_uppercase();
+        def.key = upper.clone();
+        def.text = upper;
+    }
+    let mut outcome = act_key_send(driver, &def, true, mask).await;
+    if outcome.is_ok() {
+        // Released below, after recording the outcome, mirroring the granular press.
+        outcome = act_key_send(driver, &def, false, mask).await;
+    }
+    for held_def in held.iter().rev() {
+        mask.remove(act_modifier_flag(&held_def.key));
+        let _ = act_key_send(driver, held_def, false, mask).await;
+    }
+    outcome
+}
+
+/// Types text key by key (Shift held per shifted character; characters with no US key go through insert_text).
+async fn act_type_text(driver: &dyn TabDriver, text: &str, delay_ms: f64) -> anyhow::Result<()> {
+    for c in text.chars() {
+        match act_char_definition(c) {
+            Some((def, needs_shift)) => {
+                let shift = act_key_definition("Shift").expect("a static definition");
+                if needs_shift {
+                    act_key_send(driver, &shift, true, Modifiers::SHIFT).await?;
+                }
+                let mask = if needs_shift {
+                    Modifiers::SHIFT
+                } else {
+                    Modifiers::NONE
+                };
+                let mut outcome = act_key_send(driver, &def, true, mask).await;
+                if outcome.is_ok() {
+                    outcome = act_key_send(driver, &def, false, mask).await;
+                }
+                if needs_shift {
+                    let _ = act_key_send(driver, &shift, false, Modifiers::NONE).await;
+                }
+                outcome?;
+            }
+            None => {
+                driver
+                    .insert_text(&c.to_string())
+                    .await
+                    .map_err(|error| anyhow!("act could not type text: {error}"))?;
+            }
+        }
+        if delay_ms > 0.0 {
+            tokio::time::sleep(Duration::from_millis(delay_ms as u64)).await;
+        }
+    }
+    Ok(())
+}
+
+/// The click modifiers held during a click (`modifiers` arg), validated before any dispatch.
+fn act_modifiers(args: &Value) -> anyhow::Result<Modifiers> {
+    let mut modifiers = Modifiers::NONE;
+    let items = match args.get("modifiers") {
+        None | Some(Value::Null) => return Ok(modifiers),
+        Some(Value::Array(items)) => items.clone(),
+        Some(other) => bail!("modifiers must be an array of modifier names, not {other}"),
+    };
+    for item in &items {
+        let Some(name) = item.as_str() else {
+            bail!("modifiers must be an array of modifier names");
+        };
+        let canonical = match name {
+            "ControlOrMeta" | "CmdOrCtrl" | "Ctrl" => "Control",
+            "Cmd" | "Command" | "Super" => "Meta",
+            "Option" => "Alt",
+            other => other,
+        };
+        if act_modifier_flag(canonical) == Modifiers::NONE {
+            bail!("Unknown modifier {name:?}; use Shift, Control, Alt, Meta or ControlOrMeta");
+        }
+        modifiers.insert(act_modifier_flag(canonical));
+    }
+    Ok(modifiers)
+}
+
+/// Plain caller text for fill/type: `text` or `value` (string; number/bool as in granular fill). Never echoed.
+fn act_text(args: &Value) -> anyhow::Result<Option<String>> {
+    match args
+        .get("text")
+        .filter(|value| !value.is_null())
+        .or_else(|| args.get("value").filter(|value| !value.is_null()))
+    {
+        None => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(Value::Number(number)) => Ok(Some(number.to_string())),
+        Some(Value::Bool(flag)) => Ok(Some(flag.to_string())),
+        Some(_) => bail!("act text/value must be a string"),
+    }
+}
+
+/// The `checked` argument for a checkbox/radio fill, when present.
+fn act_checked_arg(args: &Value) -> anyhow::Result<Option<bool>> {
+    match args.get("checked") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(flag)) => Ok(Some(*flag)),
+        Some(_) => bail!("checked must be true or false"),
+    }
+}
+
+/// The select wanted list (`values` or `value`): strings/numbers kept as JSON for the page-side match.
+fn act_select_wanted(args: &Value) -> anyhow::Result<Vec<Value>> {
+    let wanted = match args
+        .get("values")
+        .filter(|value| !value.is_null())
+        .or_else(|| args.get("value").filter(|value| !value.is_null()))
+    {
+        Some(Value::String(text)) => vec![json!(text)],
+        Some(Value::Number(number)) => vec![json!(number)],
+        Some(Value::Array(items)) => {
+            for item in items {
+                if !item.is_string() && !item.is_number() {
+                    bail!("select values must be strings or numbers");
+                }
+            }
+            items.clone()
+        }
+        _ => bail!("act select needs values: the option values or labels to select"),
+    };
+    if wanted.is_empty() {
+        bail!("act select needs at least one value: the option values or labels to select");
+    }
+    Ok(wanted)
+}
+
+/// Runs the fixed select declaration on the target and turns its status into the granular select errors.
+async fn act_select_node(
+    driver: &dyn TabDriver,
+    target: &ActTarget,
+    by: &str,
+    wanted: Vec<Value>,
+) -> anyhow::Result<Value> {
+    let by = if matches!(by, "value" | "label" | "index") {
+        by.to_string()
+    } else {
+        "valueOrLabel".to_string()
+    };
+    let wanted: Vec<Value> = if by == "index" {
+        wanted
+            .into_iter()
+            .map(|value| {
+                match value
+                    .as_u64()
+                    .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+                {
+                    Some(index) => Ok(json!(index)),
+                    None => bail!("index values must be numbers"),
+                }
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?
+    } else {
+        wanted
+            .into_iter()
+            .map(|value| {
+                json!(
+                    value
+                        .as_str()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| value.to_string())
+                )
+            })
+            .collect()
+    };
+    let wanted_text: Vec<String> = wanted.iter().map(Value::to_string).collect();
+    let outcome = act_call_on_node(
+        driver,
+        target,
+        ACT_SELECT_DECLARATION,
+        vec![json!({ "by": by, "wanted": wanted })],
+    )
+    .await?;
+    match outcome.get("status").and_then(Value::as_str) {
+        Some("ok") => Ok(outcome.get("selected").cloned().unwrap_or(json!([]))),
+        Some("notselect") => bail!(
+            "{} is not a <select>; act select needs a select element (for a custom dropdown, click it and act on the option node)",
+            target.label
+        ),
+        Some("disabled") => bail!("The option is disabled"),
+        _ => {
+            let shown: Vec<String> = outcome
+                .get("options")
+                .and_then(Value::as_array)
+                .map(|options| {
+                    options
+                        .iter()
+                        .map(|option| {
+                            let (value, label) = (
+                                option["value"].as_str().unwrap_or(""),
+                                option["label"].as_str().unwrap_or(""),
+                            );
+                            let disabled = if option["disabled"] == true {
+                                " (disabled)"
+                            } else {
+                                ""
+                            };
+                            if value == label {
+                                format!("{label:?}{disabled}")
+                            } else {
+                                format!("{label:?} (value {value:?}){disabled}")
+                            }
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            if shown.is_empty() {
+                bail!(
+                    "No option matches {}; the select has no options",
+                    wanted_text.join(", ")
+                )
+            }
+            bail!(
+                "No option matches {}. Options: {}",
+                wanted_text.join(", "),
+                shown.join(", ")
+            )
+        }
+    }
+}
+
+/// The main document's scroll state after an act scroll (best-effort zeros when a driver cannot report it).
+async fn act_scroll_state(driver: &dyn TabDriver) -> Value {
+    let fallback = json!({ "x": 0.0, "y": 0.0, "height": 0.0, "clientHeight": 0.0 });
+    let Ok(result) = driver
+        .protocol_send(
+            "Runtime.evaluate",
+            json!({ "expression": "JSON.stringify({x:window.scrollX||0,y:window.scrollY||0,height:document.documentElement.scrollHeight,clientHeight:document.documentElement.clientHeight})", "returnByValue": true }),
+        )
+        .await
+    else {
+        return fallback;
+    };
+    let value = result.get("result").and_then(|value| {
+        value
+            .get("value")
+            .or_else(|| value.get("result").and_then(|inner| inner.get("value")))
+    });
+    match value {
+        Some(Value::String(text)) => serde_json::from_str::<Value>(text)
+            .ok()
+            .filter(Value::is_object)
+            .unwrap_or(fallback),
+        Some(value @ Value::Object(_)) => value.clone(),
+        _ => fallback,
+    }
+}
+
+/// The act arguments that are validated up front (before any dispatch), so a bad call is side-effect free.
+struct ActCall {
+    text: Option<String>,
+    checked: Option<bool>,
+    keys: Vec<String>,
+    count: u64,
+    button: String,
+    click_count: i64,
+    modifiers: Modifiers,
+    position: Option<(f64, f64)>,
+    force: bool,
+    submit: bool,
+    delay_ms: f64,
+    delta_x: f64,
+    delta_y: f64,
+    to: Option<String>,
+    select_by: String,
+    select_wanted: Vec<Value>,
+}
+
+fn parse_act_call(kind: ActKind, args: &Value) -> anyhow::Result<ActCall> {
+    let force = bool_arg(args, "force", false)?;
+    let submit = bool_arg(args, "submit", false)?;
+    let text = act_text(args)?;
+    let checked = act_checked_arg(args)?;
+    let keys: Vec<String> = if kind == ActKind::Press {
+        let raw = args
+            .get("key")
+            .filter(|value| !value.is_null())
+            .or_else(|| args.get("keys").filter(|value| !value.is_null()));
+        let keys: Vec<String> = match raw {
+            Some(Value::String(key)) => vec![key.clone()],
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| {
+                    item.as_str()
+                        .map(str::to_string)
+                        .ok_or_else(|| anyhow!("key must be a string or an array of strings"))
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?,
+            _ => bail!(
+                "press needs a key, like \"Enter\", \"Control+A\" or [\"Tab\", \"Tab\", \"Enter\"]"
+            ),
+        };
+        if keys.is_empty() {
+            bail!(
+                "press needs a key, like \"Enter\", \"Control+A\" or [\"Tab\", \"Tab\", \"Enter\"]"
+            );
+        }
+        for combo in &keys {
+            parse_act_combo(combo)?;
+        }
+        keys
+    } else {
+        Vec::new()
+    };
+    let count = args
+        .get("count")
+        .and_then(Value::as_u64)
+        .unwrap_or(1)
+        .clamp(1, 100);
+    let button = string(args, "button").unwrap_or_else(|| "left".into());
+    if matches!(kind, ActKind::Click | ActKind::DoubleClick)
+        && !matches!(button.as_str(), "left" | "right" | "middle")
+    {
+        bail!("button must be left, right or middle");
+    }
+    let default_count = match kind {
+        ActKind::DoubleClick => 2,
+        _ if bool_arg(args, "double", false)? => 2,
+        _ => 1,
+    };
+    let click_count = args
+        .get("clickCount")
+        .and_then(Value::as_i64)
+        .unwrap_or(default_count)
+        .clamp(1, 3);
+    let modifiers = if matches!(kind, ActKind::Click | ActKind::DoubleClick) {
+        act_modifiers(args)?
+    } else {
+        Modifiers::NONE
+    };
+    let to = string(args, "to");
+    if let Some(edge) = &to
+        && !matches!(edge.as_str(), "top" | "bottom" | "left" | "right")
+    {
+        bail!("to must be top, bottom, left or right");
+    }
+    Ok(ActCall {
+        text,
+        checked,
+        keys,
+        count,
+        button,
+        click_count,
+        modifiers,
+        position: position_arg(args),
+        force,
+        submit,
+        delay_ms: args
+            .get("delay")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0)
+            .clamp(0.0, 2_000.0),
+        delta_x: args.get("deltaX").and_then(Value::as_f64).unwrap_or(0.0),
+        delta_y: args.get("deltaY").and_then(Value::as_f64).unwrap_or(0.0),
+        to,
+        select_by: string(args, "by").unwrap_or_else(|| "valueOrLabel".into()),
+        select_wanted: if kind == ActKind::Select {
+            act_select_wanted(args)?
+        } else {
+            Vec::new()
+        },
+    })
+}
+
+/// Focuses the target for a key/text action, with the granular non-human tool's refusal wording.
+async fn act_focus_for_keys(driver: &dyn TabDriver, target: &ActTarget) -> anyhow::Result<()> {
+    act_scroll_into_view(driver, target).await?;
+    if !act_focus(driver, target).await? {
+        bail!(
+            "{} did not take focus (it may be disabled, hidden or not focusable), so no keys were sent",
+            target.label
+        );
+    }
+    Ok(())
+}
+
+/// Performs one sub-action on an already-resolved target and returns its result fields (never any typed text).
+async fn execute_act(
+    driver: &dyn TabDriver,
+    target: &ActTarget,
+    kind: ActKind,
+    call: &ActCall,
+) -> anyhow::Result<serde_json::Map<String, Value>> {
+    let mut out = serde_json::Map::new();
+    let label = &target.label;
+    match kind {
+        ActKind::Click | ActKind::DoubleClick => {
+            if act_disabled(target) && !call.force {
+                bail!("{label} is disabled; pass force: true to click anyway")
+            }
+            act_click(
+                driver,
+                target,
+                &call.button,
+                call.click_count,
+                call.modifiers,
+                call.position,
+            )
+            .await?;
+            out.insert("clicked".into(), json!(label));
+        }
+        ActKind::Hover => {
+            let (x, y) = act_point(driver, target, call.position).await?;
+            driver
+                .pointer(PointerEvent::Move {
+                    x,
+                    y,
+                    modifiers: Modifiers::NONE,
+                })
+                .await
+                .map_err(|error| anyhow!("act could not hover {label}: {error}"))?;
+            out.insert("hovered".into(), json!(label));
+        }
+        ActKind::Focus => {
+            if act_disabled(target) && !call.force {
+                bail!("{label} is disabled; pass force: true to focus anyway")
+            }
+            act_scroll_into_view(driver, target).await?;
+            if !act_focus(driver, target).await? {
+                bail!("{label} did not take focus (it may be disabled, hidden or not focusable)");
+            }
+            out.insert("focused".into(), json!(true));
+        }
+        ActKind::Press => {
+            act_focus_for_keys(driver, target).await?;
+            for _ in 0..call.count {
+                for combo in &call.keys {
+                    act_press_combo(driver, combo).await?;
+                }
+            }
+            out.insert("pressed".into(), json!(call.keys));
+        }
+        ActKind::Type => {
+            let text = call
+                .text
+                .clone()
+                .ok_or_else(|| anyhow!("act type needs text"))?;
+            act_focus_for_keys(driver, target).await?;
+            act_type_text(driver, &text, call.delay_ms).await?;
+            if call.submit {
+                act_press_combo(driver, "Enter").await?;
+                out.insert("submitted".into(), json!(true));
+            }
+            out.insert("typed".into(), json!(text.chars().count()));
+        }
+        ActKind::Fill => {
+            let probe = act_probe(driver, target).await?;
+            if probe.tag == "SELECT" {
+                let text = call.text.clone().ok_or_else(|| {
+                    anyhow!("{label} is a select; pass the option's value or label as text")
+                })?;
+                let selected =
+                    act_select_node(driver, target, "valueOrLabel", vec![json!(text)]).await?;
+                out.insert("filled".into(), json!(label));
+                out.insert("selected".into(), selected);
+            } else if probe.input_type == "file" {
+                bail!("{label} is a file input; use upload");
+            } else if probe.input_type == "checkbox" || probe.input_type == "radio" {
+                let desired = match (call.checked, &call.text) {
+                    (Some(checked), _) => checked,
+                    (None, Some(value)) => !matches!(
+                        value.to_ascii_lowercase().as_str(),
+                        "false" | "off" | "no" | "0" | "unchecked" | ""
+                    ),
+                    (None, None) => bail!(
+                        "{label} is a {}; pass checked: true or false",
+                        probe.input_type
+                    ),
+                };
+                if probe.checked != desired {
+                    if probe.input_type == "radio" && !desired {
+                        bail!(
+                            "{label} is a radio button; check another option instead of unchecking it"
+                        );
+                    }
+                    act_click(driver, target, "left", 1, Modifiers::NONE, None).await?;
+                    let now = act_call_on_node(driver, target, ACT_CHECKED_DECLARATION, Vec::new())
+                        .await?;
+                    if now.as_bool() != Some(desired) {
+                        bail!("Clicking {label} did not change its checked state");
+                    }
+                }
+                out.insert("filled".into(), json!(label));
+                out.insert("checked".into(), json!(desired));
+            } else {
+                if call.checked.is_some() {
+                    bail!("{label} is not a checkbox; pass text instead of checked");
+                }
+                let text = call
+                    .text
+                    .clone()
+                    .ok_or_else(|| anyhow!("act fill needs text (or value): the text to set"))?;
+                if !call.force {
+                    if probe.disabled {
+                        bail!("{label} is disabled");
+                    }
+                    if probe.read_only {
+                        bail!("{label} is read-only");
+                    }
+                    if !probe.editable {
+                        bail!(
+                            "{label} is not editable; act fill needs a text field, textarea or contenteditable (use click/press for other elements)"
+                        );
+                    }
+                    match ax_bounds(driver, target.backend_node_id).await {
+                        Some(bounds) if bounds_point(&bounds, None).is_some() => {}
+                        _ => bail!("{label} is not visible; pass force: true to fill anyway"),
+                    }
+                }
+                act_scroll_into_view(driver, target).await?;
+                if !act_focus(driver, target).await? {
+                    bail!(
+                        "{label} did not take focus (it may be disabled, hidden, covered or not editable), so nothing was typed"
+                    );
+                }
+                act_press_combo(driver, "Control+A").await?;
+                if text.is_empty() {
+                    act_press_combo(driver, "Backspace").await?;
+                } else {
+                    act_type_text(driver, &text, call.delay_ms).await?;
+                }
+                if call.submit {
+                    act_press_combo(driver, "Enter").await?;
+                    out.insert("submitted".into(), json!(true));
+                }
+                if probe.tag == "INPUT" || probe.tag == "TEXTAREA" {
+                    let verified =
+                        act_call_on_node(driver, target, ACT_VERIFY_DECLARATION, vec![json!(text)])
+                            .await?;
+                    if verified.as_bool() != Some(true) {
+                        bail!(
+                            "act fill did not set the value on {label} (the field may have rejected or reformatted the input)"
+                        );
+                    }
+                }
+                out.insert("filled".into(), json!(label));
+                out.insert("valueLength".into(), json!(text.chars().count()));
+            }
+        }
+        ActKind::Select => {
+            let probe = act_probe(driver, target).await?;
+            if probe.tag != "SELECT" {
+                bail!(
+                    "{label} is not a <select>; act select needs a select element (for a custom dropdown, click it and act on the option node)"
+                );
+            }
+            let selected =
+                act_select_node(driver, target, &call.select_by, call.select_wanted.clone())
+                    .await?;
+            out.insert("selected".into(), selected);
+        }
+        ActKind::Scroll | ActKind::ScrollIntoView => {
+            act_scroll_into_view(driver, target).await?;
+            if kind == ActKind::Scroll
+                && let Some(edge) = &call.to
+            {
+                let expression = match edge.as_str() {
+                    "top" => "window.scrollTo(0, 0)",
+                    "left" => "window.scrollTo(0, window.scrollY)",
+                    "right" => {
+                        "window.scrollTo(document.documentElement.scrollWidth, window.scrollY)"
+                    }
+                    _ => "window.scrollTo(0, document.documentElement.scrollHeight)",
+                };
+                driver
+                    .protocol_send(
+                        "Runtime.evaluate",
+                        json!({ "expression": expression, "returnByValue": false }),
+                    )
+                    .await
+                    .map_err(|error| {
+                        anyhow!("act could not scroll {label} to the {edge}: {error}")
+                    })?;
+            } else if kind == ActKind::Scroll && (call.delta_x != 0.0 || call.delta_y != 0.0) {
+                let bounds = ax_bounds(driver, target.backend_node_id).await;
+                let (x, y) = bounds
+                    .as_ref()
+                    .and_then(|bounds| bounds_point(bounds, None))
+                    .ok_or_else(|| anyhow!("{label} has no visible box to scroll over (backendNodeId {}); it may be hidden or detached, so no input was sent", target.backend_node_id))?;
+                driver
+                    .pointer(PointerEvent::Wheel {
+                        x,
+                        y,
+                        delta_x: call.delta_x,
+                        delta_y: call.delta_y,
+                        modifiers: Modifiers::NONE,
+                    })
+                    .await
+                    .map_err(|error| anyhow!("act could not scroll over {label}: {error}"))?;
+            }
+            let state = act_scroll_state(driver).await;
+            out.insert(
+                "scrollX".into(),
+                state.get("x").cloned().unwrap_or(json!(0.0)),
+            );
+            out.insert(
+                "scrollY".into(),
+                state.get("y").cloned().unwrap_or(json!(0.0)),
+            );
+            out.insert(
+                "scrollHeight".into(),
+                state.get("height").cloned().unwrap_or(json!(0.0)),
+            );
+            out.insert(
+                "viewportHeight".into(),
+                state.get("clientHeight").cloned().unwrap_or(json!(0.0)),
+            );
+            let (y, height, client) = (
+                state.get("y").and_then(Value::as_f64).unwrap_or(0.0),
+                state.get("height").and_then(Value::as_f64).unwrap_or(0.0),
+                state
+                    .get("clientHeight")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0),
+            );
+            out.insert(
+                "atBottom".into(),
+                json!(height > 0.0 && y + client >= height - 2.0),
+            );
+        }
+    }
+    Ok(out)
+}
+
+struct ActTool;
+
+#[async_trait]
+impl Tool for ActTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "act".into(),
+            description: "Act on one element by its ax_snapshot identity: pass `ref` (like \"e12\", from this tab's last ax_snapshot) and/or `backend_node_id` (the same snapshot's backend_node_id); the two must agree when both are given. Never a CSS selector, name or id from the page, and never JavaScript. Actions: click (button, clickCount/double, modifiers, position, force), dblclick, fill/setValue (text replaces the field; a <select> picks the option, a checkbox/radio takes `checked`), type (text appended key by key; optional delay, submit), press/key (key combo or list, count repeats), hover, select (values/value by valueOrLabel default, or by value/label/index), scroll (deltaX/deltaY wheel over the element, or `to` top/bottom/left/right, else scrolls it into view), scrollIntoView, focus. The target is rechecked right before dispatch (a detached or replaced node, an unknown/stale ref, or a page change fails clearly and sends nothing). Text is plain caller text, never echoed in the result or errors; secrets use vault_fill/fill_secret instead. Returns {ok, action, target, backend_node_id, ref?, aftermath:{urlChanged, navigated, dialog, challenges}, plus the sub-action's fields (clicked/hovered/focused/filled/typed/pressed/selected/scroll*)}. Inherits the granular tools' read-only, handoff and lease gating.".into(),
+            input_schema: object(
+                json!({
+                    "tab": browse_core::tab_schema(),
+                    "action": { "type": "string", "enum": ["click", "dblclick", "fill", "setValue", "type", "press", "key", "hover", "select", "scroll", "scrollIntoView", "focus"], "description": "The sub-action. Required." },
+                    "ref": { "type": "string", "description": "ax_snapshot ref of the target, like \"e12\" (from this tab's last ax_snapshot)." },
+                    "target_ref": { "type": "string", "description": "Alias for `ref`." },
+                    "backendNodeId": { "type": "integer", "minimum": 1, "description": "CDP backend node id of the target, as reported by ax_snapshot." },
+                    "backend_node_id": { "type": "integer", "minimum": 1, "description": "Alias for `backendNodeId`." },
+                    "text": { "type": "string", "description": "Text for fill (replaces) and type (appends). Plain text only; never returned." },
+                    "value": { "description": "Alias for `text` (fill/type), or the option(s) for select." },
+                    "checked": { "type": "boolean", "description": "For fill on a checkbox/radio/switch." },
+                    "key": { "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }], "description": "For press: \"Enter\", \"Control+A\", or a list pressed in order." },
+                    "keys": { "type": "array", "items": { "type": "string" }, "description": "Alias list form of `key`." },
+                    "count": { "type": "integer", "description": "For press: repeat the key(s) (1..100, default 1)." },
+                    "values": { "description": "For select: the option value(s) or label(s) to select." },
+                    "by": { "type": "string", "enum": ["valueOrLabel", "value", "label", "index"], "description": "For select: how `values` match options. Defaults to valueOrLabel." },
+                    "button": { "type": "string", "enum": ["left", "right", "middle"], "description": "For click. Defaults to left." },
+                    "clickCount": { "type": "integer", "description": "For click: 2 for a double click (1..3)." },
+                    "double": { "type": "boolean", "description": "For click: shorthand for clickCount 2." },
+                    "modifiers": { "type": "array", "items": { "type": "string", "enum": ["Shift", "Control", "Alt", "Meta", "ControlOrMeta"] }, "description": "Keys held during a click." },
+                    "position": { "type": "object", "properties": { "x": { "type": "number" }, "y": { "type": "number" } }, "required": ["x", "y"], "description": "Click/hover point relative to the element's top-left corner instead of its center." },
+                    "deltaX": { "type": "number", "description": "For scroll: horizontal wheel delta in pixels." },
+                    "deltaY": { "type": "number", "description": "For scroll: vertical wheel delta (positive scrolls down)." },
+                    "to": { "type": "string", "enum": ["top", "bottom", "left", "right"], "description": "For scroll: jump the document to an edge." },
+                    "force": { "type": "boolean", "description": "Skip the disabled/visible/editable checks (a box is still required to click or hover)." },
+                    "submit": { "type": "boolean", "description": "For fill/type: press Enter afterwards." },
+                    "delay": { "type": "number", "description": "For type/fill: extra milliseconds between keys (0..2000)." },
+                    "timeout": { "type": "integer", "description": "Milliseconds bounding the whole act call (default 10000, plus dispatch room)." },
+                }),
+                &["tab", "action"],
+            ),
+            output_schema: Some(browse_core::output_schema(
+                json!({
+                    "ok": { "type": "boolean" },
+                    "action": { "type": "string" },
+                    "target": { "type": "string" },
+                    "backend_node_id": { "type": "integer" },
+                    "ref": { "type": "string" },
+                    "aftermath": { "type": "object" },
+                    "clicked": { "type": "string" },
+                    "hovered": { "type": "string" },
+                    "focused": { "type": "boolean" },
+                    "filled": { "type": "string" },
+                    "valueLength": { "type": "integer" },
+                    "checked": { "type": "boolean" },
+                    "typed": { "type": "integer" },
+                    "submitted": { "type": "boolean" },
+                    "pressed": { "type": "array", "items": { "type": "string" } },
+                    "selected": { "type": "array" },
+                    "scrollX": { "type": "number" },
+                    "scrollY": { "type": "number" },
+                    "scrollHeight": { "type": "number" },
+                    "viewportHeight": { "type": "number" },
+                    "atBottom": { "type": "boolean" },
+                }),
+                &["ok", "action", "target", "backend_node_id"],
+            )),
+        }
+    }
+
+    async fn call(&self, ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
+        let kind = parse_act_action(&args)?;
+        act_refusals(&args)?;
+        let call = parse_act_call(kind, &args)?;
+        let tab_value = args
+            .get("tab")
+            .filter(|value| !value.is_null())
+            .ok_or_else(|| anyhow!("{}", browse_core::MISSING_TAB))?
+            .clone();
+        let tab = ctx.browser.resolve_tab(&tab_value)?;
+        // The granular tools' gates, inherited before any CDP work: read-only/handoff through check_input
+        // (scroll keeps its read-only exemption) and the lease through the sub-action's granular name.
+        ctx.check_input(tab, kind.granular(), kind.allow_read_only())
+            .await?;
+        ctx.browser.check_lease(kind.granular(), tab).await?;
+        let driver = protocol_driver(&ctx, tab).await?;
+        let target = resolve_act_target(&*driver, tab, &args).await?;
+        let before = driver.frames().await.ok().and_then(|frames| {
+            frames
+                .first()
+                .map(|frame| (frame.document.0, frame.url.clone()))
+        });
+        let limit_ms = clamped_int(&args, "timeout", 10_000, 0, 300_000)?;
+        let limit = Duration::from_millis(((limit_ms + 10_000).max(11_000)) as u64);
+        let work = execute_act(&*driver, &target, kind, &call);
+        let extra = match tokio::time::timeout(limit, work).await {
+            Ok(result) => result?,
+            Err(_) => bail!(
+                "act did not finish within {} s: the browser stopped answering; try again, or check the tab",
+                limit.as_secs()
+            ),
+        };
+        let after = driver.frames().await.ok().and_then(|frames| {
+            frames
+                .first()
+                .map(|frame| (frame.document.0, frame.url.clone()))
+        });
+        let (url_changed, navigated) = match (&before, &after) {
+            (Some((before_doc, before_url)), Some((after_doc, after_url))) => {
+                (before_url != after_url, before_doc != after_doc)
+            }
+            _ => (false, false),
+        };
+        let mut out = json!({
+            "ok": true,
+            "action": kind.canonical(),
+            "target": target.label,
+            "backend_node_id": target.backend_node_id,
+            "aftermath": { "urlChanged": url_changed, "navigated": navigated, "dialog": null, "challenges": [] },
+        });
+        if let Some(reference) = &target.reference {
+            out["ref"] = json!(reference);
+        }
+        if let Some(map) = out.as_object_mut() {
+            map.extend(extra);
+        }
+        Ok(json_output(out))
     }
 }
 
@@ -1502,6 +3125,7 @@ pub fn rowse_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(SpawnRaptorTool),
         Arc::new(DestroyRaptorTool),
         Arc::new(AxSnapshotTool),
+        Arc::new(ActTool),
         Arc::new(ImprintSaveTool),
         Arc::new(ImprintCloneTool),
         Arc::new(RequestFlareTool),

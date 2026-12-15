@@ -1,14 +1,14 @@
 //! Rowser tools behind the flag, against fake `Browser`/`TabDriver` doubles: no Chrome, no relay process.
 //! Real headless Raptor launching lives in `spawn_raptor.rs` and `rowse_e2e.rs`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use browse_core::{
     Arg, BodyKind, Browser, CallOptions, CaptureDriver, ConsoleEvent, DocumentId, DragOutcome, DriverError, DriverResult, Eval, Evaluated,
-    Frame, FrameId, HandoffResult, Image, KeyEvent, Modifiers, NavigationId, NetworkEvent, NetworkOptions, PageEvent, PointerEvent,
+    Frame, FrameId, HandoffResult, Image, KeyEvent, Modifiers, MouseButton, NavigationId, NetworkEvent, NetworkOptions, PageEvent, PointerEvent,
     PointerStep, Realm, Receiver, RemoteRef, Screenshot, Subscription, TabDriver, TabId, TabInfo, TabOptions, TabState, Tool,
     ToolContext, ToolOutput, ToolSpec, Viewport, World,
 };
@@ -45,6 +45,42 @@ impl CaptureDriver for FakeCapture {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+struct FakeOption {
+    value: String,
+    label: String,
+    disabled: bool,
+}
+
+/// What the fake page knows about one backend node: its tag/attributes (for DOM.describeNode), its options
+/// (for a fake <select>), and its initial checked state. Absent info means the node is gone (describe fails).
+#[derive(Debug, Clone, Default)]
+struct FakeNodeInfo {
+    tag: String,
+    attrs: Vec<(String, String)>,
+    options: Vec<FakeOption>,
+    multiple: bool,
+    checked: bool,
+}
+
+impl FakeNodeInfo {
+    fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+    }
+    fn has_attr(&self, name: &str) -> bool {
+        self.attrs.iter().any(|(key, _)| key == name)
+    }
+    fn flat_attrs(&self) -> Vec<String> {
+        self.attrs
+            .iter()
+            .flat_map(|(key, value)| [key.clone(), value.clone()])
+            .collect()
+    }
+}
+
 struct FakeDriver {
     ax_nodes: Value,
     boxes: HashMap<i64, Vec<f64>>,
@@ -56,6 +92,17 @@ struct FakeDriver {
     protocol_calls: Mutex<Vec<(String, Value)>>,
     set_cookies: Mutex<Vec<Value>>,
     navigated: Mutex<Vec<String>>,
+    infos: Mutex<HashMap<i64, FakeNodeInfo>>,
+    detached_nodes: Mutex<HashSet<i64>>,
+    document_id: Mutex<u64>,
+    focused_node: Mutex<Option<i64>>,
+    select_all: Mutex<bool>,
+    field_values: Mutex<HashMap<i64, String>>,
+    checked_map: Mutex<HashMap<i64, bool>>,
+    selected_map: Mutex<HashMap<i64, Vec<String>>>,
+    pointer_events: Mutex<Vec<PointerEvent>>,
+    key_events: Mutex<Vec<KeyEvent>>,
+    inserts: Mutex<Vec<String>>,
 }
 
 impl FakeDriver {
@@ -75,11 +122,222 @@ impl FakeDriver {
             protocol_calls: Mutex::new(Vec::new()),
             set_cookies: Mutex::new(Vec::new()),
             navigated: Mutex::new(Vec::new()),
+            infos: Mutex::new(HashMap::new()),
+            detached_nodes: Mutex::new(HashSet::new()),
+            document_id: Mutex::new(1),
+            focused_node: Mutex::new(None),
+            select_all: Mutex::new(false),
+            field_values: Mutex::new(HashMap::new()),
+            checked_map: Mutex::new(HashMap::new()),
+            selected_map: Mutex::new(HashMap::new()),
+            pointer_events: Mutex::new(Vec::new()),
+            key_events: Mutex::new(Vec::new()),
+            inserts: Mutex::new(Vec::new()),
         })
     }
 
     fn calls(&self, method: &str) -> Vec<Value> {
-        self.protocol_calls.lock().unwrap().iter().filter(|(name, _)| name == method).map(|(_, params)| params.clone()).collect()
+        self.protocol_calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(name, _)| name == method)
+            .map(|(_, params)| params.clone())
+            .collect()
+    }
+
+    fn set_info(&self, id: i64, info: FakeNodeInfo) {
+        self.infos.lock().unwrap().insert(id, info);
+    }
+
+    fn info(&self, id: i64) -> Option<FakeNodeInfo> {
+        self.infos.lock().unwrap().get(&id).cloned()
+    }
+
+    fn detach(&self, id: i64) {
+        self.detached_nodes.lock().unwrap().insert(id);
+    }
+
+    fn navigate_elsewhere(&self) {
+        *self.document_id.lock().unwrap() += 1;
+    }
+
+    fn field_value(&self, id: i64) -> String {
+        self.field_values
+            .lock()
+            .unwrap()
+            .get(&id)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn set_field_value(&self, id: i64, value: &str) {
+        self.field_values
+            .lock()
+            .unwrap()
+            .insert(id, value.to_string());
+    }
+
+    fn focused(&self) -> Option<i64> {
+        *self.focused_node.lock().unwrap()
+    }
+
+    fn checked_value(&self, id: i64) -> bool {
+        if let Some(checked) = self.checked_map.lock().unwrap().get(&id) {
+            return *checked;
+        }
+        self.info(id).map(|info| info.checked).unwrap_or(false)
+    }
+
+    fn pointer_events(&self) -> Vec<PointerEvent> {
+        self.pointer_events.lock().unwrap().clone()
+    }
+
+    fn key_events(&self) -> Vec<KeyEvent> {
+        self.key_events.lock().unwrap().clone()
+    }
+
+    fn clear_events(&self) {
+        self.pointer_events.lock().unwrap().clear();
+        self.key_events.lock().unwrap().clear();
+        self.inserts.lock().unwrap().clear();
+    }
+
+    /// Types into the focused field: replaces it when a Ctrl+A selection is live, else appends.
+    fn apply_typed(&self, text: &str) {
+        let Some(id) = self.focused() else { return };
+        let mut values = self.field_values.lock().unwrap();
+        let entry = values.entry(id).or_default();
+        if std::mem::take(&mut *self.select_all.lock().unwrap()) {
+            *entry = text.to_string();
+        } else {
+            entry.push_str(text);
+        }
+    }
+
+    fn apply_key_down(&self, event: &KeyEvent) {
+        if !event.down {
+            return;
+        }
+        if event.key == "Backspace" {
+            if let Some(id) = self.focused() {
+                let mut values = self.field_values.lock().unwrap();
+                let entry = values.entry(id).or_default();
+                if std::mem::take(&mut *self.select_all.lock().unwrap()) {
+                    entry.clear();
+                } else {
+                    entry.pop();
+                }
+            }
+            return;
+        }
+        if event.modifiers.contains(Modifiers::CONTROL) && event.key.eq_ignore_ascii_case("a") {
+            *self.select_all.lock().unwrap() = true;
+            return;
+        }
+        if !event.text.is_empty() {
+            self.apply_typed(&event.text);
+        }
+    }
+
+    /// The fake page side of Runtime.callFunctionOn, told apart by the marker comments in act's declarations.
+    fn fake_call_function_on(&self, id: i64, declaration: &str, arg0: &Value) -> Value {
+        let info = self.info(id).unwrap_or_default();
+        if declaration.contains("rowse-act-select") {
+            return self.fake_select(id, &info, arg0);
+        }
+        if declaration.contains("rowse-act-probe") {
+            return json!({
+                "tag": info.tag,
+                "type": info.attr("type").unwrap_or_default().to_ascii_lowercase(),
+                "disabled": info.has_attr("disabled"),
+                "readOnly": info.has_attr("readonly"),
+                "editable": matches!(info.tag.as_str(), "INPUT" | "TEXTAREA") || info.attr("contenteditable").is_some_and(|value| !value.eq_ignore_ascii_case("false")),
+                "checked": self.checked_value(id),
+                "multiple": info.multiple,
+            });
+        }
+        if declaration.contains("rowse-act-verify") {
+            return json!(self.field_value(id) == arg0.as_str().unwrap_or_default());
+        }
+        if declaration.contains("rowse-act-checked") {
+            return json!(self.checked_value(id));
+        }
+        if declaration.contains("rowse-act-focus") {
+            if info.has_attr("disabled") {
+                return json!(false);
+            }
+            *self.focused_node.lock().unwrap() = Some(id);
+            *self.select_all.lock().unwrap() = false;
+            return json!(true);
+        }
+        json!(true)
+    }
+
+    fn fake_select(&self, id: i64, info: &FakeNodeInfo, arg0: &Value) -> Value {
+        let options: Vec<Value> = info.options.iter().map(|option| json!({ "value": option.value, "label": option.label, "disabled": option.disabled })).collect();
+        if info.tag != "SELECT" {
+            return json!({ "status": "notselect", "selected": [], "options": options });
+        }
+        let by = arg0
+            .get("by")
+            .and_then(Value::as_str)
+            .unwrap_or("valueOrLabel");
+        let wanted: Vec<Value> = arg0
+            .get("wanted")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let normalize = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let matches_one = |option: &FakeOption, index: usize, wanted: &Value| -> bool {
+            match by {
+                "index" => wanted.as_u64() == Some(index as u64),
+                "value" => wanted.as_str().is_some_and(|text| option.value == text),
+                "label" => wanted
+                    .as_str()
+                    .is_some_and(|text| normalize(&option.label) == normalize(text)),
+                _ => wanted.as_str().is_some_and(|text| {
+                    option.value == text || normalize(&option.label) == normalize(text)
+                }),
+            }
+        };
+        let covered = |wanted: &Value| {
+            info.options
+                .iter()
+                .enumerate()
+                .any(|(index, option)| matches_one(option, index, wanted))
+        };
+        if wanted.iter().any(|wanted| !covered(wanted)) {
+            return json!({ "status": "missing", "selected": [], "options": options });
+        }
+        let hits: Vec<usize> = info
+            .options
+            .iter()
+            .enumerate()
+            .filter(|(index, option)| {
+                wanted
+                    .iter()
+                    .any(|wanted| matches_one(option, *index, wanted))
+            })
+            .map(|(index, _)| index)
+            .collect();
+        if hits.iter().any(|index| info.options[*index].disabled) {
+            return json!({ "status": "disabled", "selected": [], "options": options });
+        }
+        let chosen: Vec<usize> = if info.multiple {
+            hits.clone()
+        } else {
+            hits.into_iter().take(1).collect()
+        };
+        let selected: Vec<String> = chosen
+            .iter()
+            .map(|index| info.options[*index].value.clone())
+            .collect();
+        self.selected_map
+            .lock()
+            .unwrap()
+            .insert(id, selected.clone());
+        json!({ "status": "ok", "selected": selected, "options": options })
     }
 }
 
@@ -89,7 +347,9 @@ impl TabDriver for FakeDriver {
         self.events.subscribe()
     }
     async fn frames(&self) -> DriverResult<Vec<Frame>> {
-        Ok(vec![Frame { id: FrameId::from("main"), parent: None, url: self.main_url.clone(), name: String::new(), document: DocumentId(1) }])
+        let document = *self.document_id.lock().unwrap();
+        let url = if document == 1 { self.main_url.clone() } else { format!("{}/moved", self.main_url) };
+        Ok(vec![Frame { id: FrameId::from("main"), parent: None, url, name: String::new(), document: DocumentId(document) }])
     }
     async fn navigate(&self, url: &str, _referrer: Option<&str>) -> DriverResult<Option<NavigationId>> {
         self.navigated.lock().unwrap().push(url.to_string());
@@ -120,13 +380,57 @@ impl TabDriver for FakeDriver {
     async fn set_files(&self, _input: &RemoteRef, _paths: &[PathBuf]) -> DriverResult<()> {
         Ok(())
     }
-    async fn pointer(&self, _event: PointerEvent) -> DriverResult<()> {
+    async fn pointer(&self, event: PointerEvent) -> DriverResult<()> {
+        self.pointer_events.lock().unwrap().push(event);
+        if let PointerEvent::Up {
+            x,
+            y,
+            button: MouseButton::Left,
+            ..
+        } = event
+        {
+            // A click toggles the checkbox/radio whose box holds the point, like the real page would.
+            for (id, content) in &self.boxes {
+                let Some(info) = self.info(*id) else { continue };
+                let Some(input_type) = info.attr("type") else {
+                    continue;
+                };
+                if !matches!(input_type, "checkbox" | "radio") {
+                    continue;
+                }
+                let xs: Vec<f64> = content.iter().step_by(2).copied().collect();
+                let ys: Vec<f64> = content.iter().skip(1).step_by(2).copied().collect();
+                let (Some(x0), Some(x1), Some(y0), Some(y1)) = (
+                    xs.iter().cloned().reduce(f64::min),
+                    xs.iter().cloned().reduce(f64::max),
+                    ys.iter().cloned().reduce(f64::min),
+                    ys.iter().cloned().reduce(f64::max),
+                ) else {
+                    continue;
+                };
+                if x >= x0 && x <= x1 && y >= y0 && y <= y1 {
+                    let current = self.checked_value(*id);
+                    self.checked_map.lock().unwrap().insert(
+                        *id,
+                        if input_type == "radio" {
+                            true
+                        } else {
+                            !current
+                        },
+                    );
+                }
+            }
+        }
         Ok(())
     }
-    async fn key(&self, _event: KeyEvent) -> DriverResult<()> {
+    async fn key(&self, event: KeyEvent) -> DriverResult<()> {
+        self.key_events.lock().unwrap().push(event.clone());
+        self.apply_key_down(&event);
         Ok(())
     }
-    async fn insert_text(&self, _text: &str) -> DriverResult<()> {
+    async fn insert_text(&self, text: &str) -> DriverResult<()> {
+        self.inserts.lock().unwrap().push(text.to_string());
+        self.apply_typed(text);
         Ok(())
     }
     async fn drag(&self, _from: (f64, f64), _to: (f64, f64), _steps: &[PointerStep], _modifiers: Modifiers) -> DriverResult<DragOutcome> {
@@ -153,6 +457,57 @@ impl TabDriver for FakeDriver {
                 }
             }
             "DOM.getContentQuads" => Err(DriverError::Protocol("no quads".into())),
+            "DOM.describeNode" | "DOM.getAttributes" | "DOM.resolveNode" => {
+                let id = params
+                    .get("backendNodeId")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(-1);
+                if self.detached_nodes.lock().unwrap().contains(&id) || self.info(id).is_none() {
+                    Err(DriverError::Protocol(
+                        "Could not find node with given id".into(),
+                    ))
+                } else {
+                    let info = self.info(id).unwrap_or_default();
+                    match method {
+                        "DOM.describeNode" => Ok(
+                            json!({ "node": { "backendNodeId": id, "nodeType": 1, "nodeName": info.tag, "attributes": info.flat_attrs() } }),
+                        ),
+                        "DOM.getAttributes" => Ok(json!({ "attributes": info.flat_attrs() })),
+                        _ => Ok(json!({ "object": { "objectId": format!("obj-{id}") } })),
+                    }
+                }
+            }
+            "Page.createIsolatedWorld" => Ok(json!({ "executionContextId": 42 })),
+            "Runtime.releaseObject" => Ok(json!({})),
+            "Runtime.callFunctionOn" => {
+                let object_id = params
+                    .get("objectId")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
+                let id = object_id
+                    .strip_prefix("obj-")
+                    .and_then(|digits| digits.parse::<i64>().ok())
+                    .unwrap_or(-1);
+                if self.detached_nodes.lock().unwrap().contains(&id) || self.info(id).is_none() {
+                    Err(DriverError::Protocol(
+                        "Could not find node with given id".into(),
+                    ))
+                } else {
+                    let declaration = params
+                        .get("functionDeclaration")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let arg0 = params
+                        .get("arguments")
+                        .and_then(Value::as_array)
+                        .and_then(|args| args.first())
+                        .and_then(|arg| arg.get("value"))
+                        .cloned()
+                        .unwrap_or(Value::Null);
+                    let value = self.fake_call_function_on(id, declaration, &arg0);
+                    Ok(json!({ "result": { "type": "object", "value": value } }))
+                }
+            }
             "Storage.getCookies" | "Network.getAllCookies" => Ok(json!({ "cookies": self.cookies })),
             "Storage.setCookies" => {
                 self.set_cookies.lock().unwrap().extend(params.get("cookies").and_then(Value::as_array).cloned().unwrap_or_default());
@@ -165,6 +520,9 @@ impl TabDriver for FakeDriver {
                     Ok(json!({ "result": { "result": { "type": "string", "value": value } } }))
                 } else if expression.contains("document.readyState") {
                     Ok(json!({ "result": { "result": { "type": "string", "value": "complete" } } }))
+                } else if expression.contains("scrollHeight") {
+                    let value = serde_json::to_string(&json!({ "x": 0.0, "y": 500.0, "height": 2000.0, "clientHeight": 600.0 })).unwrap();
+                    Ok(json!({ "result": { "result": { "type": "string", "value": value } } }))
                 } else {
                     Ok(json!({ "result": { "result": { "type": "undefined" } } }))
                 }
@@ -182,11 +540,34 @@ struct FakeBrowser {
     state: Arc<TabState>,
     handoff_outcome: String,
     handoffs: Mutex<Vec<(i64, String)>>,
+    read_only: Mutex<bool>,
+    lease_denied: Mutex<Vec<String>>,
+    lease_checks: Mutex<Vec<String>>,
 }
 
 impl FakeBrowser {
     fn new(driver: Arc<dyn TabDriver>, handoff_outcome: &str) -> Arc<Self> {
-        Arc::new(Self { driver, state: Arc::default(), handoff_outcome: handoff_outcome.into(), handoffs: Mutex::new(Vec::new()) })
+        Arc::new(Self {
+            driver,
+            state: Arc::default(),
+            handoff_outcome: handoff_outcome.into(),
+            handoffs: Mutex::new(Vec::new()),
+            read_only: Mutex::new(false),
+            lease_denied: Mutex::new(Vec::new()),
+            lease_checks: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn set_read_only(&self, read_only: bool) {
+        *self.read_only.lock().unwrap() = read_only;
+    }
+
+    fn deny_lease_for(&self, tool: &str) {
+        self.lease_denied.lock().unwrap().push(tool.to_string());
+    }
+
+    fn lease_checks(&self) -> Vec<String> {
+        self.lease_checks.lock().unwrap().clone()
     }
 }
 
@@ -212,7 +593,14 @@ impl Browser for FakeBrowser {
         Ok(HandoffResult { outcome: self.handoff_outcome.clone(), note: None })
     }
     async fn read_only(&self, _tab: TabId) -> bool {
-        false
+        *self.read_only.lock().unwrap()
+    }
+    async fn check_lease(&self, tool: &str, tab: TabId) -> anyhow::Result<()> {
+        self.lease_checks.lock().unwrap().push(tool.to_string());
+        if self.lease_denied.lock().unwrap().iter().any(|denied| denied == tool) {
+            anyhow::bail!("{tool} on tab {tab} refused: tab is leased by another worker (fencing 3), not by the caller");
+        }
+        Ok(())
     }
 }
 
@@ -236,14 +624,55 @@ fn ax_driver() -> Arc<FakeDriver> {
         (12, vec![0.0, 0.0, 200.0, 0.0, 200.0, 30.0, 0.0, 30.0]),
         (14, vec![5.0, 5.0, 45.0, 5.0, 45.0, 25.0, 5.0, 25.0]),
     ]);
-    FakeDriver::new(nodes, boxes)
+    let driver = FakeDriver::new(nodes, boxes);
+    driver.set_info(
+        11,
+        FakeNodeInfo {
+            tag: "BUTTON".into(),
+            attrs: vec![("disabled".into(), String::new())],
+            ..FakeNodeInfo::default()
+        },
+    );
+    driver.set_info(
+        12,
+        FakeNodeInfo {
+            tag: "INPUT".into(),
+            attrs: vec![("type".into(), "text".into())],
+            ..FakeNodeInfo::default()
+        },
+    );
+    driver.set_info(
+        13,
+        FakeNodeInfo {
+            tag: "INPUT".into(),
+            attrs: vec![("type".into(), "password".into())],
+            ..FakeNodeInfo::default()
+        },
+    );
+    driver.set_info(
+        14,
+        FakeNodeInfo {
+            tag: "A".into(),
+            attrs: vec![("href".into(), "/docs".into())],
+            ..FakeNodeInfo::default()
+        },
+    );
+    driver.set_info(
+        15,
+        FakeNodeInfo {
+            tag: "DIV".into(),
+            ..FakeNodeInfo::default()
+        },
+    );
+    driver.set_field_value(12, "old-value");
+    driver
 }
 
 // ---------------------------------------------------------------------------
 // Flag / tool surface
 
 #[test]
-fn flag_defaults_off_and_explicit_tools_are_the_new_seven() {
+fn flag_defaults_off_and_explicit_tools_are_the_new_eight() {
     assert!(!rowse::rowse_enabled_from(None));
     assert!(!rowse::rowse_enabled_from(Some("0")));
     assert!(!rowse::rowse_enabled_from(Some("off")));
@@ -258,7 +687,7 @@ fn flag_defaults_off_and_explicit_tools_are_the_new_seven() {
     let names: Vec<String> = browse_relay::rowse_tools().iter().map(|tool| tool.spec().name).collect();
     assert_eq!(
         names,
-        ["spawn_raptor", "destroy_raptor", "ax_snapshot", "imprint_save", "imprint_clone", "request_flare", "vault_fill"]
+        ["spawn_raptor", "destroy_raptor", "ax_snapshot", "act", "imprint_save", "imprint_clone", "request_flare", "vault_fill"]
     );
     for tool in browse_relay::rowse_tools() {
         let spec = tool.spec();
@@ -592,4 +1021,623 @@ async fn spawn_and_destroy_refuse_outside_the_relay() {
     let destroy = tool_named(&tools, "destroy_raptor").clone();
     let err = destroy.call(ctx(browser), json!({ "raptor_id": "r-ab12cd34" })).await.unwrap_err().to_string();
     assert!(err.contains("only inside the browse relay"), "{err}");
+}
+
+// ---------------------------------------------------------------------------
+// act by ax ref / backendNodeId
+
+/// Two same-named buttons (31/32), a text field (33), a select (34), a far button (35), a checkbox (36), a
+/// box-less button (37, info only) and a disabled button (38): targeting must come from ref/backend id alone.
+fn act_driver() -> Arc<FakeDriver> {
+    let nodes = json!([
+        { "nodeId": 1, "role": { "value": "button" }, "name": { "value": "Same" }, "backendDOMNodeId": 31 },
+        { "nodeId": 2, "role": { "value": "button" }, "name": { "value": "Same" }, "backendDOMNodeId": 32 },
+        { "nodeId": 3, "role": { "value": "textbox" }, "name": { "value": "Name" }, "backendDOMNodeId": 33 },
+        { "nodeId": 4, "role": { "value": "combobox" }, "name": { "value": "Color" }, "backendDOMNodeId": 34 },
+        { "nodeId": 5, "role": { "value": "button" }, "name": { "value": "Far" }, "backendDOMNodeId": 35 },
+        { "nodeId": 6, "role": { "value": "checkbox" }, "name": { "value": "Agree" }, "backendDOMNodeId": 36 },
+        { "nodeId": 7, "role": { "value": "button" }, "name": { "value": "Off" }, "backendDOMNodeId": 38 },
+    ]);
+    let boxes = HashMap::from([
+        (31, vec![0.0, 0.0, 100.0, 0.0, 100.0, 40.0, 0.0, 40.0]),
+        (32, vec![200.0, 0.0, 300.0, 0.0, 300.0, 40.0, 200.0, 40.0]),
+        (33, vec![0.0, 100.0, 200.0, 100.0, 200.0, 130.0, 0.0, 130.0]),
+        (34, vec![0.0, 150.0, 200.0, 150.0, 200.0, 180.0, 0.0, 180.0]),
+        (
+            35,
+            vec![0.0, 1800.0, 120.0, 1800.0, 120.0, 1840.0, 0.0, 1840.0],
+        ),
+        (36, vec![0.0, 250.0, 20.0, 250.0, 20.0, 270.0, 0.0, 270.0]),
+        (38, vec![400.0, 0.0, 500.0, 0.0, 500.0, 40.0, 400.0, 40.0]),
+    ]);
+    let driver = FakeDriver::new(nodes, boxes);
+    driver.set_info(
+        31,
+        FakeNodeInfo {
+            tag: "BUTTON".into(),
+            ..FakeNodeInfo::default()
+        },
+    );
+    driver.set_info(
+        32,
+        FakeNodeInfo {
+            tag: "BUTTON".into(),
+            ..FakeNodeInfo::default()
+        },
+    );
+    driver.set_info(
+        33,
+        FakeNodeInfo {
+            tag: "INPUT".into(),
+            attrs: vec![("type".into(), "text".into())],
+            ..FakeNodeInfo::default()
+        },
+    );
+    driver.set_info(
+        34,
+        FakeNodeInfo {
+            tag: "SELECT".into(),
+            options: vec![
+                FakeOption {
+                    value: "r".into(),
+                    label: "Red".into(),
+                    disabled: false,
+                },
+                FakeOption {
+                    value: "g".into(),
+                    label: "Green".into(),
+                    disabled: false,
+                },
+                FakeOption {
+                    value: "b".into(),
+                    label: "Blue".into(),
+                    disabled: true,
+                },
+            ],
+            ..FakeNodeInfo::default()
+        },
+    );
+    driver.set_info(
+        35,
+        FakeNodeInfo {
+            tag: "BUTTON".into(),
+            ..FakeNodeInfo::default()
+        },
+    );
+    driver.set_info(
+        36,
+        FakeNodeInfo {
+            tag: "INPUT".into(),
+            attrs: vec![("type".into(), "checkbox".into())],
+            ..FakeNodeInfo::default()
+        },
+    );
+    driver.set_info(
+        37,
+        FakeNodeInfo {
+            tag: "BUTTON".into(),
+            ..FakeNodeInfo::default()
+        },
+    );
+    driver.set_info(
+        38,
+        FakeNodeInfo {
+            tag: "BUTTON".into(),
+            attrs: vec![("disabled".into(), String::new())],
+            ..FakeNodeInfo::default()
+        },
+    );
+    driver
+}
+
+fn act_and_ax_tools() -> (Arc<dyn Tool>, Arc<dyn Tool>) {
+    let tools = browse_relay::rowse_tools();
+    (
+        tool_named(&tools, "act").clone(),
+        tool_named(&tools, "ax_snapshot").clone(),
+    )
+}
+
+/// Runs ax_snapshot (`mode:"ax"`) on `tab` and returns the parsed nodes.
+async fn snapshot_nodes(ax: &Arc<dyn Tool>, browser: &Arc<FakeBrowser>, tab: i64) -> Vec<Value> {
+    let output = ax
+        .call(ctx(browser.clone()), json!({ "tab": tab, "mode": "ax" }))
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_str(&text_of(&output)).unwrap();
+    parsed["nodes"].as_array().cloned().unwrap_or_default()
+}
+
+fn node_ref(nodes: &[Value], backend: i64) -> String {
+    nodes
+        .iter()
+        .find(|node| node["backend_node_id"].as_i64() == Some(backend))
+        .and_then(|node| node["ref"].as_str().map(str::to_string))
+        .unwrap_or_else(|| panic!("backend {backend} in {nodes:?}"))
+}
+
+fn downs(driver: &FakeDriver) -> Vec<(f64, f64, MouseButton, u32, u8)> {
+    driver
+        .pointer_events()
+        .iter()
+        .filter_map(|event| match event {
+            PointerEvent::Down {
+                x,
+                y,
+                button,
+                click_count,
+                modifiers,
+            } => Some((*x, *y, *button, *click_count, modifiers.bits())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn act_clicks_the_exact_backend_node_by_ref_and_by_id() {
+    let (act, ax) = act_and_ax_tools();
+    let driver = act_driver();
+    let browser = FakeBrowser::new(driver.clone(), "continued");
+    let nodes = snapshot_nodes(&ax, &browser, 21).await;
+    let first = node_ref(&nodes, 31);
+    let second = node_ref(&nodes, 32);
+    assert_ne!(first, second, "two same-named buttons get distinct refs");
+
+    // By ref: only the second Same button (center 250,20) is clicked.
+    let output = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 21, "action": "click", "ref": second }),
+        )
+        .await
+        .unwrap();
+    let wire = text_of(&output);
+    let parsed: Value = serde_json::from_str(&wire).unwrap();
+    assert_eq!(parsed["ok"], true, "{parsed}");
+    assert_eq!(parsed["target"], second, "{parsed}");
+    assert_eq!(parsed["ref"], second, "{parsed}");
+    assert_eq!(parsed["backend_node_id"], 32, "{parsed}");
+    assert_eq!(parsed["aftermath"]["urlChanged"], false, "{parsed}");
+    assert_eq!(
+        downs(&driver),
+        vec![(250.0, 20.0, MouseButton::Left, 1, 0)],
+        "click lands on the ref's node only: {:?}",
+        downs(&driver)
+    );
+
+    // By backend_node_id alone: the first Same button (center 50,20).
+    driver.clear_events();
+    let output = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 21, "action": "click", "backend_node_id": 31 }),
+        )
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_str(&text_of(&output)).unwrap();
+    assert_eq!(parsed["target"], "backendNodeId 31", "{parsed}");
+    assert_eq!(downs(&driver), vec![(50.0, 20.0, MouseButton::Left, 1, 0)]);
+
+    // dblclick with a right button and Control held: counts 1 then 2, right button, CONTROL bit set.
+    driver.clear_events();
+    let output = act
+        .call(ctx(browser.clone()), json!({ "tab": 21, "action": "dblclick", "backendNodeId": 32, "button": "right", "modifiers": ["Control"] }))
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_str(&text_of(&output)).unwrap();
+    assert_eq!(parsed["action"], "dblclick", "{parsed}");
+    assert_eq!(
+        downs(&driver),
+        vec![
+            (
+                250.0,
+                20.0,
+                MouseButton::Right,
+                1,
+                Modifiers::CONTROL.bits()
+            ),
+            (
+                250.0,
+                20.0,
+                MouseButton::Right,
+                2,
+                Modifiers::CONTROL.bits()
+            )
+        ]
+    );
+}
+
+#[tokio::test]
+async fn act_fill_type_press_and_focus_on_a_text_field() {
+    let (act, ax) = act_and_ax_tools();
+    let driver = ax_driver();
+    let browser = FakeBrowser::new(driver.clone(), "continued");
+    let nodes = snapshot_nodes(&ax, &browser, 22).await;
+    let email_ref = node_ref(&nodes, 12);
+    assert_eq!(driver.field_value(12), "old-value");
+
+    // fill replaces (initial value is gone) and never echoes the text.
+    let output = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 22, "action": "fill", "ref": email_ref, "text": "hello@x" }),
+        )
+        .await
+        .unwrap();
+    let wire = text_of(&output);
+    let parsed: Value = serde_json::from_str(&wire).unwrap();
+    assert_eq!(parsed["filled"], email_ref, "{parsed}");
+    assert_eq!(parsed["valueLength"], "hello@x".chars().count(), "{parsed}");
+    assert!(
+        !wire.contains("hello@x"),
+        "typed text must not echo: {wire}"
+    );
+    assert_eq!(driver.field_value(12), "hello@x");
+
+    // type appends key by key (shifted "!" included); focus lands on the field.
+    let output = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 22, "action": "type", "ref": email_ref, "text": "!" }),
+        )
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_str(&text_of(&output)).unwrap();
+    assert_eq!(parsed["typed"], 1, "{parsed}");
+    assert_eq!(driver.field_value(12), "hello@x!");
+    let output = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 22, "action": "press", "ref": email_ref, "key": "Backspace" }),
+        )
+        .await
+        .unwrap();
+    assert!(
+        text_of(&output).contains("\"pressed\""),
+        "{}",
+        text_of(&output)
+    );
+    assert_eq!(driver.field_value(12), "hello@x");
+    let output = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 22, "action": "focus", "ref": email_ref }),
+        )
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_str(&text_of(&output)).unwrap();
+    assert_eq!(parsed["focused"], true, "{parsed}");
+    assert_eq!(driver.focused(), Some(12));
+
+    // fill with empty text clears the field.
+    act.call(
+        ctx(browser.clone()),
+        json!({ "tab": 22, "action": "setValue", "backend_node_id": 12, "value": "" }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(driver.field_value(12), "");
+}
+
+#[tokio::test]
+async fn act_select_hover_scroll_and_checkbox_fill() {
+    let (act, ax) = act_and_ax_tools();
+    let driver = act_driver();
+    let browser = FakeBrowser::new(driver.clone(), "continued");
+    let _ = snapshot_nodes(&ax, &browser, 23).await;
+
+    let output = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 23, "action": "select", "backend_node_id": 34, "values": ["Green"] }),
+        )
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_str(&text_of(&output)).unwrap();
+    assert_eq!(parsed["selected"], json!(["g"]), "{parsed}");
+
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 23, "action": "select", "backend_node_id": 34, "values": ["Purple"] }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("No option matches") && err.contains("Red"),
+        "{err}"
+    );
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 23, "action": "select", "backend_node_id": 34, "value": "b" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("The option is disabled"), "{err}");
+
+    // fill on a select picks the option, like granular fill.
+    let output = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 23, "action": "fill", "backend_node_id": 34, "text": "Red" }),
+        )
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_str(&text_of(&output)).unwrap();
+    assert_eq!(parsed["selected"], json!(["r"]), "{parsed}");
+
+    // hover moves only: one Move at the button center, no Down.
+    driver.clear_events();
+    let output = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 23, "action": "hover", "backend_node_id": 32 }),
+        )
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_str(&text_of(&output)).unwrap();
+    assert_eq!(parsed["hovered"], "backendNodeId 32", "{parsed}");
+    let events = driver.pointer_events();
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert!(
+        matches!(
+            events[0],
+            PointerEvent::Move {
+                x: 250.0,
+                y: 20.0,
+                ..
+            }
+        ),
+        "{events:?}"
+    );
+    assert!(downs(&driver).is_empty());
+
+    // scroll puts the far element in view through the fixed scroll declaration and reports the scroll state.
+    driver.clear_events();
+    let output = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 23, "action": "scroll", "backend_node_id": 35 }),
+        )
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_str(&text_of(&output)).unwrap();
+    assert_eq!(parsed["scrollY"], 500.0, "{parsed}");
+    assert!(driver.calls("Runtime.callFunctionOn").iter().any(|params| {
+        params["functionDeclaration"]
+            .as_str()
+            .is_some_and(|decl| decl.contains("scrollIntoView"))
+    }));
+
+    // checkbox fill with checked:true clicks it once (fake page toggles) and reports the state.
+    let output = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 23, "action": "fill", "backend_node_id": 36, "checked": true }),
+        )
+        .await
+        .unwrap();
+    let parsed: Value = serde_json::from_str(&text_of(&output)).unwrap();
+    assert_eq!(parsed["checked"], true, "{parsed}");
+    assert!(driver.checked_value(36));
+}
+
+#[tokio::test]
+async fn act_refuses_unknown_stale_detached_and_mismatched_targets() {
+    let (act, ax) = act_and_ax_tools();
+    let driver = act_driver();
+    let browser = FakeBrowser::new(driver.clone(), "continued");
+
+    // No ax_snapshot has run for tab 24: ref lookup fails before any dispatch.
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 24, "action": "click", "ref": "e1" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("Unknown ax ref") && err.contains("ax_snapshot"),
+        "{err}"
+    );
+    assert!(driver.pointer_events().is_empty());
+
+    let nodes = snapshot_nodes(&ax, &browser, 25).await;
+    let first = node_ref(&nodes, 31);
+    // A ref the last snapshot never minted.
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 25, "action": "click", "ref": "e9999" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Unknown ax ref e9999"), "{err}");
+    // Ref and backend id disagreeing: refused, nothing dispatched.
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 25, "action": "click", "ref": first, "backend_node_id": 32 }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("disagree"), "{err}");
+    // Bad ref shape (a CSS/name-derived target is not a ref).
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 25, "action": "click", "ref": "#save-btn" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("ax_snapshot ref"), "{err}");
+    assert!(driver.pointer_events().is_empty());
+
+    // Detached between snapshot and act: DOM.describeNode recheck fails, nothing dispatched.
+    driver.detach(31);
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 25, "action": "click", "ref": first }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("stale or detached"), "{err}");
+    assert!(driver.pointer_events().is_empty());
+
+    // Navigation retires the cache: the same ref is stale after the document changes, then unknown.
+    let nodes = snapshot_nodes(&ax, &browser, 26).await;
+    let ref26 = node_ref(&nodes, 32);
+    driver.navigate_elsewhere();
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 26, "action": "click", "ref": ref26 }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains("stale") && err.contains("ax_snapshot"),
+        "{err}"
+    );
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 26, "action": "click", "ref": ref26 }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Unknown ax ref"), "{err}");
+    assert!(driver.pointer_events().is_empty());
+}
+
+#[tokio::test]
+async fn act_validation_and_guards_have_no_side_effects() {
+    let (act, ax) = act_and_ax_tools();
+    let driver = act_driver();
+    let browser = FakeBrowser::new(driver.clone(), "continued");
+    let _ = snapshot_nodes(&ax, &browser, 27).await;
+
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 27, "action": "explode", "backend_node_id": 31 }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Unknown act action"), "{err}");
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 27, "action": "click" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("needs a target"), "{err}");
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 27, "action": "click", "selector": "#b2", "backend_node_id": 31 }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("does not take a `selector`"), "{err}");
+    let err = act.call(ctx(browser.clone()), json!({ "tab": 27, "action": "click", "expression": "document.title", "backend_node_id": 31 })).await.unwrap_err().to_string();
+    assert!(err.contains("`expression`"), "{err}");
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 27, "action": "click", "x": 10, "y": 20, "backend_node_id": 31 }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("x/y"), "{err}");
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 27, "action": "press", "backend_node_id": 33, "key": "NoSuchKey" }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("Unknown key"), "{err}");
+    assert!(
+        driver.pointer_events().is_empty() && driver.key_events().is_empty(),
+        "validation failures dispatch nothing"
+    );
+
+    // Disabled target: refused without force, clickable with it.
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 27, "action": "click", "backend_node_id": 38 }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("is disabled"), "{err}");
+    assert!(driver.pointer_events().is_empty());
+    act.call(
+        ctx(browser.clone()),
+        json!({ "tab": 27, "action": "click", "backend_node_id": 38, "force": true }),
+    )
+    .await
+    .unwrap();
+    assert_eq!(downs(&driver), vec![(450.0, 20.0, MouseButton::Left, 1, 0)]);
+
+    // No visible box (info exists, no box): even force cannot click it, and nothing is sent.
+    driver.clear_events();
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 27, "action": "click", "backend_node_id": 37, "force": true }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("no visible box"), "{err}");
+    assert!(driver.pointer_events().is_empty());
+
+    // Read-only tab: check_input refuses before any CDP dispatch.
+    let browser = FakeBrowser::new(driver.clone(), "continued");
+    browser.set_read_only(true);
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 27, "action": "click", "backend_node_id": 31 }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("read-only"), "{err}");
+    assert!(driver.pointer_events().is_empty());
+
+    // Lease denied for the granular name: act checks the lease as its sub-action.
+    let browser = FakeBrowser::new(driver.clone(), "continued");
+    browser.deny_lease_for("click");
+    let err = act
+        .call(
+            ctx(browser.clone()),
+            json!({ "tab": 27, "action": "click", "backend_node_id": 31 }),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("leased"), "{err}");
+    assert_eq!(browser.lease_checks(), vec!["click".to_string()]);
+    assert!(driver.pointer_events().is_empty());
 }
