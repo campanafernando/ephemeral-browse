@@ -1,0 +1,15 @@
+[package]
+name = "rowser-pack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pack scheduler: bounded Hunt execution over Raptor actors, separate limiters and telemetry"
+
+[dependencies]
+rowser-raptor.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true

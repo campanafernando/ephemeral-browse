@@ -24,6 +24,7 @@ browse-capture = { path = "crates/browse-capture" }
 browse-script = { path = "crates/browse-script" }
 rowser-vault = { path = "crates/rowser-vault" }
 rowser-raptor = { path = "crates/rowser-raptor" }
+rowser-pack = { path = "crates/rowser-pack" }
 
 [profile.release]
 opt-level = "z"
