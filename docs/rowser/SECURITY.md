@@ -138,3 +138,66 @@ como estavam** — as tools novas não ligam nada disso por conta própria.
 - **Continua aberto:** o gap **P0 do `execute`** (§2/§6) — nada da integração
   Rowser o fecha; não tratar `execute` como superfície segura para segredo
   preenchido na aba até fechar aquele item.
+
+## 8. HumanControl / Flare Handoff (protótipo P0)
+
+> Fonte: crate `rust/crates/rowser-stream` (branch `rowser-stream` @ `1abf27f`; base
+> `c523906`). **Não integrado** ao relay/MCP e sem deploy; a superfície default (35 tools,
+> protocolo v3) não muda. Contrato de produto: [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md);
+> decisão: ADDENDUM §7.2.
+
+### 8.1 Credenciais e escopo
+
+- **Token de takeover:** `rstr1.<payload-b64url>.<mac-b64url>`, HMAC-SHA256
+  domain-separated (`rowser-stream-token-v1`), bind
+  `(raptor_id, tab_id, origin, challenge_id, kind, exp_unix, jti)`. Single-use: o `jti` é
+  gasto **só** na verificação bem-sucedida; scope/kind/expirado errado não gasta o token.
+- **TTL:** auth default 60 s, clamp 1–300 s; resume default 120 s (também clampado no mint).
+- **Ticket rotativo:** cada `auth`/`resume` bem-sucedido devolve um **novo** `resume_token`
+  (só na resposta `auth_ok`); o anterior morre no uso. Replay é recusado.
+- **Escopo mínimo:** lease/token por **Raptor + aba + origem + challenge**; nada de perfil
+  inteiro. O servidor só autentica sessão que ele mesmo registrou; claims cruzados no auth são
+  recusados sem gastar o `jti`; a origem é comparada byte-a-byte no bind.
+- **Revogação/rate-limit:** `release`/`revoke`/`fail`/`expire` revogam o challenge na hora;
+  > 5 falhas por challenge em 10 s → `rate_limited` antes de verificar.
+- **Falha genérica:** `Display` de `StreamError` é sempre "human control request refused";
+  o código estável (`auth_failed`, `rate_limited`, `busy`, `expired`, `revoked`,
+  `invalid_transition`, `not_found`, `bad_request`, `paused_for_human`, `internal`) não carrega
+  token, bind, texto ou frame.
+
+### 8.2 Auditoria e logs
+
+- `AuditRecord {at_unix, challenge_id, raptor_id, tab_id, origin, event, outcome}` — **só
+  metadados** (cap 10k, em memória); `event` é um rótulo fechado
+  (`start|take_over|auth|resume_auth|release|revoke|fail|expire|auth_failed`).
+- `StatusEvent` (`protocol: 1`) carrega ids/estado/timestamp/outcome; nunca token, texto, cookie
+  ou frame.
+- Token/key têm `Debug` redigido e `zeroize` no drop; `IssuedToken` não implementa `Display`.
+  Nenhum caminho do crate loga o valor do token ou o texto digitado.
+- Frames são pixels (não DOM); o crate não serializa cookies/tokens/URLs com credencial. O
+  registry anti-egresso e o scrub do relay (§2) continuam valendo fora do crate.
+
+### 8.3 Campos sensíveis e B10
+
+- Campo `type=password` renderiza mascarado por padrão no browser.
+- **B10** (senha revelada bloqueia captura) é gate do relay (§2) e **não** está integrado ao
+  crate P0: o frame vem do screencast do driver, como no fallback atual. Antes de stream/gravar
+  em produção, a integração deve consultar o B10; não existe mascaramento de pixel "por conta"
+  (pixel não é redigido).
+- O buffer de composição de IME nunca é ecoado em evento/log.
+
+### 8.4 Limites do P0 (honestos)
+
+| Limite | Efeito | P1 |
+|---|---|---|
+| Token/key/lease/audit em memória | restart perde replay cache e leases; chave HMAC é do chamador | chave via OpenBao/rotação + cache durável (H7-13) |
+| 2ª conexão com resume válido | também dirige o lease; múltiplos operadores não arbitrados | arbitragem/`4410` explícito (H7-04) |
+| Humano desconecta | lease permanece `human_active` até release/expiração; sem `reason:"disconnected"` | transição explícita + fallback (H7-03) |
+| Expiração lazy | deadline só é aplicado em `expire_due`/API; sem timer de fundo | timer + evento imediato |
+| `GatedTab` | cobre a superfície semântica `TabDriver`; leituras passam; `protocol_send` cru segue a delegação atual do `GuardedTabDriver` | camada relay fecha o caminho cru na integração (H7-09) |
+| Transporte | WS loopback/JPEG, sem TLS; sem WebRTC/QUIC | ingress autenticado/WebRTC só com gatilho |
+| Captura | viewport cheio; crop é metadata; sem pixel-crop server-side | `view=crop` medido (H7-02) |
+| `rowser-flare` | não usada (bind sem `challenge_id`); `HumanControl` tem token próprio | unificar token/ator (H7-14) |
+
+O `handoff` por aba (§3) continua sendo o fallback operacional enquanto a fase 7 não estiver
+integrada; nada nesta seção liga capability/lease/registry por conta própria.

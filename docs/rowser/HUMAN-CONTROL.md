@@ -1,0 +1,311 @@
+# Rowser — HumanControl (controle humano nativo) — contrato de produto e referência
+
+> **Status real (2026-12-15):** protótipo **P0** no crate `rust/crates/rowser-stream`, branch
+> `rowser-stream` @ `1abf27f` (base `c523906`). Sem deploy, sem relay/MCP, sem tocar o browser
+> vivo; **35 tools MCP e protocolo v3 intactos**. A evolução de pixel-crop roda em lane paralela
+> (`stream-evolve`) e **não** está provada aqui. Evidência marcada como **[E]** medida, **[C]**
+> lida no código ou **[P]** proposta — o mesmo critério da nota
+> [`STREAM-RESEARCH.md`](STREAM-RESEARCH.md).
+>
+> **Fonte da decisão:** `ADDENDUM-browser-x-brand.md` §7, §7.1 e §7.2 (decisão do operador,
+> 2026-12-15). Pesquisa/design e ADRs: [`STREAM-RESEARCH.md`](STREAM-RESEARCH.md). Estado do
+> engine e das fases: [`ARCHITECTURE.md`](ARCHITECTURE.md), [`ROADMAP.md`](ROADMAP.md),
+> [`SECURITY.md`](SECURITY.md).
+
+## 1. Decisão: o humano é ator nativo do motor
+
+O controle humano (CAPTCHA/2FA/consentimento/controle manual) **não** é uma transmissão externa
+("screencast/MJPEG de um forwarder separado"). É um ator de primeira classe da sessão/Raptor, no
+mesmo pipeline que o agente já usa:
+
+- mesmo `TabDriver`/render/viewport, mesmo input CDP (`Input.dispatch*`), mesmo isolamento
+  (`BrowserContext`/Flank), mesma pausa Flare e mesmo lease;
+- a API/UX fala **"assumir o controle"** (`take_over`) e **"devolver o controle"** (`release`);
+- o transporte (WS/JPEG hoje, WebRTC/pipe local no futuro) é **detalhe interno**, nunca
+  "stream de vídeo" na superfície pública;
+- `captcha-drag` do mirror-forwarder (`browser-stream`/painel) é **ponte temporária** até a
+  engine nativa; o `handoff` por aba continua sendo o fallback atual.
+
+Consequência de desenho: `HumanControl`/`SessionLease` vivem no motor (crate `rowser-stream`
+neste P0; destino `browse-core`/`browse-cdp`/`rowser` na integração), com testes de
+takeover/release, input fiel e isolamento entre Raptors.
+
+## 2. Estados observáveis
+
+Cadeia de produto (evento por transição, `protocol: 1`):
+
+```text
+running → challenge_detected → handoff_requested → paused
+        → human_active → verifying → resumed | failed | expired
+```
+
+| Estado | Significado | Quem age | `agent_paused` |
+|---|---|---|---|
+| `running` | sem desafio; pré-lease | agente | não |
+| `challenge_detected` | desafio detectado na sessão/Raptor | agente (até pedir takeover) | não |
+| `handoff_requested` | credencial do humano cunhada; humano ainda não conectou | agente/humano | **sim** |
+| `paused` | agente pausado só neste lease | humano | **sim** |
+| `human_active` | humano conectado e dirigindo | humano | **sim** |
+| `verifying` | controle devolvido; verificação do desafio em curso | motor/agente | **sim** |
+| `resumed` | controle de volta ao agente (terminal) | agente | não |
+| `failed` | revogado/erro humano (terminal) | — | não |
+| `expired` | deadline de pausa/token venceu (terminal) | — | não |
+
+Notas do P0 (verificáveis em `rust/crates/rowser-stream/src/state.rs`):
+
+- `begin_challenge` cria o lease já em `challenge_detected`; `running` é o estado pré-lease do
+  enum, aceito por `take_over`.
+- `take_over` emite `handoff_requested` e `paused` (duas transições) antes de devolver o token.
+- `authenticate` (auth ou resume) marca `human_active` e devolve o próximo ticket de resume.
+- `release` emite `verifying` e `resumed` e revoga todas as credenciais do challenge.
+- irmãos **não** pausam: o lease é por `(raptor_id, tab_id, origin)`; há no máximo um lease não
+  terminal por essa chave (`begin_challenge` → `busy`).
+- `verifying` no P0 é transição de estado, não uma verificação real do captcha; a verificação
+  automática (`challenge::detect`) é integração P1.
+- expiração é **lazy**: `expire_due()`/`state()`/`take_over()`/`authenticate()` aplicam o deadline;
+  não há timer de fundo no P0 (ver §10).
+
+## 3. Credenciais: capability single-use + ticket rotativo
+
+Código: `rust/crates/rowser-stream/src/token.rs`; emissão/uso em `state.rs`.
+
+| Item | Contrato P0 |
+|---|---|
+| Formato | `rstr1.<payload-b64url>.<mac-b64url>`; HMAC-SHA256 domain-separated `rowser-stream-token-v1` |
+| Bind | `(kind, raptor_id, tab_id, origin, challenge_id, exp_unix, jti)` — todos comparados na verificação |
+| TTL | auth: default **60 s**, clamp **1..300 s**; resume: default **120 s** (também clampado no mint) |
+| Single-use | `jti` gasto só na verificação bem-sucedida; scope/kind/expirado errado **não** gasta o token |
+| Rotação | cada `auth`/`resume` bem-sucedido devolve **um novo** `resume_token`; o anterior morre no uso |
+| Revogação | `release`/`revoke`/`fail`/`expire` revogam o challenge na hora; novas autenticações falham; o `release` vindo do cliente encerra a conexão; o hub de frames para no `unregister`/`shutdown` |
+| Rate-limit | > **5** falhas por challenge em **10 s** → `rate_limited` antes de verificar |
+| Entrega | token viaja só na resposta `auth_ok`/`take_over`; **nunca** em audit, evento, erro ou log |
+| Escopo | Raptor + aba + origem + challenge; um servidor só autentica sessão que ele mesmo registrou |
+
+O P0 **não** usa `rowser-flare`: o bind daquela crate não carrega `challenge_id` (avaliado e
+descartado no protótipo). O desenho é o mesmo (HMAC, single-use, TTL, replay cache, revogação);
+unificar as duas crates é item P1.
+
+## 4. Entrada nativa completa
+
+Implementação: `src/inject.rs` (CDP) + `src/server.rs` (wire) + `src/coords.rs` (mapeamento).
+Todo input chega ao **mesmo driver** do agente; o caminho do humano não usa o `GatedTab`.
+
+| Entrada | Wire (texto JSON) | Mapeamento CDP | P0 |
+|---|---|---|---|
+| pointer down/move/up/cancel | `{"type":"pointer","phase":"down|move|up|cancel","x","y","client_width","client_height","button","buttons","modifiers","click_count"}` | `mousePressed/mouseMoved/mouseReleased` via `TabDriver::pointer`; `down` emite um move antes para posicionar hover | **sim** |
+| drag | mesma sequência `down` → `move`… → `up` | interpolação de até **16 px** por passo a ~**8 ms** + tempo do dispatch CDP; `cancel` solta no último ponto | **sim** |
+| hover | `move` sem botão | coalescência latest-only ≥ **8 ms** | **sim** |
+| wheel | `{"type":"pointer","phase":"wheel","delta_x","delta_y"}` | `PointerEvent::Wheel` | **sim** |
+| teclado | `{"type":"key","down","key","code","text","modifiers"}` | `KeyEvent` (VK/code/text/modifiers) | **sim** |
+| texto/IME | `{"type":"text","text"}` / `{"type":"ime","text","selection_start","selection_end"}` | `insert_text` / `Input.imeSetComposition` (fallback `insert_text`) | **sim** (contrato/fake; composição real de SO não testada) |
+| touch/pinch | `{"type":"touch","phase","points":[{x,y,id}]}`; `pointer_type:"touch"` para 1 ponto | `Input.dispatchTouchEvent` com N pontos; fallback mouse para 1 ponto | **sim** (contrato/fake; device real não testado) |
+| foco | `{"type":"focus"}` + foco no auth | `Page.bringToFront` | **sim** |
+
+Regra de ouro: **o cliente nunca calcula DPR**. Ele manda coordenada relativa ao display do crop
+(0..client_width/height) e o servidor resolve.
+
+## 5. Cadeia de coordenadas (uma única verdade)
+
+```text
+ponto do cliente (display do crop, 0..client_width × 0..client_height)
+  → razão 0..1 (clamp no P0)
+  → crop CSS: x = crop.x + rx·crop.width, y = crop.y + ry·crop.height
+  → CSS px do viewport → Input.dispatch* (CDP usa CSS/DIP)
+  → device px = css · dpr · page_zoom   (somente metadata do frame)
+```
+
+- P0: frame é do **viewport inteiro**; `crop` vai no header e no mapeamento de input. Não há
+  pixel-crop server-side nem resize dinâmico de viewport.
+- O Flank do motor fixa `deviceScaleFactor: 1, mobile: false`
+  (`browse-cdp/src/browser.rs:519`), então hoje a cadeia é identidade; `ViewMapping` já carrega
+  `dpr`/`page_zoom` e `css_to_device` para quando o Flank evoluir.
+- Zoom/fullscreen no cliente é transformação de **view**; o ponto enviado é sempre normalizado ao
+  crop. P0 faz clamp de ponto fora da área; o contrato de pesquisa propunha recusar 0..1 fora da
+  faixa — decisão fica para o P1.
+- A base existente já prova a dobra de DPR/zoom no `hitl` (`dip_clip` e clique por `fx/fy` em
+  `browse-page/src/hitl.rs`); o P0 reusa o mesmo racional.
+
+## 6. Crop regional e zoom (P0 × P1)
+
+| Peça | P0 (`1abf27f`) | P1 |
+|---|---|---|
+| Crop | **metadata** (`FrameHeader.crop` + `ViewMapping`) e input limitado à região | captura com `clip` no servidor, região de desafio sugerida/automática |
+| Zoom/fullscreen | transformação no cliente | zoom regional server-side + fullscreen com o mesmo mapeamento |
+| Frame | viewport cheia (screencast 20 fps q70; fallback screenshot 200 ms) | frame cheio × crop por lease; pipelining medido (piso de ~46 ms por `captureScreenshot{clip}` **[E]**) |
+| Privacidade | humano vê o viewport inteiro no P0 | default `view=crop`; `view=full` só com lease explícito |
+
+A evolução de pixel-crop está em andamento na lane `stream-evolve`; **não** há resultado
+publicado nesta nota. Não prometer fluidez de crop antes da medição.
+
+## 7. API interna P0 e WS v1
+
+### 7.1 Superfície pública (interna)
+
+Fonte: `src/lib.rs`; a API fala só takeover/release.
+
+| Tipo | Papel |
+|---|---|
+| `HumanControl` | leases, estados, tokens, broadcast de status, audit; `begin_challenge`, `take_over`, `take_over_for`, `authenticate`, `release`, `revoke`, `fail`, `expire_due`, `state`, `ensure_agent_allowed`, `subscribe`, `audit` |
+| `GatedTab` | `TabDriver` do agente com escrita recusada (`Refused("paused_for_human")`) enquanto o lease pausa; leituras passam; irmãos intactos |
+| `StreamServer` | bind loopback `127.0.0.1:0`; `register_tab` (screencast CDP real) / `register` (hub manual p/ teste); `shutdown` |
+| `FrameHub` | hub latest-only (`watch`), `seq` monotônico, `spawn_for_tab` (screencast + fallback), `stop` |
+| `ViewMapping`/`Crop` | crop CSS, viewport, DPR/zoom; `client_to_css`, `css_to_client`, `css_to_device` |
+| `TokenService` | mint/verify/revoke, replay cache, rate-limit |
+| `TabInjector`/`InputInjector` | injeção CDP real; trait permite fake determinístico nos testes |
+
+### 7.2 WS v1 (detalhe de transporte)
+
+- Primeiro frame de texto: `{"protocol":1,"type":"auth"|"resume","token":…}` (+ claims opcionais
+  `raptor_id`, `tab_id`, `origin`, `challenge_id`; claim divergente do bind é recusado **sem**
+  gastar o token). Timeout de auth: 5 s.
+- `auth_ok`: `{protocol, type, challenge_id, raptor_id, tab_id, origin, state, resume_token,
+  resume_expires_unix}` — o ticket rotativo viaja **só** aqui.
+- Server→client: texto `status`/`error`/`pong`; binário
+  `[u32 BE header_len][FrameHeader JSON][JPEG]`.
+- `FrameHeader`: `protocol`, `type:"frame"`, `seq`, `at_unix_ms`, `viewport_width/height`,
+  `device_width/height?`, `device_pixel_ratio`, `crop`, `fallback`.
+- Client→server: `ack{seq}`, `pointer`, `key`, `text`, `ime`, `touch`, `focus`, `ping`,
+  `release`.
+- Backpressure: janela de ack **8**, fila de saída **32**, `watch` latest-only, `try_send` →
+  descarta frame, nunca bloqueia o hub; input nunca espera frame.
+- Erros P0: texto `{"protocol":1,"type":"error","code":"…"}` com códigos estáveis
+  (`auth_failed`, `rate_limited`, `busy`, `expired`, `revoked`, `invalid_transition`,
+  `not_found`, `bad_request`, `paused_for_human`, `internal`); `Display` genérico, sem token.
+  Close codes numéricos (`44xx`) do contrato de pesquisa são **P1**, não P0.
+- Conexão é loopback (sem TLS) no P0; exposição remota exige o transporte/ingress da integração.
+
+## 8. Superfície de produto: SDK, CLI, eventos e webhook
+
+| Peça | P0 | P1 (contrato) |
+|---|---|---|
+| SDK | não existe | `browser.handoff.request()`, `.takeOver()`, `.release()`, `on("handoff.state")` |
+| CLI | não existe | `rowser handoff request|status|release --raptor …` |
+| MCP | não existe (`rowse.rs` intocado) | tool `human_control {action: request|take_over|release|status}` atrás de flag; `request_flare` compatível |
+| Eventos | `StatusEvent` `protocol:1` no broadcast + repasse ao cliente do challenge | stream SSE/webhook + eventos versionados (`contract:1`) |
+| Webhook | não existe | `handoff.requested` / `handoff.resolved` assinados (HMAC), só metadados |
+| Notificação | não existe | painel/Telegram/e-mail como canais, sem conteúdo sensível |
+| UI | não existe | card "Rowser precisa de você", banner "Você está no controle", botão devolver |
+
+Nada acima muda a superfície default: sem flag, continuam **35 tools MCP com Labs off / 36
+registradas** e o protocolo v3.
+
+## 9. UX, estados visuais, mobile e acessibilidade
+
+Especificação de produto (P1; o P0 não tem UI):
+
+| Estado | Superfície |
+|---|---|
+| `running` | nada visível |
+| `challenge_detected` | badge discreto "desafio detectado" |
+| `handoff_requested` | card "Rowser precisa de você" + botão **Assumir controle** |
+| `human_active` | banner fixo **"Você está no controle"**, borda de foco, botão **Devolver controle**, `ESC` devolve |
+| `verifying` | "verificando…" com spinner não bloqueante |
+| `resumed` | toast "Controle devolvido ao agente" |
+| `expired`/`failed` | "Sessão expirada — o agente segue com o handoff padrão" + motivo estável |
+
+- **Mobile/touch:** toque e pinça; botão de devolver sempre alcançável; nada depende de hover.
+- **Acessibilidade:** foco visível, contraste ≥ 4.5:1, `aria-live="polite"` nas transições,
+  atalhos `Tab`/`Enter`/`ESC`, leitor de tela recebe **estado + instrução** (nunca pixels),
+  respeito a `prefers-reduced-motion`. Um canvas de pixels exige uma camada DOM paralela de
+  status/controles.
+- **Feedback:** indicador claro de "você está no controle" e "controle devolvido"; nenhum texto
+  de captcha/código/senha é ecoado na UI, em evento ou em log.
+
+## 10. Erros, timeout, desconexão e fallback
+
+| Situação | P0 | Alvo P1 |
+|---|---|---|
+| Timeout de pausa | default **600 s** (clamp 1..3600); expira no próximo `expire_due`/API | timer de fundo + evento `expired` imediato |
+| Timeout de token | auth default **60 s** (clamp 1..300); `expired` na verificação | idem + métrica |
+| Humano desconecta | WS fecha e os forwarders morrem; lease **permanece `human_active`** até release/expiração; não há `reason:"disconnected"` | transição explícita `disconnected` → `verifying`/`expired` + fallback automático |
+| Release | `verifying → resumed`, credenciais revogadas | confirmação opcional para 2FA/pagamento |
+| Revogação/erro | `failed` com outcome estático (`revoked`, `human_error`, …) | idem + webhook |
+| Fallback | `handoff` atual por aba continua existindo, **não** é chamado automaticamente pelo crate | fallback automático em `failed`/`expired`, mesmo outcome `resumed/timeout/cancelled` |
+| Agente durante o handoff | irmãos seguem; escritas no lease pausado são recusadas | idem, com fila/retomada explícita |
+
+O agente **não trava**: a chamada recebe o estado/evento e pode seguir com outros Raptors; o
+Raptor pausado retoma no release/expiração.
+
+## 11. Segurança e privacidade
+
+- **Sem segredo no transporte de controle:** token, ticket, texto digitado, cookies e frames
+  nunca entram em audit, evento, erro ou log. `IssuedToken`/`StreamKey` têm `Debug` redigido e
+  `zeroize`; erros usam códigos estáticos.
+- **Escopo mínimo:** lease/token por Raptor + aba + origem + challenge; cross-scope é recusado
+  (inclusive claims cruzados no auth) sem gastar `jti`; servidor só aceita sessão registrada nele.
+- **Revogação e rate-limit:** release/revoke/expire/fail revogam na hora; > 5 falhas/10 s por
+  challenge → `rate_limited`.
+- **Campos sensíveis:** `type=password` renderiza mascarado pelo browser; **B10** (senha
+  revelada bloqueia captura) é gate do relay e **não** está integrado ao crate P0 — o frame é do
+  screencast do driver, como no fallback atual. Integração deve consultar B10 antes de
+  stream/gravar e nunca mascarar pixels "por conta" (pixel não é redigido).
+- **Frames são pixels, não DOM:** não serializar cookies/URLs com credencial; registry
+  anti-egresso/scrub do relay continuam valendo fora do crate.
+- **Rede:** bind loopback `127.0.0.1:0`, porta efêmera, sem TLS no P0; nada exposto à rede.
+- **Auditoria:** `AuditRecord {at_unix, challenge_id, raptor_id, tab_id, origin, event, outcome}`
+  (cap 10k, em memória), events `start|take_over|auth|resume_auth|release|revoke|fail|expire|
+  auth_failed`; sem conteúdo.
+
+## 12. Testes e evidências P0
+
+Comandos (cwd `rust/`, `CARGO_TARGET_DIR` próprio, Chrome for Testing 159 via
+`OPENCODE_BROWSER_CHROME`):
+
+```bash
+cargo test -p rowser-stream --locked -- --test-threads=1 --nocapture
+cargo clippy -p rowser-stream --all-targets --locked -- -D warnings
+cargo fmt -p rowser-stream -- --check
+```
+
+Resultado medido **[E]**:
+
+| Frente | Evidência |
+|---|---|
+| Unit (lib) | 12 testes (token, coords, protocol) |
+| `tests/human_control.rs` | 4 testes: state machine/takeover/release/irmão; timeout/revoke; tokens single-use/TTL/scope/rate-limit; fake transport com frames, input, reconnect e sentinela de segredo fora do audit |
+| `tests/e2e_slider.rs` | 1 teste com **2 Raptors headless reais** e slider sintético (track 400 px; exige `pointerdown`, ≥ 8 moves ≥ 80 ms, `pointerup` na faixa) |
+| E2E observado | A: 25 moves, span ≈ **419 ms**, `__verified=true`; B intocado até o próprio drag; release devolve `resumed` e o `GatedTab` volta a aceitar pointer |
+| Cross-scope | token A com claims de B → `error/auth_failed`; token A continua válido depois |
+| Primeiro frame | ≈ **44 ms** após auth (2 Raptors, loopback) |
+| Latência input→paint | amostras move(A) `[65.8, 16.5, 25.8, 6.0, 19.6, 332.0] ms`, move(B) `[29.7, 11.7, 24.5, 16.1, 12.9, 337.2] ms` → **p95 = 337,2 ms** |
+| Clippy/fmt | 0 warnings; fmt aplicado e testes revalidados |
+
+**Leitura honesta da latência:** o típico por move é **6–66 ms**; o p95 é dominado pelas duas
+amostras de `pointerup` (~332–337 ms), que esperam a fila de interpolação dos moves grosseiros
+do cliente sintético terminar no handler sequencial. Rodadas anteriores deram 332–343 ms; antes
+do ajuste para 16 px/8 ms, 498 ms. O alvo de produto **≤ 150–250 ms p95 não foi atingido** no
+P0 — está reportado, não maquiado.
+
+## 13. Limitações e roadmap P1
+
+Limitações do P0 (todas verificáveis no código/testes):
+
+- p95 acima do alvo em cliente grosseiro; otimizar coalescência de moves enfileirados, dispatch
+  sem `await` por ponto ou cadência adaptativa.
+- Transporte só WS/JPEG; sem WebRTC/QUIC, gravação/replay, resize dinâmico de viewport ou
+  pixel-crop server-side.
+- Sem SDK/CLI/webhook/notificação, UI web/mobile ou acessibilidade; sem mascaramento de pixel de
+  senha revelada (B10 não wired).
+- Sem relay/MCP/tools; `protocol_send` cru continua delegado (a camada relay deve fechar o gate);
+  `GatedTab` cobre a superfície semântica `TabDriver`.
+- Um lease não terminal por `(raptor, tab, origin)`; múltiplos operadores no mesmo lease não são
+  arbitrados (2ª conexão com resume válido também dirige).
+- Token/lease/audit em memória: restart perde replay cache e leases; chave HMAC é do chamador
+  (rotação/OpenBao é integração futura); expiração lazy.
+- OOPIF/captcha em iframe cross-origin não exercitado; drag HTML5 nativo
+  (`Input.setInterceptDrags`) não usado; composição real de IME do SO e touch/pinch em device
+  real não testados.
+- `verifying` não reusa `challenge::detect`; o fallback `handoff` não é acionado pelo crate.
+
+Backlog P1 detalhado (IDs, aceite, riscos) em [`ROADMAP.md`](ROADMAP.md) §14; segurança em
+[`SECURITY.md`](SECURITY.md) §8. Ordem sugerida: latência/coalescência → pixel-crop medido →
+desconexão/reconexão → SDK/eventos/webhook → mobile/a11y → integração relay/MCP atrás de flag.
+
+## 14. Links
+
+- [`STREAM-RESEARCH.md`](STREAM-RESEARCH.md) — pesquisa comparativa, medições e ADRs 1–6.
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — decisão §7.2 e posição do crate no motor.
+- [`SECURITY.md`](SECURITY.md) — token/audit/B10/escopo e limites.
+- [`ROADMAP.md`](ROADMAP.md) — fase 7 (P0 feito em protótipo; P1).
+- [`TOOLS.md`](TOOLS.md) §7 — `request_flare` atual (handoff por aba, compatibilidade).
+- [`INTEGRATION.md`](INTEGRATION.md) — integração atrás de flag e superfície default intacta.
