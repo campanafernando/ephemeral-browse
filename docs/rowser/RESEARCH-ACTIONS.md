@@ -35,7 +35,9 @@
 >   `StreamServer`, status JSON aditivo com os contadores e ack documentado (ADR-12:
 >   auditoria/latência + janela soft de 8, não crédito de flow-control). Drop nunca silencioso.
 > - **Soak:** 300 s medido no P1-12 (39.538 hunts/316.304 tasks, RSS slope 0,63 kB/s flat
->   fds/threads, 0 zumbis/permits); soak 1 h `SOAK_FULL=1` manual **não rodado**.
+>   fds/threads, 0 zumbis/permits); **soak 1 h `SOAK_FULL=1` medido/fechado @ `9bef366`**
+>   (485524 hunts/3884192 tasks, RSS 5500→5108 kB slope -0,1 kB/s, 7 passed EXIT:0;
+>   fecha RA-P2-04 no recorte P1-12).
 > - **RA-STYLE (P0-R4 core) aplicado** em `8d88f86` (merge `0e3ce14`): edition 2024,
 >   toolchain/rustfmt, lints core. **Pendentes** RA-STYLE-01..08: MSRV/`rust-version`,
 >   `pedantic`, `missing_docs`, `unreachable_pub`, `allow_attributes`, `#[non_exhaustive]`,

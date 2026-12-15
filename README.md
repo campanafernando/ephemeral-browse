@@ -133,8 +133,10 @@ handoff({ tab: 12, message: "Resolva o captcha e clique em Continue" })
   WebRTC/DNS medidos **via tool** (`egress_tool`, `4287ddc`); **407 autenticado via tool
   FECHADO** HTTP+CONNECT (`flank.proxyRef`+`Fetch`, `a373bc7`/`eee9661`; limites cert
   TLS/capability-mint/SOCKS) e egress público não medido. Gap-wave da Fase 1
-  @ `4269f50`: soak 300 s medido (1 h em background), kill+supervisor em teste único
-  (`hunt supervise`), RA-STREAM-05 parcial / RA-STREAM-07 aplicado (`StreamMetrics`).
+  @ `4269f50` + close @ `9bef366`: soak 1 h medido (485524 hunts/3884192 tasks,
+  RSS 5500→5108 kB slope -0,1 kB/s; 7 passed EXIT:0; workspace test8 EXIT 0
+  1094/0/2), kill+supervisor em teste único (`hunt supervise`), RA-STREAM-05 parcial /
+  RA-STREAM-07 aplicado (`StreamMetrics`); §12 Fase 1 atendido tecnicamente (ROADMAP).
 - [`docs/rowser/ROADMAP.md`](docs/rowser/ROADMAP.md) — status real das fases 0–7 e próximos passos.
 - [`docs/rowser/HUMAN-CONTROL.md`](docs/rowser/HUMAN-CONTROL.md) — contrato de produto/UX do
   controle humano nativo (take over/release, estados, token, input, segurança) e status P0/P1
