@@ -28,6 +28,16 @@ impl SecretValue {
         self.0.is_empty()
     }
 
+    /// Number of characters (not bytes) the secret would occupy in a page.
+    ///
+    /// Computed without copying: invalid UTF-8 falls back to the byte length.
+    pub fn chars(&self) -> usize {
+        match std::str::from_utf8(&self.0) {
+            Ok(text) => text.chars().count(),
+            Err(_) => self.0.len(),
+        }
+    }
+
     /// Reads the secret.
     ///
     /// Crate-private on purpose: callers outside this crate operate on
@@ -96,6 +106,14 @@ mod tests {
         assert_eq!(SecretValue::from("abc").len(), 3);
         assert_eq!(SecretValue::from(String::from("abcd")).len(), 4);
         assert_eq!(SecretValue::from_bytes(vec![1, 2]).len(), 2);
+    }
+
+    #[test]
+    fn chars_counts_characters_not_bytes() {
+        assert_eq!(SecretValue::from("abc").chars(), 3);
+        assert_eq!(SecretValue::from("pä").chars(), 2);
+        assert_eq!(SecretValue::from("pä").len(), 3);
+        assert_eq!(SecretValue::from_bytes(vec![0xff, 0xfe]).chars(), 2);
     }
 
     #[test]
