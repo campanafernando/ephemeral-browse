@@ -49,9 +49,18 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
 | `network` stop | redaction semeada nos exchanges acabados. |
 | `screenshot`/`screenshot_diff`/`recording` start | B10 somente (senha revelada). |
 | Todo resultado/log | scrub pós-chamada (raw, JSON-escaped, URL-encoded); `tabs`/`status` usam registry de todas as abas. |
-| `execute` (QuickJS) | guardas por tool interna + lease; **gap P0** abaixo. |
+| `execute` (QuickJS) | guarda `browse-script` recusa `eval`/`page.evaluate`/`locator.evaluate`/`query` (`$$eval`/`evaluateAll`) em aba com segredo — mesmo erro do `eval`, sem valor, **antes** do attach (P0-R3, `8c63bdb`); tools de script fixo interno têm guardas próprias (§6). |
 
 - `fill_secret` recheca frame/generation no instante do fill (TOCTOU) e resolve 1× mesmo com retry.
+- **P0-R3 fechado com qualificação:** a camada `execute` (`browse-script`, hospedeiro
+  QuickJS) consulta o registry da aba antes de despachar os caminhos de avaliação do
+  chamador (`page.evaluate`, `locator.evaluate`, `browse.eval`, `page.$$eval`,
+  `locator.evaluateAll`) e antes do attach do `query` — recusa com o mesmo texto do
+  `eval`, sem executar e sem valor no erro. Script que não avalia nada na aba com
+  segredo (snapshot/click/status) continua legítimo; tools de script **fixo** interno
+  (`extract`, snapshot, pdf, console, webmcp) não são bloqueadas por essa guarda
+  porque cada uma já tem recusa/scrub próprios na sua crate. Teste:
+  `browse-script --test execute_secret_guard` (fake harness, sem Chrome).
 - Senha digitada em campo `type=text` (revelada) aciona B10: bloqueia snapshot/screenshot/HAR/
   recording/pdf/eval até ser mascarada. Registrar o fato sem valor e recomendar rotação.
 - `demonstrate` só redige `type=password` (gap conhecido para outros campos).
@@ -72,6 +81,16 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
 - `Target.createBrowserContext` isola cookies/storage logicamente no mesmo processo; não é
   isolamento de processo (blast radius compartilhado) — trilha processo-por-identidade para
   isolamento forte.
+- **Limites medidos do relay/extensão (P1-11):** na sessão de aba via `chrome.debugger`
+  (Chrome 159), comandos browser-level (`Target.createBrowserContext`/`disposeBrowserContext`/
+  `getBrowserContexts`/`getTargets`/`attachToTarget`…)respondem `Not allowed` e
+  `Emulation.setTimezoneOverride`/`setLocaleOverride` só funcionam para trusted clients.
+  Decisão: manter **processo-por-Raptor** e usar a extensão só no escopo de aba —
+  detalhe e fontes em [`CDP-LIMITS.md`](CDP-LIMITS.md).
+- **Launch do Raptor é fail-closed:** `launch_raptor` retorna o erro tipado
+  `isolated_context_not_available` (endpoint loopback exigido, perfil temporário
+  `chmod 0700` criado atomicamente, proxy redigido do erro) e **nunca** cai para o
+  perfil/extensão do usuário; falha remove processo e perfil.
 
 ## 5. Auditoria
 
@@ -85,7 +104,7 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
 
 | Gap | Status |
 |---|---|
-| `execute` code-mode `page.evaluate` não consulta registry de segredo preenchido (fura a recusa do `eval`) — **P0** | aberto no fork base; fechar antes de portar/aliases (`secrets-llm.md §7`). |
+| `execute` code-mode `page.evaluate`/`locator.evaluate`/`$$eval`/`evaluateAll` vs registry — **P0** | **fechado com qualificação em P0-R3** (`8c63bdb`): guarda no hospedeiro `browse-script` antes do attach, mesmo erro do `eval`, sem valor; teste `execute_secret_guard`. Tools de script fixo interno seguem com guardas próprias por crate — não afirmar "execute seguro" sem essa qualificação. |
 | Enforcement de capability não ligado em prod (relay/adapter default off) | aberto; decisão/janela do operador. |
 | Replay cache do adapter é em-processo (janela após restart dentro de `exp`) | risco conhecido. |
 | Registry por aba em memória: perdido em restart; valores em plaintext no processo | risco conhecido; `zeroize`/estado ligado à Fase 5. |
@@ -93,7 +112,7 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
 | `demonstrate` redige só `type=password` | usar só quando não há segredo em outros campos. |
 | Updater: sem `OPENCODE_BROWSER_RELEASE_SERVICE`, nenhuma rede/instalação (Fase 0) | implementado e testado. |
 | Imprints só em memória do processo + **sem IndexedDB** (chave process-local sem env) | integração atrás de flag; restart perde envelopes/chave — persistência é pendência (ver §7). |
-| Proxy do Flank sem auth 407/PAC/`proxyRef` no driver (só `--proxy-server`) | driver integrado não implementa; `flank_hardening.rs` (5 testes Chrome real) provou 407 HTTP/HTTPS CONNECT+TLS, SOCKS5, bypass e egress isolado no Chrome, não na tool. |
+| Proxy do Flank sem auth 407/PAC/`proxyRef` no driver (só `--proxy-server`); `geolocation` do Flank concede permissão browser-level **só no processo dedicado** do Raptor (`grantPermissions`); processo confirmado loopback/`0700` | driver integrado não implementa; `flank_hardening.rs` (5 testes Chrome real) provou 407 HTTP/HTTPS CONNECT+TLS, SOCKS5, bypass e egress isolado no Chrome, não na tool. |
 | `vault_totp` só atrás da flag Rowser; base32 estrito (maiúsculas, sem espaços) e sem skew/reuso além da janela de 30 s | implementado em `browse-page`; seed e código nunca no output, código registrado no registry (§7). |
 | Flare: token interno best-effort por chamada; sem WebRTC/QUIC; ator da crate não wired | pausa visível é o `handoff` atual por aba (§7). |
 
@@ -101,7 +120,8 @@ Com segredo preenchido na aba, o registry em memória recusa ou redige:
 
 Detalhes em [`INTEGRATION.md`](INTEGRATION.md). Nada aqui muda o default:
 sem `OPENCODE_BROWSER_ROWSER_TOOLS=1` / `ROWSER_TOOLS=1` nenhuma tool nova é
-registrada (6 tools do relay; 35 MCP com Labs off / 36 registradas).
+registrada (6 tools do relay; 35 MCP com Labs off / 36 registradas; flag ON: 9 tools
+Rowser — 8 do relay + `vault_totp` — total derivado 45/44).
 Registry anti-egresso (§2), capability (§1) e lease seguem **default off /
 como estavam** — as tools novas não ligam nada disso por conta própria. O E2E
 real (`browse-relay/tests/rowse_e2e.rs`) roda a cadeia via relay com Chrome
@@ -148,6 +168,17 @@ headless próprio do teste (nunca o Chrome do operador) e não cobre MCP stdio.
   aba mata o processo e remove o perfil; `destroy_raptor` encerra
   abas/processo e remove o perfil. Proxy do Flank vai por `--proxy-server` e só
   é reportado como `"configured"` (userinfo nunca ecoa).
-- **Continua aberto:** o gap **P0 do `execute`** (§2/§6) — nada da integração
-  Rowser o fecha; não tratar `execute` como superfície segura para segredo
-  preenchido na aba até fechar aquele item.
+- **`act` sem caminho de segredo (P3-07, `0704832`):** alvo só por `ref` AX/
+  `backendNodeId` com recheck `DOM.describeNode` anti-TOCTOU; **sem** `secret_ref`,
+  sem JS arbitrário, sem CSS de nome/id da página; texto de `fill`/`type` nunca é
+  ecoado em output/erro/log e não entra no secret registry da aba (segredo continua
+  só em `vault_fill`/`fill_secret`/`vault_totp`). Lease gate inclui `act`,
+  `vault_fill` e `vault_totp` (`48805e8`).
+- **Telemetria do Pack sem segredo por construção (P1-13):** `rowser-pack` emite só
+  ids Swarm (`hunt/raptor/browser_context/target/task`), outcome e duração — nenhum
+  campo de texto livre; mensagem de executor/valor de página não tem como vazar
+  (teste canário). Crates `rowser-raptor`/`rowser-pack` são biblioteca; a tool `hunt`
+  (P1-09) ainda não está registrada.
+- **P0 do `execute` fechado com qualificação (P0-R3):** ver §2/§6 — a guarda cobre os
+  caminhos de avaliação do chamador de script; afirmar apenas "aberto" (ou "seguro"
+  sem qualificar) está desatualizado.

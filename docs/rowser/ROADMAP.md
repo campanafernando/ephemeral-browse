@@ -10,18 +10,41 @@
 | Fase | Entrega | Status real | Evidência |
 |---|---|---|---|
 | 0 | CLI/pacote `rowser`, alias, marca/docs, updater isolado, contrato das 9 tools | **Feita** | Superfície default intacta: 35 tools MCP com Labs off / 36 registradas |
-| 1 | Raptor isolado + Flank | **Protótipo provado + integração parcial** | Protótipo: `Target.createBrowserContext` isolou cookies/storage e resolveu 407 via `Fetch` em teste (Chrome 159). Integrado: **processo Chromium por Raptor** (`launch_raptor`), sem pool multi-contexto. Flank hardening (5 testes Chrome real, `401b889`): 407 HTTP/HTTPS CONNECT+TLS, SOCKS5, bypass e egress isolado **no Chrome**; o driver integrado segue só com `--proxy-server`/`--proxy-bypass-list` |
+| 1 | Raptor isolado + Flank | **Protótipo provado + integração parcial (Fase 1 em andamento)** | Protótipo: `Target.createBrowserContext` isolou cookies/storage e resolveu 407 via `Fetch` em teste (Chrome 159). Integrado: **processo Chromium por Raptor** (`launch_raptor` tipado), sem pool multi-contexto (P1-11 mediu `Not allowed` pela extensão). Crates `rowser-raptor`/`rowser-pack` entregues (ator/Hunt fake), tool `hunt` pendente (P1-09). Flank hardening (5 testes) + geo por Raptor em Chrome real; soak curto 3 s flat, 1 h manual não rodado |
 | 2 | Imprint cifrado + clone | **Protótipo provado + integração parcial** | Envelope ChaCha20-Poly1305/AAD/sha256 com canário ausente provado; integrado **em memória** (cookies + local/sessionStorage), **sem IndexedDB**, sem persistência em disco |
-| 3 | Percepção AX | **Protótipo provado + integrada** | Fixture: 290 nós → 30 (−90% vs HTML cru na projeção). Integrado: `ax_snapshot` `compact`/`aria`/`ax` **sem emitir `value`** (nem descendentes textuais de valor); OOPIF fora da sessão principal; E2E real cobre canário |
+| 3 | Percepção AX | **Protótipo provado + integrada (em andamento)** | Fixture: 290 nós → 30 (−90% vs HTML cru na projeção). Integrado: `ax_snapshot` `compact`/`aria`/`ax` sem emitir `value` (nem descendentes textuais de valor) e `act` por `ref`/`backendNodeId` com recheck anti-TOCTOU; OOPIF fora da sessão principal; E2Es reais cobrem canário e ação (P3-07) |
 | 4 | Flare HITL por Raptor | **Protótipo provado + integração parcial** | Crate `rowser-flare`: token single-use + teste 3 Raptors (irmãos seguem). Integrado: `request_flare` via `handoff` atual + token interno; ator/WebRTC/QUIC **não wired** |
 | 5 | Vault + TOTP | **Protótipo provado + integração parcial** | `rowser-vault`: vetores RFC 6238 validados, `SecretValue` zeroizado. Integrado: `vault_fill` delega a `fill_secret` e `vault_totp` preenche código TOTP (6/30/SHA-1) atrás da flag; sem OTP IMAP/webhook |
 | 6 | Engine `//content` | **Não iniciada** | Gatilhos de [`ARCHITECTURE.md`](ARCHITECTURE.md) inalterados (exigência de produção impossível via CDP + impacto medido + equipe C++ aprovada) |
 
-> **Integração atual (2026-12-15):** branch `rowser-integration` @ `eedf12d` (base destes docs).
+> **Integração atual (2026-12-15):** branch `rowser-integration` @ `82efabb` (base destes docs).
 > E2E real `rowse_e2e` executado e verde (6 runs; 1 falha sob carga quando o watchdog matou o
 > Chrome de teste no trigger RSS antigo), Flank hardening com 5 testes Chrome real e
 > `vault_totp` atrás da flag. Detalhes e limites em [`INTEGRATION.md`](INTEGRATION.md). A §1
 > abaixo é o retrato dos protótipos e não é reescrita.
+
+> **Atualização datada 2026-12-15 (Fase 1 medida @ `82efabb`):** fecha-se o **P0-R3**
+> (`8c63bdb`) e avançam **P1-06/07/08/10/11/12/13** e **P3-07** (tabela abaixo, com
+> SHA/evidência). **Seguem em andamento, sem afirmação de fechamento:** P0-R4 (edition 2024/lints),
+> P1-09 (tool `hunt`), toda a Fase 2, a Fase 5 além do já integrado atrás de flag e o stream/
+> HumanControl nativo. O backlog §3–§9 e o §1 são preservados como histórico; o estado corrente
+> das tarefas é esta nota + a tabela seguinte.
+
+## Status das tarefas (medido @ `82efabb`, 2026-12-15)
+
+| ID | Status | SHA | Evidência / limite honesto |
+|---|---|---|---|
+| P0-R3 | **Fechado** | `8c63bdb` | `browse-script` recusa `eval`/`page.evaluate`/`locator.evaluate`/`query` (`$$eval`/`evaluateAll`) em aba com registry de segredo (mesmo erro do `eval`, sem valor, antes do attach); teste `browse-script --test execute_secret_guard` |
+| P1-06 | Feito (crate) | `571385d` | `rowser-raptor`: ator/estados/cancel token pai→filho/sem `Mutex`; 5 unit + 16 integração. Sem adaptador de driver real (fica P1-07/P1-08) |
+| P1-07 | Feito (crate) | `1cce7ff` | `rowser-pack`: `PackLimits`, scheduler, Hunt validate/barrier/`CollectAll`/`FailFast`/timeout/drain; 15 unit + 12 integração; p95 barrier 8 ~0,9–1,2 ms <50 ms (fake, sem Chrome) |
+| P1-08 | Feito atrás de flag | `38f9559` | `launch_raptor` erro tipado `isolated_context_not_available`, sem fallback p/ perfil do usuário, cleanup/perfil `0700`, endpoint loopback; `spawn_raptor`/`destroy_raptor` com 2 Raptors reais; flag OFF 6 / ON 13+1 (relay) |
+| P1-09 | **Pendente** | — | Tool MCP `hunt` não registrada; o scheduler existe na crate `rowser-pack` |
+| P1-10 | Feito atrás de flag | `38f9559` | Flank `geolocation` por Raptor + TZ/locale/UA/viewport/geo testados (`raptor_flank`, `spawn_raptor`, `rowse_e2e`); `grantPermissions` é browser-level no processo dedicado; OOPIF/worker fora |
+| P1-11 | Feito (decisão medida) | `a145376` | [`CDP-LIMITS.md`](CDP-LIMITS.md): relay/extensão Chrome 159 recusa `Target.createBrowserContext`/browser-level `Not allowed`, TZ/locale só trusted clients; mantém processo-por-Raptor |
+| P1-12 | Feito parcial honesto | `84c6133` | Soak curto default 3 s flat (RSS 5520→5544 kB, fds 10→10, threads 6→6, zumbis 0, permits 0); `SOAK_FULL=1` 1 h manual **não rodado**; failpoints/supervisor `driver_lost`→Failed→novo Raptor (`CollectAll`), `FailFast` sem reposição; 100 targets create/dispose `getTargets` 3→3, fds 13→13; kill Chrome real → falha sem zumbi + relaunch. Kill e supervisor provados em metades separadas; 100 targets ≠ `createBrowserContext` |
+| P1-13 | Feito (crate) | `1cce7ff` | Telemetria metadata-only: ids Swarm/outcome/duração, sem texto livre/segredo (canário ausente provado) |
+| P3-07 | Feito atrás de flag | `0704832` (+`48805e8`) | Tool `act` por `ref`/`backendNodeId` com recheck `DOM.describeNode`; sem CSS de nome/id, sem `secret_ref`/JS, texto não ecoado; lease gate inclui `act`/`vault_fill`/`vault_totp`; `rowse_tools` 18, `rowse_act_e2e` 1. Limites: frame principal, refs `aria` fora, sem hit-test/upload/drag/dialog |
+| P0-R4, P2-*, P5-* (além do integrado), stream | Em andamento | — | Não fechados; não afirmar conclusão sem evidência nova (ver `PHASE-HANDOFF.md`) |
 
 ## 1. Estado medido (2026-12-15)
 
