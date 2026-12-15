@@ -16,10 +16,15 @@
 
 #![deny(unsafe_code)]
 
+#[cfg(feature = "fail")]
+pub mod failpoints;
 pub mod hunt;
 pub mod limits;
 pub mod scheduler;
 pub mod telemetry;
+
+#[cfg(feature = "fail")]
+pub use failpoints::{FailpointRegistry, ReplacementPolicy, SupervisedReport, run_supervised};
 
 pub use hunt::{
     Hunt, HuntError, HuntMode, HuntReport, HuntStatus, HuntTask, TaskOutcome, TaskResult,

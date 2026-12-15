@@ -5,6 +5,11 @@ edition.workspace = true
 license.workspace = true
 description = "Pack scheduler: bounded Hunt execution over Raptor actors, separate limiters and telemetry"
 
+[features]
+# Test-only chaos hooks (failpoint registry + replacement supervisor).
+# Ships no code into default builds; used by tests/soak.rs (P1-12).
+fail = []
+
 [dependencies]
 rowser-raptor.workspace = true
 serde.workspace = true

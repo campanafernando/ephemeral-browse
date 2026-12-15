@@ -254,6 +254,8 @@ pub struct PackScheduler {
     telemetry: Arc<Telemetry>,
     /// Root of every hunt token this scheduler spawns.
     token: CancellationToken,
+    #[cfg(feature = "fail")]
+    failpoints: Option<Arc<crate::failpoints::FailpointRegistry>>,
 }
 
 impl PackScheduler {
@@ -266,6 +268,8 @@ impl PackScheduler {
             limits,
             telemetry: Arc::new(Telemetry::noop()),
             token: CancellationToken::new(),
+            #[cfg(feature = "fail")]
+            failpoints: None,
         })
     }
 
@@ -280,6 +284,8 @@ impl PackScheduler {
             limits,
             telemetry: Arc::new(Telemetry::noop()),
             token: CancellationToken::new(),
+            #[cfg(feature = "fail")]
+            failpoints: None,
         }
     }
 
@@ -287,6 +293,18 @@ impl PackScheduler {
     #[must_use]
     pub fn with_telemetry(mut self, telemetry: Arc<Telemetry>) -> Self {
         self.telemetry = telemetry;
+        self
+    }
+
+    /// Arm the P1-12 failpoints consulted by `run_task_inner`
+    /// (factory failure, mid-task driver loss, mid-task failure).
+    #[cfg(feature = "fail")]
+    #[must_use]
+    pub fn with_failpoints(
+        mut self,
+        failpoints: Arc<crate::failpoints::FailpointRegistry>,
+    ) -> Self {
+        self.failpoints = Some(failpoints);
         self
     }
 
@@ -388,6 +406,8 @@ impl PackScheduler {
                     hunt_id: hunt.id().to_string(),
                     barrier: hunt.barrier(),
                     token: token.clone(),
+                    #[cfg(feature = "fail")]
+                    failpoints: self.failpoints.clone(),
                 };
                 let task = hunt.tasks()[index].clone();
                 joins.spawn(async move {
@@ -522,6 +542,8 @@ struct Mission {
     hunt_id: String,
     barrier: Option<Arc<Barrier>>,
     token: CancellationToken,
+    #[cfg(feature = "fail")]
+    failpoints: Option<Arc<crate::failpoints::FailpointRegistry>>,
 }
 
 /// Run one hunt task end to end: permits -> factory -> submit -> always
@@ -619,6 +641,16 @@ async fn run_task_inner(
         parent_token: token.clone(),
         barrier: mission.barrier.clone(),
     };
+    #[cfg(feature = "fail")]
+    if let Some(failpoints) = &mission.failpoints
+        && failpoints.factory_should_fail()
+    {
+        return (
+            TaskOutcome::Failed,
+            None,
+            Some("factory: failpoint failed raptor creation".to_string()),
+        );
+    }
     let handle = match mission.factory.create(spec).await {
         Ok(handle) => handle,
         Err(error) => {
@@ -628,6 +660,28 @@ async fn run_task_inner(
     mission
         .telemetry
         .record(EventKind::RaptorCreated, context, None, None);
+
+    // P1-12 failpoints: the Raptor exists but its driver dies (or the
+    // task fails) before any work runs. The handle is shut down through
+    // the same path a real mid-Hunt Chrome kill takes, so permits and
+    // the actor unwind exactly as in production.
+    #[cfg(feature = "fail")]
+    if let Some(failpoints) = &mission.failpoints {
+        let injection = if failpoints.should_kill_driver(&task.id) {
+            Some("driver_lost: failpoint killed the raptor driver mid-task")
+        } else if failpoints.should_fail_task(&task.id) {
+            Some("task_failed: failpoint failed the task mid-run")
+        } else {
+            None
+        };
+        if let Some(error) = injection {
+            let _ = handle.shutdown().await;
+            mission
+                .telemetry
+                .record(EventKind::RaptorShutdown, context, None, None);
+            return (TaskOutcome::Failed, None, Some(error.to_string()));
+        }
+    }
 
     let mut raptor_task = Task::new(task.id.clone(), task.label.clone());
     if let Some(url) = &task.url {
