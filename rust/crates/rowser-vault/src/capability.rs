@@ -93,6 +93,12 @@ impl CapabilityBind {
     pub fn expires_at(&self) -> u64 {
         self.exp_unix
     }
+
+    /// Truncated SHA-256 of the `jti`, for audit lines (P5-10). The raw
+    /// `jti` stays private; only this hash may reach a log.
+    pub fn jti_hash(&self) -> String {
+        crate::audit::jti_hash(&self.jti)
+    }
 }
 
 /// The binding a verifier expects. Fields are compared byte-for-byte; normalize
@@ -223,6 +229,11 @@ impl IssuedCapability {
     pub fn bind(&self) -> &CapabilityBind {
         &self.bind
     }
+
+    /// Truncated SHA-256 of the minted `jti`, for the audit line (P5-10).
+    pub fn jti_hash(&self) -> String {
+        self.bind.jti_hash()
+    }
 }
 
 impl fmt::Debug for IssuedCapability {
@@ -246,6 +257,11 @@ impl VerifiedCapability {
     /// Scope of the lease at verification time.
     pub fn lease_scope(&self) -> LeaseScope {
         self.lease_scope
+    }
+
+    /// Truncated SHA-256 of the verified `jti`, for the audit line (P5-10).
+    pub fn jti_hash(&self) -> String {
+        self.bind.jti_hash()
     }
 }
 

@@ -12,14 +12,17 @@
 
 #![forbid(unsafe_code)]
 
+pub mod audit;
 pub mod base32;
 pub mod capability;
 pub mod fill;
 pub mod lease;
 pub mod openbao;
+pub mod registry;
 pub mod secret;
 pub mod totp;
 
+pub use audit::{AUDIT_HASH_HEX_LEN, AuditError, VaultAuditEvent, VaultAuditReason, VaultAuditRecord, jti_hash, tab_ref_hash};
 pub use base32::{Base32Error, decode_base32};
 pub use capability::{
     CapabilityBind, CapabilityError, CapabilityExpect, CapabilityIssuer, CapabilityKey, CapabilityVerifier, IssuedCapability, RelayCapability,
@@ -28,5 +31,6 @@ pub use capability::{
 pub use fill::{BlindFillTarget, CapabilityGate, FieldHandle, FieldIdentity, FillError, FillOutcome, FillRequest, ResolvedFillSecret, blind_fill};
 pub use lease::{Lease, LeaseError, LeaseRegistry, LeaseScope, Operation};
 pub use openbao::{OpenBaoClient, OpenBaoConfig, OpenBaoError, RetryPolicy};
+pub use registry::{MAX_ENTRIES_PER_TAB, MAX_SCOPES, REGISTRY_DURABILITY, REGISTRY_REDACTED, RegistryError, ScopedSecretRegistry};
 pub use secret::SecretValue;
 pub use totp::{Algorithm, DEFAULT_DIGITS, DEFAULT_STEP, MAX_SKEW_STEPS, MIN_SECRET_LEN, ReplayCache, Totp, TotpError, totp, verify};
