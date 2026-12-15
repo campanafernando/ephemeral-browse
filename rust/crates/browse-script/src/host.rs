@@ -329,6 +329,18 @@ pub(crate) fn tab_argument(ctx: &ToolContext, payload: &Value) -> anyhow::Result
     }
 }
 
+/// Refuses a caller-script evaluation (`eval`, or the `query` op behind `$$eval`/evaluateAll) on a tab whose
+/// secret registry is non-empty. The message mirrors the eval tool's own refusal and names no value. A tab
+/// whose state cannot be read has no registry to consult here; the tool itself reports that tab as gone.
+async fn refuse_filled_secret(ctx: &ToolContext, tab: TabId, tool: &str) -> Result<(), String> {
+    match browse_core::secrets::tab_registry(ctx, tab).await {
+        Ok(registry) if !registry.is_empty() => Err(format!(
+            "{tool} is refused on a tab where fill_secret filled a secret: {tool} script could transform the filled value past redaction (either world). Use a tab without a filled secret for {tool}."
+        )),
+        _ => Ok(()),
+    }
+}
+
 async fn run_async(ctx: ToolContext, tools: Arc<HashMap<String, Arc<dyn Tool>>>, op: &str, payload: Value) -> Result<Value, String> {
     match op {
         "tool" => {
@@ -349,6 +361,16 @@ async fn run_async(ctx: ToolContext, tools: Arc<HashMap<String, Arc<dyn Tool>>>,
                 }
             }
             let output = {
+                // Caller-script guard (the execute-side twin of the eval tool's own refusal): while a secret
+                // fill_secret filled is registered on the tab, no caller script may evaluate there, in either
+                // world: page.evaluate/locator.evaluate and a direct browse.eval all reach the page as the
+                // `eval` tool, and script could transform the filled value past the exact-form redactor.
+                // Checked here, at dispatch, so the guard does not depend on the eval tool remembering it.
+                if name == "eval"
+                    && let Some(tab) = args.get("tab").and_then(Value::as_i64)
+                {
+                    refuse_filled_secret(&ctx, tab, "eval").await?;
+                }
                 // Opt-in relay lease enforcement: a gated inner call on a tab the caller does not hold is
                 // refused here, exactly as the same call would be at dispatch. `execute` is gated too, but
                 // only for the tab it names, so without this a script could reach any other tab.
@@ -384,7 +406,13 @@ async fn run_async(ctx: ToolContext, tools: Arc<HashMap<String, Arc<dyn Tool>>>,
             tokio::time::sleep(Duration::from_millis(ms as u64)).await;
             Ok(Value::Null)
         }
-        "query" => crate::query::run(&ctx, &payload).await.map_err(|e| format!("{e:#}")),
+        // `$$eval`/evaluateAll/count reach the page through this op, never through the eval tool: same guard,
+        // before the query attaches to the page at all (query::run keeps its own check for direct callers).
+        "query" => {
+            let tab = tab_argument(&ctx, &payload).map_err(|e| format!("{e:#}"))?;
+            refuse_filled_secret(&ctx, tab, "query").await?;
+            crate::query::run(&ctx, &payload).await.map_err(|e| format!("{e:#}"))
+        }
         other => Err(format!("unknown operation {other}")),
     }
 }
