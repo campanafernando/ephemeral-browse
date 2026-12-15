@@ -4,6 +4,7 @@
 > `rowser-20261215` (contrato/decisões), `phase1-subagent-report.md`, `rust-research-report.md`,
 > `SPEC-GEMINI.md`, pesquisa consolidada [`RUST-ENGINES.md`](RUST-ENGINES.md) /
 > [`RUST-STYLE-STREAMING.md`](RUST-STYLE-STREAMING.md) /
+> [`RUST-PERF-LOWLEVEL.md`](RUST-PERF-LOWLEVEL.md) / [`RUST-LLM-AGENTS.md`](RUST-LLM-AGENTS.md) /
 > [`RESEARCH-SYNTHESIS.md`](RESEARCH-SYNTHESIS.md) / [`RESEARCH-ACTIONS.md`](RESEARCH-ACTIONS.md)
 > (status aplicado medido) e baseline [`P6-01-HEADLESS-TELLS.md`](P6-01-HEADLESS-TELLS.md).
 > Nada aqui foi inventado: cada tarefa tem origem num doc ou numa evidência medida.
@@ -51,6 +52,14 @@
 > (Fetch/`proxyRef` — decisão/aceite do operador ou P1-03/P5-08); egress público/DNS leak
 > formal; P0-R1/P0-R2/P6-03 (gates do operador). **Não declarar a fase fechada** se
 > 407 via tool/1 h forem exigidos como escritos no §12 (ver §12).
+>
+> **Pesquisas 5–6 consolidadas 2026-12-15 (`research2-docs` @ `6610597`):**
+> [`RUST-PERF-LOWLEVEL.md`](RUST-PERF-LOWLEVEL.md) e [`RUST-LLM-AGENTS.md`](RUST-LLM-AGENTS.md)
+> (síntese em [`RESEARCH-SYNTHESIS.md`](RESEARCH-SYNTHESIS.md) §1A; backlog `PF-*` §6 e
+> `LA-*` §7 em [`RESEARCH-ACTIONS.md`](RESEARCH-ACTIONS.md)). **Nada de PF-*/LA-* aplicado**
+> e nenhum gate da Fase 1 (§12/test7) alterado: PF-P0/PF-P1 (baseline/dhat/cópias/opt-level/
+> alocador medidos) e LA-P0/LA-P1 (`outputSchema`, erro tool≠protocol, modelo-alvo tokenizer,
+> conformance S7, spikes `rmcp`/`rust-mcp-sdk`) seguem pendentes na fila de medição.
 
 ## Status das tarefas (medido @ `3cc43c1`, 2026-12-15)
 

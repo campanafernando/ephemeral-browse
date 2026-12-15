@@ -32,9 +32,12 @@
 
 > **Pesquisa consolidada (2026-12-15):** [`RUST-ENGINES.md`](RUST-ENGINES.md) ·
 > [`RUST-STYLE-STREAMING.md`](RUST-STYLE-STREAMING.md) ·
-> [`RESEARCH-SYNTHESIS.md`](RESEARCH-SYNTHESIS.md) ·
+> [`RUST-PERF-LOWLEVEL.md`](RUST-PERF-LOWLEVEL.md) (perf/low-level; backlog `PF-*`) ·
+> [`RUST-LLM-AGENTS.md`](RUST-LLM-AGENTS.md) (LLM/agents/MCP; backlog `LA-*`, spikes S1–S7) ·
+> [`RESEARCH-SYNTHESIS.md`](RESEARCH-SYNTHESIS.md) (§1A pesquisas 5–6) ·
 > [`RESEARCH-ACTIONS.md`](RESEARCH-ACTIONS.md). Decisão mantida: Chromium
-> processo-por-Raptor até o gate P6-03; engines Rust só em spikes isolados.
+> processo-por-Raptor até o gate P6-03; engines Rust só em spikes isolados;
+> **nenhum item PF-*/LA-* aplicado @ `6610597`** (só leitura/consolidação, sem bench/spike novo).
 > **Backpressure do caminho CDP aplicado** (`f4312f1`): writer WS bounded
 > (`OUTBOUND_QUEUE_CAPACITY=64`, timeout tipado), `WS_MAX_MESSAGE_SIZE=128 MiB`,
 > screencast latest-only com fila bounded 2 + ack em task única (fila 64),
