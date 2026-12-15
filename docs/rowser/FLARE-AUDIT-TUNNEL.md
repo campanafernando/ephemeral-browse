@@ -276,6 +276,14 @@ falhou no assert de `auth_failed` antes da correção do tamper e não foi repro
 tamper agora altera o primeiro char do MAC (bits significativos), eliminando a classe de flake
 de padding do base64url.
 
+**Gate final @ `bfc1628` (target dir novo `/tmp/opencode/target-final4`; logs
+`/tmp/opencode/final-gate-p4/logs/`, 2026-12-15):** F 0; G1 clippy workspace `-D warnings` 0;
+G2 workspace `--test-threads=1` Chrome pinado **EXIT 0, 1228 passed / 0 failed / 2 ignored**
+(91 binários + 14 doc-tests; +10 vs Fase 3 `1218`); `cargo doc --workspace --no-deps --locked`
+0 (11 warnings pré-existentes); scan segredo/PII do diff 0 hits reais; relay vivo `:19988` pid
+558 intacto. `flare_acceptance` 4/0, `nested_execute_gate` 1, `protocol_send_gate` 1,
+`human_control` 4, `vault_wiring` 2, `rowse_e2e` 1 dentro do G2.
+
 #### Gate de pausa no driver e no `execute` aninhado [E]/[C]
 
 - `TabPolicy` ganhou `check_paused(action)` (default `Ok`); `GuardedTabDriver::check_write`

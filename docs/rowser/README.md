@@ -1,10 +1,13 @@
 # Rowser docs — índice
 
 > Índice curto de `docs/rowser/`. PT-BR; ids EN. Sem segredo/PII.
-> Estado medido 2026-12-15 (@ `bfc1628` na `rowser-integration`): Fase 3 preservada com
+> Estado medido 2026-12-15 (@ `bfc1628` código na `rowser-integration`): Fase 3 preservada com
 > critérios §12-3 medidos tecnicamente; **Fase 4 com §12-4 medido tecnicamente com ressalvas
 > (aceite formal = operador)**; Fase 5 com wiring vivo e residuais; fases 0/4/5/6 **não**
 > declaradas fechadas; P6-03 intocado. Flag Rowser OFF preserva 35 tools MCP / protocolo v3.
+> Gate final @ `bfc1628`: F 0; G1 0; G2 **1228 passed / 0 failed / 2 ignored** (91 binários +
+> 14 doc-tests; Chrome pinado, `--test-threads=1`); `cargo doc` 0 (11 warnings pré-existentes);
+> scan segredo/PII 0 hits reais; logs `/tmp/opencode/final-gate-p4/logs/`.
 
 ## Núcleo
 
