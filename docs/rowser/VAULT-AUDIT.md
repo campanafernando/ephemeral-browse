@@ -15,7 +15,8 @@
 > estrutural). **G1-a/b/c e G2-a/b/c fechados com limites honestos** (§2/§3/§6);
 > OTP entregue crate-level e OpenBao resolver opt-in com backoff em fake (§4).
 > **§12-5 medido tecnicamente com ressalvas; aceite formal = operador**; gate
-> final isolado da fase = slot do orquestrador (§5). Sem push/deploy/merge.
+> final isolado da fase @ `071aa87` (1273/0/2; F/G1/doc 0; 13 warnings) no §5.
+> Sem push/deploy/merge.
 > PT-BR; ids EN; sem segredo/PII.
 
 ## 1. Estado medido @ `9d9e5f6` (antes desta lane)
@@ -250,10 +251,20 @@ bases/targets diferentes):
 | `p5-otp` | `4bccc44` | `rowser-vault` 89/0 (+28 OTP); F/G1 0; `cargo check` core/relay 0 |
 | `p5-openbao` | `1330317` | `vault_unavailable` 5/0; `audit_ids` 4/0; `rowser-vault` 61/0; `vault_wiring` 2/0 (regressão); F/G1 0 |
 
-**Gate final isolado da fase (F/G1/G2 workspace `--test-threads=1` com Chrome
-pinado, `cargo doc`, scan segredo/PII, target dir novo):** `[SLOT DO
-ORQUESTRADOR]` — preencher após o G2 isolado; nenhum número inventado aqui.
-Fases 0/4/5/6 seguem não declaradas fechadas.
+**Gate final isolado da fase @ `071aa87` (target `/tmp/opencode/target-final5`;
+logs `/tmp/opencode/final-gate-p5/logs/`):** F 0; G1 workspace clippy
+`-D warnings` 0; G2 workspace `--test-threads=1` Chrome pinado **EXIT 0,
+1273 passed / 0 failed / 2 ignored** (97 binários + 14 doc-tests; 111 blocos;
++45 passed/+6 binários vs Fase 4 `1228`; `mcp_tools_list_counts_are_measured_per_surface_and_labs`
+ok = 35/36 OFF / 46/47 ON; zero `FAILED/panicked/no Chromium found/skipping`);
+`cargo doc --workspace --no-deps --locked` 0 com **13 warnings** (11
+pré-existentes + 2 novos doc links privados `REGISTRY_RAPTOR_SCOPE` em
+`browse-core`, não fatais); scan segredo/PII diff `6956257..071aa87` 0 hits
+reais; relay vivo pid 558 intacto. Attempt 1 (`logs-attempt1/`) teve flake de
+timing em `browse-capture --test live live_capture_tools` sob loadavg ~34
+(`screenshotFallback` nulo; nenhum arquivo de capture/cdp tocado), retry
+isolado 1/0 e attempt 2 completo acima. Fases 0/4/5/6 seguem não declaradas
+fechadas (aceite formal do operador pendente).
 
 ## 6. Gaps / limitações / riscos
 

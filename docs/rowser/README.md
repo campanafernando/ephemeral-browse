@@ -1,15 +1,19 @@
 # Rowser docs — índice
 
 > Índice curto de `docs/rowser/`. PT-BR; ids EN. Sem segredo/PII.
-> Estado medido 2026-12-15 (@ `bfc1628` código na `rowser-integration`; Fase 5 consolidada em
-> `5b491e8`+docs): Fase 3 preservada com critérios §12-3 medidos tecnicamente; **Fase 4 com
+> Estado medido 2026-12-15 (código Fase 4 @ `bfc1628`; Fase 5 @ `071aa87`, docs consolidados): Fase 3 preservada com critérios §12-3 medidos tecnicamente; **Fase 4 com
 > §12-4 medido tecnicamente com ressalvas (aceite formal = operador)**; **Fase 5 com §12-5
 > medido tecnicamente com ressalvas (aceite formal = operador; OTP crate-level com mailbox
 > parked)**; fases 0/4/5/6 **não** declaradas fechadas; P6-03 intocado. Flag Rowser OFF preserva
 > 35 tools MCP / protocolo v3.
-> Gate final @ `bfc1628`: F 0; G1 0; G2 **1228 passed / 0 failed / 2 ignored** (91 binários +
+> Gate final Fase 4 @ `bfc1628`: F 0; G1 0; G2 **1228 passed / 0 failed / 2 ignored** (91 binários +
 > 14 doc-tests; Chrome pinado, `--test-threads=1`); `cargo doc` 0 (11 warnings pré-existentes);
 > scan segredo/PII 0 hits reais; logs `/tmp/opencode/final-gate-p4/logs/`.
+> Gate final Fase 5 @ `071aa87`: F 0; G1 workspace 0; G2 **1273 passed / 0 failed / 2 ignored**
+> (97 binários + 14 doc-tests; +45 vs Fase 4; Chrome pinado, `--test-threads=1`); `cargo doc` 0
+> (13 warnings: 11 pré-existentes + 2 links privados novos em `browse-core`); scan segredo/PII
+> 0 hits reais; logs `/tmp/opencode/final-gate-p5/logs/` (attempt 1 com flake de timing em
+> `browse-capture`/`live_capture_tools` preservado em `logs-attempt1/`; retry isolado 1/0).
 
 ## Núcleo
 
