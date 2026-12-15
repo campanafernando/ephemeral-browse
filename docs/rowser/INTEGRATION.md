@@ -24,6 +24,10 @@
 > tool (HTTP+CONNECT, `flank.proxyRef`+`Fetch` pump); `la-p0` (`c00ac0f`, merge `eee9661`)
 > aplica `outputSchema` dos 3 tools e mede contagens `tools/list` reais (OFF 35/36,
 > ON 46/47, superfície `all`). research2 em `d431b99`.
+> **Close Fase 1 @ `9bef366`:** soak 1 h medido (485524 hunts/3884192 tasks, RSS
+> 5500→5108 kB slope -0,1 kB/s, fds/threads flat, zumbis 0; 7 passed EXIT:0);
+> workspace test8 EXIT 0 **1094 passed/0 failed/2 ignored**; critérios §12 medidos
+> atendidos tecnicamente (ressalvas de aceite no `ROADMAP.md` §12).
 > **Flag default OFF: a superfície padrão não muda.** Relay vivo,
 > `opencode.json`, OpenBao e painel não foram tocados por esta integração. E2E real
 > executado: ver §7.
@@ -200,7 +204,9 @@ o `spawn_raptor` isolado continua usando `launch_raptor` direto.
 - P1-12 (`84c6133`, atrás da feature `fail`, zero dep nova): soak curto default 3 s
   + **300 s medido** (`SOAK_SECONDS=300`: 39.538 hunts/316.304 tasks, RSS 5544→5732 kB
   +188 kB slope 0,63 kB/s, fds 10→10, threads 6→6, zumbis 0, permits 0; baseline 30 s);
-  `SOAK_FULL=1` = 1 h **manual, não rodado**; supervisor `driver_lost`→`Failed`→Raptor novo em
+  `SOAK_FULL=1` = 1 h **medido/fechado** (485524 hunts/3884192 tasks, RSS 5500→5108 kB
+  slope -0,1 kB/s allowed +8192, fds 10→10, threads 6→6, zumbis 0; 7 passed/3601,68s EXIT:0,
+  `p1-soak-ext-3600s.log`); supervisor `driver_lost`→`Failed`→Raptor novo em
   `CollectAll` (`FailFast` nunca repõe); 100 targets create/dispose com `getTargets`
   3→3 e fds 13→13 (`browse-cdp/tests/context_lifecycle.rs`, segue válido); kill de Chrome real →
   driver falha sem zumbi/perfil e relaunch substituto funciona.
@@ -403,7 +409,7 @@ Rodar de `rust/` (variáveis de ambiente de build conforme cada relatório):
 | `cargo test -p browse-script --test execute_secret_guard --locked -- --test-threads=1` | 1 passed — P0-R3: `page.evaluate`/`locator.evaluate`/`$$eval` recusados em aba com segredo (fake harness, sem Chrome) |
 | `cargo test -p rowser-raptor --locked -- --test-threads=1` | 5 unit + 16 integração (ator, cancelamento pai→filho, pausa, Failed→reposicao) |
 | `cargo test -p rowser-pack --locked -- --test-threads=1` | 15 unit + 12 integração — Hunt validate/barrier/CollectAll/FailFast/timeout/drain, telemetria metadata-only; p95 barrier 8 ~0,9–1,2 ms |
-| `cargo test -p rowser-pack --features fail --test soak --locked -- --test-threads=1` | 7 passed — soak curto (3 s) flat + failpoints/supervisor (P1-12); soak 300 s medido (39.538 hunts/316.304 tasks, RSS slope 0,63 kB/s); soak de 1 h **não** rodado |
+| `cargo test -p rowser-pack --features fail --test soak --locked -- --test-threads=1` | 7 passed — soak curto (3 s) flat + failpoints/supervisor (P1-12); soak 300 s medido (39.538 hunts/316.304 tasks, RSS slope 0,63 kB/s); **soak 1 h medido** (485524/3884192, RSS slope -0,1 kB/s, EXIT:0) |
 | `cargo test -p browse-cdp --test browser_context_lifecycle --locked -- --test-threads=1` | 2 passed — 100 browser-context create/dispose 512 ms (getBrowserContexts/getTargets/fds no baseline); 2 contexts isolam cookies/localStorage (`ace2d10`) |
 | `cargo test -p browse-relay --test hunt_kill_supervisor --locked -- --test-threads=1` | 1 passed — kill PID Chrome mid-Hunt → `Failed/driver_lost` → reposição ≤1× em `CollectAll`, irmã segue, cleanup 0 (`dd41727`) |
 | `cargo test -p browse-relay --test egress_tool --locked -- --test-threads=1` | **4 passed** — egress A/B distintos, bypass, DNS no proxy, **407 autenticado via tool HTTP+CONNECT** (`proxyRef`+`Fetch`, `a373bc7`), negativos zero-launch, WebRTC srflx local fora do proxy ([`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md)) |

@@ -226,7 +226,7 @@ da crate seguem validados com fakes nos testes da crate (p95 barrier 8 ~0,9–1,
 liveness: entry conectada + tab + `frames()` bounded) é reposta ≤1× com o deadline
 restante e novo `raptor_id` (`replaced:true`, `previous_error:"driver_lost"`);
 URL recusada não retenta. Provado em teste único com Chrome real morto mid-Hunt
-(`hunt_kill_supervisor`); irmã segue, cleanup 0 processos/perfis.
+(`hunt_kill_supervisor`); irmã segue, cleanup 0 processos/perfis. Soak 1 h do harness `hunt`/pack medido @ `9bef366` (485524 hunts/3884192 tasks, RSS slope -0,1 kB/s, 7 passed EXIT:0) — ver `INTEGRATION.md` §7.
 
 ---
 
