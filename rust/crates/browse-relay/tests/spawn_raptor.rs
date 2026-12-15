@@ -24,8 +24,8 @@ const PROBE_ENV: &str = "BROWSE_SPAWN_RAPTOR_PROBE";
 const SURFACE_PROBE: &str = "surface";
 const MISSING_CHROME_PROBE: &str = "missing-chrome";
 const NOT_EXECUTABLE_PROBE: &str = "not-executable";
-const ROWSE_NAMES: [&str; 7] =
-    ["spawn_raptor", "destroy_raptor", "ax_snapshot", "imprint_save", "imprint_clone", "request_flare", "vault_fill"];
+const ROWSE_NAMES: [&str; 9] =
+    ["spawn_raptor", "destroy_raptor", "ax_snapshot", "act", "imprint_save", "imprint_clone", "request_flare", "vault_fill", "hunt"];
 const DEFAULT_NAMES: [&str; 6] = ["status", "tabs", "handoff", "demonstrate", "settings", "lease"];
 
 fn chrome_available() -> bool {
@@ -232,10 +232,10 @@ fn run_self(test: &str, probe: &str, env: &[(&str, &str)]) -> String {
 // Flag surface (no Chrome, no relay)
 
 #[tokio::test]
-async fn spawn_raptor_surface_keeps_the_default_off_and_adds_eight_rowse_tools_when_on() {
+async fn spawn_raptor_surface_keeps_the_default_off_and_adds_rowser_tools_when_on() {
     if std::env::var(PROBE_ENV).ok().as_deref() == Some(SURFACE_PROBE) {
-        // Child process: the flag is on. `browse_relay::tools()` appends its seven Rowser tools; the page adds
-        // `vault_totp` through `browse_page::rowse_tools()`, for eight Rowser tools on top of the default surface.
+        // Child process: the flag is on. `browse_relay::tools()` appends its nine Rowser tools; the page adds
+        // `vault_totp` through `browse_page::rowse_tools()`, for ten Rowser tools on top of the default surface.
         let names: Vec<String> = browse_relay::tools().iter().map(|tool| tool.spec().name).collect();
         assert_eq!(names.len(), DEFAULT_NAMES.len() + ROWSE_NAMES.len(), "{names:?}");
         for name in DEFAULT_NAMES.iter().chain(ROWSE_NAMES.iter()) {
@@ -253,7 +253,7 @@ async fn spawn_raptor_surface_keeps_the_default_off_and_adds_eight_rowse_tools_w
     let page: Vec<String> = browse_page::tools().iter().map(|tool| tool.spec().name).collect();
     assert!(!page.iter().any(|name| name == "vault_totp"), "vault_totp is only registered through the flag: {page:?}");
 
-    // The explicit registration (embedders/tests) is the same seven relay tools with the flag off.
+    // The explicit registration (embedders/tests) is the same nine relay tools with the flag off.
     let rowse: Vec<String> = browse_relay::rowse_tools().iter().map(|tool| tool.spec().name).collect();
     assert_eq!(rowse, ROWSE_NAMES);
 
@@ -284,7 +284,7 @@ async fn spawn_raptor_surface_keeps_the_default_off_and_adds_eight_rowse_tools_w
 
     // A child process proves the real env-triggered surface without `std::env::set_var`.
     run_self(
-        "spawn_raptor_surface_keeps_the_default_off_and_adds_eight_rowse_tools_when_on",
+        "spawn_raptor_surface_keeps_the_default_off_and_adds_rowser_tools_when_on",
         SURFACE_PROBE,
         &[("OPENCODE_BROWSER_ROWSER_TOOLS", "1")],
     );
