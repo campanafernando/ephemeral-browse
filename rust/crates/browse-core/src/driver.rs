@@ -1140,5 +1140,11 @@ guarded_tab_driver! {
             }
             self.inner.emulate(change).await
         }
+
+        /// Raw protocol commands are used by read-only Rowser perception (AXTree); the underlying driver still
+        /// applies its own guardrails and policy checks.
+        async fn protocol_send(&self, method: &str, params: Value) -> DriverResult<Value> {
+            self.inner.protocol_send(method, params).await
+        }
     }
 }
