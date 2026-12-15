@@ -28,7 +28,7 @@ use rowser_pack::{
 use rowser_raptor::{CancellationToken, RaptorConfig, RaptorHandle, Task, TaskError, TaskExecutor, TaskOutput};
 use serde_json::{Value, json};
 
-use crate::relay::{DriverEntry, Relay};
+use crate::relay::{DriverEntry, RaptorProvenance, Relay};
 use crate::serve::RELAY;
 
 fn relay() -> anyhow::Result<Arc<Relay>> {
@@ -349,6 +349,53 @@ pub fn require_raptor_entry(key: &str, protocol: &str) -> anyhow::Result<()> {
     if is_raptor_entry(key, protocol) { Ok(()) } else { bail!("this is not a Rowser Raptor browser (driver key {key:?}); spawn one with spawn_raptor first") }
 }
 
+/// The running call's OpenCode session id, when the dispatch scoped a valid claim.
+fn session_claim_id() -> Option<String> {
+    crate::serve::SESSION
+        .try_with(|claim| match claim {
+            crate::serve::SessionClaim::Valid(session) => Some(session.clone()),
+            _ => None,
+        })
+        .ok()
+        .flatten()
+}
+
+/// Every tab driven by `entry`, sorted.
+fn tabs_of_entry(st: &crate::relay::State, entry: &Arc<DriverEntry>) -> Vec<i64> {
+    let mut tabs: Vec<i64> = st.tabs.values().filter(|tab| tab.direct().is_some_and(|direct| Arc::ptr_eq(&direct.entry, entry))).map(|tab| tab.id).collect();
+    tabs.sort_unstable();
+    tabs
+}
+
+/// Wipes (zeroized) and audits, metadata-only, the secret registry of every tab of one Raptor before
+/// its driver disconnects. `clear_raptor` wipes the whole Raptor scope (not just one tab), and the line
+/// names the real Raptor plus the hunt/imprint provenance recorded for it; nothing secret is logged.
+async fn clear_and_audit_raptor_registries(relay: &Arc<Relay>, raptor_id: &str, tabs: &[i64], provenance: &RaptorProvenance) {
+    if tabs.is_empty() {
+        return;
+    }
+    let context = ToolContext { browser: Arc::new(crate::browser::RelayBrowser(relay.clone())), file_roots: Vec::new() };
+    let session_id = session_claim_id();
+    for tab in tabs {
+        let Ok(registry) = browse_core::secrets::tab_registry(&context, *tab).await else { continue };
+        if registry.clear_raptor() == 0 {
+            continue;
+        }
+        crate::log::relay_vault_outcome(
+            rowser_vault::VaultAuditEvent::RegistryCleared,
+            Some(*tab),
+            &crate::log::VaultAuditContext {
+                raptor_id: Some(raptor_id),
+                session_id: session_id.as_deref(),
+                hunt_id: provenance.hunt_id.as_deref(),
+                imprint_id: provenance.imprint_id.as_deref(),
+                jti_hash: None,
+            },
+            None,
+        );
+    }
+}
+
 /// Validates a caller-chosen raptor id: a lowercase slug like `work-mail`.
 pub fn validate_raptor_id(id: &str) -> anyhow::Result<String> {
     let id = id.trim();
@@ -534,7 +581,7 @@ impl Tool for DestroyRaptorTool {
         }
     }
 
-    async fn call(&self, ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
+    async fn call(&self, _ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
         let relay = relay()?;
         let raptor_arg = match string(&args, "raptor_id") {
             Some(id) => Some(validate_raptor_id(&id)?),
@@ -573,27 +620,15 @@ impl Tool for DestroyRaptorTool {
         };
         // No human-control lease or durable journal entry outlives the Raptor it paused.
         crate::human_control::release_raptor(&relay, &raptor_id);
-        // Wipe the destroyed tab's secret registry now (zeroized, P5-09 wiring): the disconnect drops
-        // the tab right after, and the gone-tab retention must not keep filled values readable until
-        // eviction. The wipe is audited metadata-only (P5-10) when anything was held.
-        if let Some(tab) = tab
-            && let Ok(registry) = browse_core::secrets::tab_registry(&ctx, tab).await
-            && registry.clear() > 0
-        {
-            let session_id = crate::serve::SESSION
-                .try_with(|claim| match claim {
-                    crate::serve::SessionClaim::Valid(session) => Some(session.clone()),
-                    _ => None,
-                })
-                .ok()
-                .flatten();
-            crate::log::relay_vault_outcome(
-                rowser_vault::VaultAuditEvent::RegistryCleared,
-                Some(tab),
-                &crate::log::VaultAuditContext { raptor_id: Some(&raptor_id), session_id: session_id.as_deref(), ..Default::default() },
-                None,
-            );
-        }
+        // Wipe every tab's secret registry now (zeroized, P5-09 wiring), naming the real Raptor and
+        // its hunt/imprint provenance: the disconnect drops the tabs right after, and the gone-tab
+        // retention must not keep filled values readable until eviction. Audited metadata-only (P5-10).
+        let (raptor_tabs, provenance) = {
+            let st = relay.st();
+            (tabs_of_entry(&st, &entry), st.raptor_provenance.get(&raptor_id).cloned().unwrap_or_default())
+        };
+        clear_and_audit_raptor_registries(&relay, &raptor_id, &raptor_tabs, &provenance).await;
+        relay.st().raptor_provenance.remove(&raptor_id);
         relay.disconnect_driver(&entry, true).await;
         Ok(json_output(json!({ "destroyed": true, "raptor_id": raptor_id, "tab": tab })))
     }
@@ -2687,6 +2722,8 @@ impl Tool for ImprintCloneTool {
             for _ in 0..count {
                 let raptor_id = generate_raptor_id(&relay)?;
                 let (entry, tab) = spawn_raptor_inner(&relay, flank.clone(), None, &TabOptions::default(), &raptor_id).await?;
+                // Real provenance: a later vault audit of a clone names its source imprint.
+                relay.st().raptor_provenance.insert(raptor_id.clone(), RaptorProvenance { hunt_id: None, imprint_id: Some(imprint_id.clone()) });
                 spawned.push((raptor_id, tab, entry));
                 let (tab_id, raw) = {
                     let (_, tab, _) = spawned.last().expect("just pushed");
@@ -2710,7 +2747,8 @@ impl Tool for ImprintCloneTool {
             Ok::<(), anyhow::Error>(())
         };
         if let Err(error) = work.await {
-            for (_, _, entry) in &spawned {
+            for (raptor_id, _, entry) in &spawned {
+                relay.st().raptor_provenance.remove(raptor_id);
                 relay.disconnect_driver(entry, true).await;
             }
             return Err(error);
@@ -3250,8 +3288,16 @@ async fn destroy_hunt_raptor(relay: &Arc<Relay>, raptor_id: &str, known: Option<
         }
     };
     if let Some(entry) = entry {
+        // Wipe and audit the secret registries of every tab of this hunt Raptor before it disconnects,
+        // naming the hunt provenance recorded for it (metadata-only, zero values).
+        let (raptor_tabs, provenance) = {
+            let st = relay.st();
+            (tabs_of_entry(&st, &entry), st.raptor_provenance.get(raptor_id).cloned().unwrap_or_default())
+        };
+        clear_and_audit_raptor_registries(relay, raptor_id, &raptor_tabs, &provenance).await;
         relay.disconnect_driver(&entry, true).await;
     }
+    relay.st().raptor_provenance.remove(raptor_id);
 }
 
 /// Last-resort cleanup for a hunt executor future that is dropped without finishing
@@ -3394,6 +3440,8 @@ struct HuntChromeFactory {
     relay: Arc<Relay>,
     specs: Arc<HashMap<String, HuntTaskSpec>>,
     limiters: Option<Arc<PackLimiters>>,
+    /// The hunt that spawned these Raptors: recorded as their provenance for the vault audit.
+    hunt_id: String,
 }
 
 impl RaptorFactory for HuntChromeFactory {
@@ -3407,7 +3455,11 @@ impl RaptorFactory for HuntChromeFactory {
         let parent = spec.parent_token.clone();
         let barrier = spec.barrier.clone();
         let raptor_id = spec.raptor_id.clone();
+        let hunt_id = self.hunt_id.clone();
         Box::pin(async move {
+            // Real provenance: a later vault audit of this Raptor names the hunt without
+            // trusting caller arguments. Removed when the Raptor is destroyed.
+            relay.st().raptor_provenance.insert(raptor_id.clone(), RaptorProvenance { hunt_id: Some(hunt_id), imprint_id: None });
             let chrome: Arc<dyn TaskExecutor> =
                 Arc::new(HuntChromeExecutor { relay, raptor_id: raptor_id.clone(), url: task_spec.url.clone(), flank: task_spec.flank.clone() });
             let mut executor = chrome;
@@ -3656,7 +3708,8 @@ impl Tool for HuntTool {
         }
         let limiters = Arc::new(PackLimiters::new(hunt_limits()).map_err(|_| anyhow!("the hunt pack limits are invalid"))?);
         let specs: Arc<HashMap<String, HuntTaskSpec>> = Arc::new(request.tasks.iter().map(|task| (task.id.clone(), task.clone())).collect());
-        let factory: Arc<dyn RaptorFactory> = Arc::new(HuntChromeFactory { relay: relay.clone(), specs, limiters: Some(limiters.clone()) });
+        let factory: Arc<dyn RaptorFactory> =
+            Arc::new(HuntChromeFactory { relay: relay.clone(), specs, limiters: Some(limiters.clone()), hunt_id: request.hunt_id.clone() });
         let value = run_hunt_with_factory(request, factory, limiters, CancellationToken::new()).await?;
         Ok(json_output(value))
     }

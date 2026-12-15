@@ -37,7 +37,23 @@ pub mod secrets {
     use async_trait::async_trait;
     use rowser_vault::{RegistryError, ScopedSecretRegistry, SecretValue as VaultSecretValue};
     use serde_json::Value;
-    use zeroize::Zeroize;
+    use zeroize::{Zeroize, Zeroizing};
+
+    /// The closed audit reason set, re-exported for hosts (the script host) that record refusals
+    /// without depending on `rowser-vault` themselves.
+    pub use rowser_vault::VaultAuditReason;
+
+    /// A typed resolve failure the fill can classify structurally (no error-text matching): the raw
+    /// resolver text is never forwarded, so only this kind crosses.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+    pub enum SecretResolveError {
+        /// The capability could not be minted or presented (refused, no context, malformed answer).
+        #[error("the secret capability was refused")]
+        CapabilityRefused,
+        /// The vault/resolver could not answer (unreachable, timeout, bad answer).
+        #[error("the secret resolver was unavailable")]
+        VaultUnavailable,
+    }
 
     use super::{TabId, ToolContext};
 
@@ -139,10 +155,13 @@ pub mod secrets {
         }
     }
 
-    /// A resolved ref: the value and the exact https origins it may be filled into (the ref↔origin pair binding).
+    /// A resolved ref: the value and the exact https origins it may be filled into (the ref↔origin pair binding),
+    /// plus the truncated hash of the capability `jti` when the resolve carried one.
     pub struct ResolvedSecret {
         value: SecretValue,
         origins: Vec<String>,
+        /// 16 lowercase hex: `rowser_vault::jti_hash` of the mint's `jti`, never the raw `jti`/capability/token.
+        jti_hash: Option<String>,
     }
 
     impl ResolvedSecret {
@@ -150,7 +169,20 @@ pub mod secrets {
             if origins.is_empty() {
                 anyhow::bail!("the resolver did not bind the secret to any origin; refusing to fill it");
             }
-            Ok(Self { value, origins })
+            Ok(Self { value, origins, jti_hash: None })
+        }
+
+        /// Attaches the already-computed 16-lowercase-hex `jti_hash` of the capability that minted this
+        /// resolve, for the fill audit. The raw `jti`, capability and token never enter this type: only the
+        /// correlation hash is accepted, and a malformed one refuses instead of being passed through.
+        pub fn with_jti_hash(mut self, jti_hash: Option<&str>) -> anyhow::Result<Self> {
+            if let Some(hash) = jti_hash {
+                if hash.len() != 16 || !hash.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()) {
+                    anyhow::bail!("the capability jti hash is not a 16-hex correlation id; refusing to fill");
+                }
+                self.jti_hash = Some(hash.to_string());
+            }
+            Ok(self)
         }
 
         pub fn value(&self) -> &SecretValue {
@@ -160,11 +192,16 @@ pub mod secrets {
         pub fn origins(&self) -> &[String] {
             &self.origins
         }
+
+        /// The capability `jti` correlation hash, when the mint carried a readable `jti`.
+        pub fn jti_hash(&self) -> Option<&str> {
+            self.jti_hash.as_deref()
+        }
     }
 
     impl std::fmt::Debug for ResolvedSecret {
         fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            write!(formatter, "ResolvedSecret({:?} for {:?})", self.value, self.origins)
+            write!(formatter, "ResolvedSecret({:?} for {:?}, jti_hash: {:?})", self.value, self.origins, self.jti_hash)
         }
     }
 
@@ -233,10 +270,9 @@ pub mod secrets {
         pub snapshot_ref: Option<String>,
     }
 
-    /// Storage scope's fixed Raptor component. Neither `TabState` nor the `Browser` trait exposes the
-    /// tab's Raptor id, so each per-tab registry instance holds exactly one scope whose Raptor component
-    /// is this stable key; isolation between tabs is by instance (one registry lives in each tab's
-    /// `TabState`) and by the scoped key inside the instance.
+    /// Fallback Raptor component of the storage scope, for a tab that is not a named Rowser Raptor
+    /// (extension/profile tabs, or a host whose `Browser::raptor_id` answers None). A Raptor tab's
+    /// registry is keyed by its real Raptor id instead.
     const REGISTRY_RAPTOR_SCOPE: &str = "tab";
 
     pub struct SecretRegistry {
@@ -266,8 +302,14 @@ pub mod secrets {
             Self { scoped: ScopedSecretRegistry::new(), raptor_id: raptor_id.to_string(), tab_id: tab_id.to_string(), password_targets: Mutex::new(Vec::new()) }
         }
 
-        fn for_tab(tab: TabId) -> Self {
-            Self::for_scope(REGISTRY_RAPTOR_SCOPE, &tab.to_string())
+        fn for_tab(tab: TabId, raptor_id: Option<String>) -> Self {
+            Self::for_scope(raptor_id.as_deref().unwrap_or(REGISTRY_RAPTOR_SCOPE), &tab.to_string())
+        }
+
+        /// The Raptor component this registry's scope is keyed by: the tab's real Rowser Raptor id, or
+        /// [`REGISTRY_RAPTOR_SCOPE`] for a tab that is not a named Raptor.
+        pub fn raptor_id(&self) -> &str {
+            &self.raptor_id
         }
 
         /// Registers `value` for scrubbing, best-effort (the preserved legacy signature): an empty value
@@ -291,10 +333,24 @@ pub mod secrets {
             wiped
         }
 
+        /// Wipes every value held under this registry's Raptor (all its tabs in the scoped store) plus the
+        /// remembered B10 password targets: the Raptor-destroy path. On the live per-tab instance that is
+        /// the tab's own scope; a registry shared by several tabs of one Raptor wipes all of them.
+        /// Returns how many values were wiped.
+        pub fn clear_raptor(&self) -> usize {
+            let wiped = self.scoped.clear_raptor(&self.raptor_id).unwrap_or(0);
+            self.password_targets.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clear();
+            wiped
+        }
+
         pub fn is_empty(&self) -> bool {
             self.scoped.is_empty()
         }
 
+        /// The registered values as owned text (the preserved legacy API used to seed capture redactors).
+        /// These are clear `String` copies the caller owns: the registry storage and the scrub paths are
+        /// zeroizing (`redact_text`/`redact_value` borrow the stored `SecretValue`s and zeroize their
+        /// derived forms), but this read-back copy is not. Prefer the scrub methods on any new path.
         pub fn values(&self) -> Vec<String> {
             let mut values = self.scoped.values_text(&self.raptor_id, &self.tab_id).unwrap_or_default();
             values.sort();
@@ -319,19 +375,23 @@ pub mod secrets {
         }
 
         pub fn redact_text(&self, text: &str) -> String {
-            redact_text_with(&self.values(), text)
+            // Borrow the zeroizing entries directly: no clear-text String copy of the values is made.
+            self.scoped.with_text_values(&self.raptor_id, &self.tab_id, |values| redact_text_entries(values, text)).unwrap_or_else(|_| text.to_string())
         }
 
         pub fn redact_value(&self, value: &mut Value) {
-            redact_value_with(&self.values(), value)
+            let _ = self.scoped.with_text_values(&self.raptor_id, &self.tab_id, |values| redact_value_entries(values, value));
         }
     }
 
-    /// The tab's secret registry (created on first use). Fails when the tab is gone, so a caller that must register a
-    /// value refuses instead of filling something it cannot scrub later.
+    /// The tab's secret registry (created on first use), keyed by the tab's real Raptor id when the
+    /// browser exposes one (`driver:cdp:<raptor_id>` tabs) and by [`REGISTRY_RAPTOR_SCOPE`] otherwise.
+    /// Fails when the tab is gone, so a caller that must register a value refuses instead of filling
+    /// something it cannot scrub later.
     pub async fn tab_registry(ctx: &ToolContext, tab: TabId) -> anyhow::Result<Arc<SecretRegistry>> {
+        let raptor_id = ctx.browser.raptor_id(tab);
         let state = ctx.state(tab).await?;
-        Ok(state.get_or_insert(|| Arc::new(SecretRegistry::for_tab(tab))).await)
+        Ok(state.get_or_insert(|| Arc::new(SecretRegistry::for_tab(tab, raptor_id))).await)
     }
 
     /// The values registered for a tab, for the capture side that seeds its own redactor.
@@ -339,71 +399,88 @@ pub mod secrets {
         tab_registry(ctx, tab).await.map(|registry| registry.values()).unwrap_or_default()
     }
 
-    fn redact_text_with(values: &[String], text: &str) -> String {
-        let mut forms: Vec<String> = Vec::new();
-        for value in values {
-            for form in forms_of(value) {
-                if !form.is_empty() && !forms.contains(&form) {
+    fn forms_of_value(value: &str) -> Vec<Zeroizing<String>> {
+        let mut forms = vec![Zeroizing::new(value.to_string())];
+        if let Ok(json) = serde_json::to_string(value)
+            && json.len() >= 2
+        {
+            let json = Zeroizing::new(json);
+            let inner = Zeroizing::new(json[1..json.len() - 1].to_string());
+            if inner.as_str() != value {
+                forms.push(inner);
+            }
+        }
+        let encoded = Zeroizing::new(encode_uri_component(value));
+        if encoded.as_str() != value {
+            forms.push(encoded);
+        }
+        forms
+    }
+
+    /// Every spelling to scrub for these values (raw, JSON-escaped, URL-encoded), deduplicated and
+    /// longest-first. Each is a `Zeroizing<String>`: derived copies of a secret are wiped on drop.
+    fn forms_of_entries(values: &[&str]) -> Vec<Zeroizing<String>> {
+        let mut forms: Vec<Zeroizing<String>> = Vec::new();
+        for text in values {
+            for form in forms_of_value(text) {
+                if !form.is_empty() && !forms.iter().any(|held| held.as_str() == form.as_str()) {
                     forms.push(form);
                 }
             }
         }
         forms.sort_by_key(|form| std::cmp::Reverse(form.len()));
-        let mut output = text.to_string();
-        for form in forms {
-            if output.contains(&form) {
-                output = output.replace(&form, REDACTED);
-            }
-        }
-        output
+        forms
     }
 
-    fn redact_value_with(values: &[String], value: &mut Value) {
+    fn redact_text_entries(values: &[&str], text: &str) -> String {
+        redact_text_with_forms(&forms_of_entries(values), text)
+    }
+
+    /// Replaces every form in `text`, in place: the working buffer and the forms are zeroized when done,
+    /// and no intermediate whole-text copy is made per form.
+    fn redact_text_with_forms(forms: &[Zeroizing<String>], text: &str) -> String {
+        let mut output = Zeroizing::new(text.to_string());
+        for form in forms {
+            let mut from = 0;
+            while let Some(at) = output[from..].find(form.as_str()).map(|position| position + from) {
+                output.replace_range(at..at + form.len(), REDACTED);
+                from = at + REDACTED.len();
+            }
+        }
+        std::mem::take(&mut *output)
+    }
+
+    fn redact_value_entries(values: &[&str], value: &mut Value) {
+        redact_value_with_forms(&forms_of_entries(values), value)
+    }
+
+    fn redact_value_with_forms(forms: &[Zeroizing<String>], value: &mut Value) {
         match value {
-            Value::String(text) => *text = redact_text_with(values, text),
+            Value::String(text) => *text = redact_text_with_forms(forms, text),
             Value::Array(items) => {
                 for item in items {
-                    redact_value_with(values, item);
+                    redact_value_with_forms(forms, item);
                 }
             }
             Value::Object(map) => {
                 for item in map.values_mut() {
-                    redact_value_with(values, item);
+                    redact_value_with_forms(forms, item);
                 }
             }
             Value::Number(number) => {
-                let text = number.to_string();
-                if values.iter().any(|value| value == &text) {
+                let text = Zeroizing::new(number.to_string());
+                if forms.iter().any(|form| form.as_str() == text.as_str()) {
                     *value = Value::String(REDACTED.into());
                 }
             }
             Value::Bool(flag) => {
-                let text = flag.to_string();
-                if values.iter().any(|value| value == &text) {
+                let text = Zeroizing::new(flag.to_string());
+                if forms.iter().any(|form| form.as_str() == text.as_str()) {
                     *value = Value::String(REDACTED.into());
                 }
             }
             Value::Null => {}
         }
-    }
-
-    /// The spellings a value can take in tool text: its bytes, its JSON-escaped form (inside a JSON string) and its
-    /// URL-encoded form (a page echoing it in a URL or form).
-    fn forms_of(value: &str) -> Vec<String> {
-        let mut forms = vec![value.to_string()];
-        if let Ok(json) = serde_json::to_string(value)
-            && json.len() >= 2
-        {
-            let inner = json[1..json.len() - 1].to_string();
-            if inner != value {
-                forms.push(inner);
-            }
-        }
-        let encoded = encode_uri_component(value);
-        if encoded != value {
-            forms.push(encoded);
-        }
-        forms
     }
 
     /// Percent-encodes like JS `encodeURIComponent` (the unreserved set plus `!'()*`): one copy for the
@@ -418,6 +495,104 @@ pub mod secrets {
             }
         }
         out
+    }
+
+    /// One audited fill attempt, as the dispatch will emit it: the tab it ran in, the closed refusal
+    /// reason when it failed, and the capability `jti` correlation hash when the resolve carried one.
+    /// Nothing secret fits here: no value, code, token, capability or ref.
+    #[derive(Clone, Debug, Default, PartialEq, Eq)]
+    pub struct FillAuditFacts {
+        pub tab: Option<TabId>,
+        pub reason: Option<rowser_vault::VaultAuditReason>,
+        pub jti_hash: Option<String>,
+    }
+
+    /// Handle of one fill attempt inside a [FillAuditSink]: stable while other fills append.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct FillAuditToken(usize);
+
+    /// Collects one fact per fill attempt made under it, for the relay dispatch to turn into
+    /// `VaultAuditRecord` lines. Scoped as a task-local around the tool call, so fills made by
+    /// `execute` (same task) are collected too; a fill outside the relay is a no-op.
+    #[derive(Clone, Default)]
+    pub struct FillAuditSink {
+        facts: Arc<Mutex<Vec<FillAuditFacts>>>,
+    }
+
+    impl FillAuditSink {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        /// Starts auditing one fill in `tab`; the returned token updates exactly that entry.
+        pub fn begin(&self, tab: Option<TabId>) -> FillAuditToken {
+            let mut facts = self.facts.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            facts.push(FillAuditFacts { tab, ..Default::default() });
+            FillAuditToken(facts.len() - 1)
+        }
+
+        /// Marks the fill succeeded, carrying the capability `jti` hash when there was one. A reason
+        /// already recorded at the refusal point is never overwritten by a later success marker.
+        pub fn succeeded(&self, token: FillAuditToken, jti_hash: Option<&str>) {
+            if let Some(fact) = self.facts.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get_mut(token.0)
+                && fact.reason.is_none()
+            {
+                fact.jti_hash = jti_hash.map(str::to_string);
+            }
+        }
+
+        /// Marks the fill refused with the closed reason; the first reason recorded at the refusal
+        /// point wins, so a later generic mapping never replaces a specific one.
+        pub fn refused(&self, token: FillAuditToken, reason: rowser_vault::VaultAuditReason) {
+            if let Some(fact) = self.facts.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get_mut(token.0) {
+                fact.reason.get_or_insert(reason);
+            }
+        }
+
+        /// Clears a reason recorded by an attempt that will be retried: the retry decides the outcome.
+        pub fn retrying(&self, token: FillAuditToken) {
+            if let Some(fact) = self.facts.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).get_mut(token.0) {
+                fact.reason = None;
+            }
+        }
+
+        /// Takes every collected fact: the dispatch emits them and drops the sink.
+        pub fn take(&self) -> Vec<FillAuditFacts> {
+            std::mem::take(&mut *self.facts.lock().unwrap_or_else(|poisoned| poisoned.into_inner()))
+        }
+
+        pub fn is_empty(&self) -> bool {
+            self.facts.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_empty()
+        }
+    }
+
+    tokio::task_local! {
+        /// The running call's fill-audit sink: fills made under it (directly, or inside `execute` in
+        /// the same task) report their facts here for the dispatch to emit.
+        pub static FILL_AUDIT: FillAuditSink;
+    }
+
+    /// Starts auditing one fill under the running call's sink; None outside it (no line to update).
+    pub fn begin_fill_audit(tab: Option<TabId>) -> Option<FillAuditToken> {
+        FILL_AUDIT.try_with(|sink| sink.begin(tab)).ok()
+    }
+
+    /// Marks the audited fill succeeded with the capability `jti` hash, when the sink is in scope.
+    pub fn finish_fill_audit(token: Option<FillAuditToken>, jti_hash: Option<&str>) {
+        let Some(token) = token else { return };
+        let _ = FILL_AUDIT.try_with(|sink| sink.succeeded(token, jti_hash));
+    }
+
+    /// Marks the audited fill refused with the closed reason decided at the refusal point.
+    pub fn refuse_fill_audit(token: Option<FillAuditToken>, reason: rowser_vault::VaultAuditReason) {
+        let Some(token) = token else { return };
+        let _ = FILL_AUDIT.try_with(|sink| sink.refused(token, reason));
+    }
+
+    /// Clears the reason of a first attempt that is about to be retried (the retry's own reason wins).
+    pub fn retry_fill_audit(token: Option<FillAuditToken>) {
+        let Some(token) = token else { return };
+        let _ = FILL_AUDIT.try_with(|sink| sink.retrying(token));
     }
 }
 
@@ -687,6 +862,12 @@ pub trait Browser: Send + Sync {
     }
     /// The resolver for `vault://` refs; None when none is configured and secret fills must fail closed.
     fn secret_resolver(&self) -> Option<Arc<dyn secrets::SecretResolver>> {
+        None
+    }
+    /// The Rowser Raptor id of `tab` when the tab is driven by a named Raptor (a direct
+    /// `driver:cdp:<raptor_id>` tab), else None. Browsers that don't know Raptors keep the default, so
+    /// the secret registry falls back to its fixed scope component.
+    fn raptor_id(&self, _tab: TabId) -> Option<String> {
         None
     }
     /// Why no resolver is available, when the host knows: a misconfigured environment (for example the

@@ -382,8 +382,16 @@ async fn run_async(ctx: ToolContext, tools: Arc<HashMap<String, Arc<dyn Tool>>>,
                 // Opt-in relay lease enforcement: a gated inner call on a tab the caller does not hold is
                 // refused here, exactly as the same call would be at dispatch. `execute` is gated too, but
                 // only for the tab it names, so without this a script could reach any other tab.
-                if let Some(tab) = args.get("tab").and_then(Value::as_i64) {
-                    ctx.browser.check_lease(name, tab).await.map_err(|e| format!("{e:#}"))?;
+                if let Some(tab) = args.get("tab").and_then(Value::as_i64)
+                    && let Err(error) = ctx.browser.check_lease(name, tab).await
+                {
+                    // A refused vault fill is still a fill attempt on the audit trail (same reason
+                    // the dispatch gives a lease refusal), with no value involved.
+                    if matches!(name, "fill_secret" | "vault_fill" | "vault_totp") {
+                        let token = browse_core::secrets::begin_fill_audit(Some(tab));
+                        browse_core::secrets::refuse_fill_audit(token, browse_core::secrets::VaultAuditReason::CapabilityRefused);
+                    }
+                    return Err(format!("{error:#}"));
                 }
                 tool.call(ctx, args).await.map_err(|e| format!("{e:#}"))?
             };

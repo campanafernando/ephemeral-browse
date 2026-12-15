@@ -729,6 +729,13 @@ impl Browser for RelayBrowser {
         crate::serve::current_secret_resolver()
     }
 
+    /// The tab's Rowser Raptor id, from its direct driver key (`driver:cdp:<raptor_id>`): the real
+    /// component of the secret registry's scope (None for extension/profile tabs).
+    fn raptor_id(&self, tab: TabId) -> Option<String> {
+        let st = self.0.st();
+        st.tabs.get(&tab)?.direct()?.entry.key.strip_prefix("driver:cdp:").map(str::to_string)
+    }
+
     fn secret_resolver_error(&self) -> Option<String> {
         crate::serve::secret_resolver_error()
     }

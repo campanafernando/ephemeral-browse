@@ -22,8 +22,11 @@ use crate::openbao::OpenBaoError;
 
 /// Hex characters kept from a SHA-256 digest (8 bytes).
 pub const AUDIT_HASH_HEX_LEN: usize = 16;
-/// Largest Swarm id accepted, in bytes.
-pub const MAX_AUDIT_ID_LEN: usize = 128;
+/// Largest Swarm id accepted, in bytes. This matches `browse_core::valid_session_id`
+/// (session ids are valid up to 256 bytes); the Raptor/hunt/imprint producers bound
+/// their own ids far below it (`validate_raptor_id` is a slug of at most 64 bytes),
+/// so raising the shared ceiling only widens the session field.
+pub const MAX_AUDIT_ID_LEN: usize = 256;
 /// Largest raw `jti`/tab ref accepted for hashing, in bytes.
 pub const MAX_HASH_INPUT_LEN: usize = 512;
 
@@ -354,7 +357,7 @@ impl fmt::Debug for VaultAuditRecord {
     }
 }
 
-/// Swarm ids are log-safe tokens: 1..=128 bytes of `[A-Za-z0-9._:-]`.
+/// Swarm ids are log-safe tokens: 1..=MAX_AUDIT_ID_LEN bytes of `[A-Za-z0-9._:-]`.
 fn validated_id(id: &str, field: &'static str) -> Result<String, AuditError> {
     let valid =
         !id.is_empty() && id.len() <= MAX_AUDIT_ID_LEN && id.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b':'));
@@ -421,5 +424,15 @@ mod tests {
         let error = VaultAuditRecord::new(VaultAuditEvent::FillSucceeded).with_raptor_id(&format!("bad id {CANARY}")).unwrap_err();
         assert_eq!(error, AuditError::InvalidField("raptor_id"));
         assert!(!format!("{error} {error:?}").contains(CANARY));
+    }
+
+    #[test]
+    fn audit_session_id_accepts_the_core_limit_of_256() {
+        // browse_core::valid_session_id accepts 1..=256 bytes; the audit must not drop a valid claim.
+        let long = "s".repeat(MAX_AUDIT_ID_LEN);
+        let record = VaultAuditRecord::new(VaultAuditEvent::FillSucceeded).with_session_id(&long).unwrap();
+        assert!(record.field_pairs().iter().any(|(key, value)| *key == "session_id" && value == &long));
+        let error = VaultAuditRecord::new(VaultAuditEvent::FillSucceeded).with_session_id(&"s".repeat(MAX_AUDIT_ID_LEN + 1)).unwrap_err();
+        assert_eq!(error, AuditError::InvalidField("session_id"));
     }
 }
