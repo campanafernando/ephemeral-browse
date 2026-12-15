@@ -473,6 +473,11 @@ pub fn drop_browser(key: &str) {
 pub fn local_tools() -> Vec<std::sync::Arc<dyn browse_core::Tool>> {
     let mut tools = browse_relay::tools();
     tools.extend(browse_page::tools());
+    // Rowser page tools (vault_totp) ride the same flag as the relay's Rowser tools; before the execute
+    // tool is built so `browse.vault_totp(...)` is reachable from scripts too.
+    if browse_relay::rowse_enabled() {
+        tools.extend(browse_page::rowse_tools());
+    }
     tools.extend(browse_capture::tools());
     let execute = browse_script::tools(&tools);
     tools.extend(execute);

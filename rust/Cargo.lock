@@ -202,6 +202,7 @@ dependencies = [
  "browse-script",
  "futures-util",
  "regex-lite",
+ "rowser-vault",
  "serde",
  "serde_json",
  "tokio",
