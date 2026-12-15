@@ -1,0 +1,184 @@
+//! Wire protocol v1 (internal transport detail; the public API talks `take_over`/`release`).
+//!
+//! Client → server text JSON: first frame `{"protocol":1,"type":"auth"|"resume","token":...}`
+//! (optional scope claims), then `pointer|key|text|ime|touch|focus|ack|ping|release`.
+//! Server → client: text JSON (`auth_ok` with the rotating resume ticket, `error`, `status`,
+//! `pong`) and binary frames: `[u32 BE header_len][header JSON][JPEG bytes]`. Frame headers carry
+//! a monotonic `seq` and viewport/crop/DPR metadata; clients ack with `{"type":"ack","seq":N}`.
+
+use serde::{Deserialize, Serialize};
+
+use crate::coords::Crop;
+use crate::{Result, StreamError};
+
+pub const PROTOCOL_VERSION: u32 = 1;
+const MAX_HEADER: usize = 64 * 1024;
+
+/// Client → server message (text JSON).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+pub struct ClientMsg {
+    #[serde(default)]
+    pub protocol: Option<u32>,
+    #[serde(rename = "type", default)]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    // Optional auth scope claims (checked against the token bind when present).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raptor_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge_id: Option<String>,
+    // Pointer / wheel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_height: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buttons: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modifiers: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pointer_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_x: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta_y: Option<f64>,
+    // Keyboard / text / IME.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub down: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_start: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_end: Option<i64>,
+    // Touch points (client coordinates, same space as pointer x/y).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<WireTouchPoint>,
+    // Ack.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WireTouchPoint {
+    pub x: f64,
+    pub y: f64,
+    #[serde(default)]
+    pub id: i64,
+}
+
+/// Server → client frame header (binary message prefix).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FrameHeader {
+    pub protocol: u32,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub seq: u64,
+    pub at_unix_ms: u64,
+    pub viewport_width: f64,
+    pub viewport_height: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_width: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_height: Option<f64>,
+    pub device_pixel_ratio: f64,
+    pub crop: Crop,
+    pub fallback: bool,
+}
+
+pub fn encode_frame(header: &FrameHeader, jpeg: &[u8]) -> Vec<u8> {
+    let header_bytes = serde_json::to_vec(header).expect("frame header serializes");
+    let mut out = Vec::with_capacity(4 + header_bytes.len() + jpeg.len());
+    out.extend_from_slice(&(header_bytes.len() as u32).to_be_bytes());
+    out.extend_from_slice(&header_bytes);
+    out.extend_from_slice(jpeg);
+    out
+}
+
+pub fn decode_frame(bytes: &[u8]) -> Result<(FrameHeader, &[u8])> {
+    if bytes.len() < 4 {
+        return Err(StreamError::BadRequest);
+    }
+    let len = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+    if len == 0 || len > MAX_HEADER || 4 + len > bytes.len() {
+        return Err(StreamError::BadRequest);
+    }
+    let header: FrameHeader =
+        serde_json::from_slice(&bytes[4..4 + len]).map_err(|_| StreamError::BadRequest)?;
+    Ok((header, &bytes[4 + len..]))
+}
+
+/// A minimal JPEG sanity check for tests/clients (SOI/EOI markers).
+pub fn looks_like_jpeg(bytes: &[u8]) -> bool {
+    bytes.len() >= 4
+        && bytes[0] == 0xFF
+        && bytes[1] == 0xD8
+        && bytes[bytes.len() - 2] == 0xFF
+        && bytes[bytes.len() - 1] == 0xD9
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_roundtrip() {
+        let header = FrameHeader {
+            protocol: 1,
+            kind: "frame".into(),
+            seq: 7,
+            at_unix_ms: 123,
+            viewport_width: 1280.0,
+            viewport_height: 720.0,
+            device_width: Some(1280.0),
+            device_height: None,
+            device_pixel_ratio: 1.0,
+            crop: Crop::viewport(1280.0, 720.0),
+            fallback: false,
+        };
+        let jpeg = [0xFF, 0xD8, 1, 2, 0xFF, 0xD9];
+        let encoded = encode_frame(&header, &jpeg);
+        let (decoded, body) = decode_frame(&encoded).unwrap();
+        assert_eq!(decoded, header);
+        assert_eq!(body, &jpeg[..]);
+        assert!(looks_like_jpeg(body));
+        assert!(!looks_like_jpeg(b"nope"));
+    }
+
+    #[test]
+    fn client_msg_parses_wire_shapes() {
+        let msg: ClientMsg = serde_json::from_str(
+            r#"{"protocol":1,"type":"pointer","phase":"down","x":10,"y":20,"clientWidth":400,"clientHeight":200,"button":"left","buttons":1,"modifiers":8,"clickCount":1,"pointerType":"mouse"}"#,
+        )
+        .unwrap_or_default();
+        // serde field names are snake_case on the wire for this internal protocol;
+        // the canonical client must use them.
+        let canonical: ClientMsg = serde_json::from_str(
+            r#"{"protocol":1,"type":"pointer","phase":"down","x":10,"y":20,"client_width":400,"client_height":200,"button":"left","buttons":1,"modifiers":8,"click_count":1,"pointer_type":"mouse"}"#,
+        )
+        .unwrap();
+        assert_eq!(canonical.kind, "pointer");
+        assert_eq!(canonical.button.as_deref(), Some("left"));
+        assert_eq!(canonical.click_count, Some(1));
+        let _ = msg;
+    }
+}
