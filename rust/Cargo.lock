@@ -1349,6 +1349,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rowser-pack"
+version = "0.4.0"
+dependencies = [
+ "rowser-raptor",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "rowser-raptor"
 version = "0.4.0"
 dependencies = [
