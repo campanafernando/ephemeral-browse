@@ -133,6 +133,98 @@ fn flank_geolocation(flank: &Value) -> anyhow::Result<Option<browse_cdp::browser
     Ok(Some(browse_cdp::browser::FlankGeolocation { latitude, longitude, accuracy }))
 }
 
+/// The synthetic origin a `flank.proxyRef` credential must be bound to by the resolver. A proxy credential
+/// has no page frame origin to pair-check against (unlike `fill_secret`), so the ref↔origin binding uses this
+/// fixed, unroutable origin instead: a resolver dispenses a proxy credential only when its bound origins
+/// include it, and the relay refuses any other binding. The value is an identifier, not a secret.
+pub(crate) const PROXY_REF_ORIGIN: &str = "https://proxy.invalid";
+
+/// How long a `flank.proxyRef` resolution may take before the spawn refuses (the resolver fails closed).
+const PROXY_REF_RESOLVE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The `flank.proxyRef` (`vault://…`) of one flank object, when present. Inline credentials are refused
+/// outright: `username`/`password` keys never resolve anything and would put a secret in the caller's
+/// arguments (prompt/log), so they are an error, generically worded (never echoing the supplied value).
+fn flank_proxy_ref(flank: &Value) -> anyhow::Result<Option<browse_core::secrets::SecretRef>> {
+    for key in ["username", "password"] {
+        if flank.get(key).is_some_and(|value| !value.is_null()) {
+            bail!("flank.{key} is not accepted: proxy credentials resolve from flank.proxyRef (a vault:// ref), never from tool arguments");
+        }
+    }
+    match flank.get("proxyRef") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if !text.trim().is_empty() => Ok(Some(browse_core::secrets::SecretRef::parse(text)?)),
+        Some(Value::String(_)) => bail!("flank.proxyRef must be a vault:// ref like vault://team/proxy/credentials"),
+        Some(_) => bail!("flank.proxyRef must be a string vault:// ref"),
+    }
+}
+
+/// Whether a proxy URL carries userinfo (`scheme://user:password@host`), which Chrome refuses as a proxy
+/// server and which would make a resolved `proxyRef` credential ambiguous. The URL itself is never echoed.
+fn proxy_has_userinfo(proxy: &str) -> bool {
+    let Some(authority) = proxy.split("://").nth(1) else { return false };
+    authority.split(['/', '?', '#']).next().is_some_and(|authority| authority.contains('@'))
+}
+
+/// Parses a resolved proxy credential: `username:password` (split at the first `:`, so the password may
+/// contain `:`) or JSON `{"username": …, "password": …}`. Anything else is `None` — the caller refuses
+/// generically and never echoes the value.
+fn parse_proxy_credential(value: &str) -> Option<browse_cdp::browser::ProxyAuth> {
+    let trimmed = value.trim();
+    if trimmed.starts_with('{') {
+        let parsed: Value = serde_json::from_str(trimmed).ok()?;
+        let username = parsed.get("username").and_then(Value::as_str)?;
+        let password = parsed.get("password").and_then(Value::as_str)?;
+        if username.is_empty() {
+            return None;
+        }
+        return Some(browse_cdp::browser::ProxyAuth::new(username, password));
+    }
+    let (username, password) = trimmed.split_once(':')?;
+    if username.is_empty() {
+        return None;
+    }
+    Some(browse_cdp::browser::ProxyAuth::new(username, password))
+}
+
+/// Resolves `reference` through the caller's secret resolver (the same slot `fill_secret` uses) and attaches
+/// the credential to `flank`. The resolved value never reaches output, errors or logs: the resolver's own
+/// error text is dropped (it may carry the value), refusals cite only the ref, and the bound origin must be
+/// [`PROXY_REF_ORIGIN`]. No resolver, a failed/timed-out resolve, a wrong binding or a malformed credential
+/// all refuse before any Raptor is launched. Capability-minting resolvers need a tab/field context this call
+/// has no honest source for, so they fail closed here rather than minting unbound.
+async fn attach_proxy_auth(ctx: &ToolContext, flank: &mut browse_cdp::browser::FlankConfig, reference: &browse_core::secrets::SecretRef) -> anyhow::Result<()> {
+    let resolver = ctx.browser.secret_resolver().ok_or_else(|| {
+        let cause = ctx.browser.secret_resolver_error().map(|error| format!(": {error}")).unwrap_or_default();
+        anyhow!("no secret resolver is configured{cause}, so {reference} cannot be used as flank.proxyRef; no Raptor was launched")
+    })?;
+    let resolved = match tokio::time::timeout(PROXY_REF_RESOLVE_TIMEOUT, resolver.resolve_in_context(reference, Some(PROXY_REF_ORIGIN))).await {
+        Ok(Ok(resolved)) => resolved,
+        Ok(Err(_)) => bail!("could not resolve {reference} as a proxy credential: the resolver failed, so no Raptor was launched"),
+        Err(_) => bail!(
+            "could not resolve {reference} as a proxy credential within {} ms: the resolver timed out, so no Raptor was launched",
+            PROXY_REF_RESOLVE_TIMEOUT.as_millis()
+        ),
+    };
+    if !resolved.origins().iter().any(|origin| origin.eq_ignore_ascii_case(PROXY_REF_ORIGIN)) {
+        bail!("{reference} is not bound to {PROXY_REF_ORIGIN}, so it cannot be used as flank.proxyRef; no Raptor was launched");
+    }
+    let credential = parse_proxy_credential(resolved.value().expose())
+        .ok_or_else(|| anyhow!("{reference} did not resolve to a proxy credential (expected `username:password` or JSON {{\"username\":…,\"password\":…}}), so no Raptor was launched"))?;
+    flank.proxy_auth = Some(credential);
+    Ok(())
+}
+
+/// Resolves the `flank.proxyRef` of a tool call's arguments (already validated by [`parse_flank`]) into
+/// `flank`, when the call named one. Shared by `spawn_raptor` and `imprint_clone`.
+async fn resolve_flank_proxy_ref(ctx: &ToolContext, args: &Value, flank: &mut browse_cdp::browser::FlankConfig) -> anyhow::Result<()> {
+    let Some(flank_object) = args.get("flank").filter(|value| value.is_object()) else { return Ok(()) };
+    if let Some(reference) = flank_proxy_ref(flank_object)? {
+        attach_proxy_auth(ctx, flank, &reference).await?;
+    }
+    Ok(())
+}
+
 /// Parses the `flank` argument shared by `spawn_raptor` and `imprint_clone`.
 pub fn parse_flank(args: &Value) -> anyhow::Result<browse_cdp::browser::FlankConfig> {
     let flank = match args.get("flank") {
@@ -164,8 +256,22 @@ pub fn parse_flank(args: &Value) -> anyhow::Result<browse_cdp::browser::FlankCon
         }
         Some(other) => bail!("flank.viewport must be {{width, height}} or [width, height], not {other}"),
     };
+    let proxy = flank_string(&flank, "proxy")?;
+    // `proxyRef` is only *validated* here (syntax + coherence); the credential is resolved by the calling
+    // tool through its secret resolver before any launch, so `parse_flank` stays side-effect free (hunt
+    // validates whole requests with it before spawning anything).
+    let proxy_ref = flank_proxy_ref(&flank)?;
+    if proxy_ref.is_some() && proxy.is_none() {
+        bail!("flank.proxyRef needs flank.proxy: a proxyRef only credentials the proxy named in flank.proxy, it does not choose one");
+    }
+    if proxy_ref.is_some() && proxy.as_deref().is_some_and(proxy_has_userinfo) {
+        bail!(
+            "flank.proxy must not carry userinfo when flank.proxyRef is used (the credential would be ambiguous): name the proxy host without credentials and let flank.proxyRef supply them"
+        );
+    }
     Ok(browse_cdp::browser::FlankConfig {
-        proxy: flank_string(&flank, "proxy")?,
+        proxy,
+        proxy_auth: None,
         proxy_bypass: flank_string(&flank, "proxyBypassList")?,
         timezone: flank_string(&flank, "timezone")?,
         locale: flank_string(&flank, "locale")?,
@@ -176,7 +282,8 @@ pub fn parse_flank(args: &Value) -> anyhow::Result<browse_cdp::browser::FlankCon
     })
 }
 
-/// The flank as a tool result may show it: the proxy is only ever "configured" (never its value or userinfo).
+/// The flank as a tool result may show it: the proxy is only ever "configured" (never its value, userinfo,
+/// `proxyRef`, or the credential it resolved to).
 pub fn flank_public(flank: &browse_cdp::browser::FlankConfig) -> Option<Value> {
     let mut out = serde_json::Map::new();
     if flank.proxy.is_some() {
@@ -209,7 +316,8 @@ fn flank_schema() -> Value {
         "description": "Per-Raptor isolation (proxy/identity). The proxy value is never echoed back.",
         "additionalProperties": false,
         "properties": {
-            "proxy": { "type": "string", "description": "http://host:port, https://host:port or socks5://host:port for this Raptor only." },
+            "proxy": { "type": "string", "description": "http://host:port, https://host:port or socks5://host:port for this Raptor only. Never embed credentials (userinfo) in it." },
+            "proxyRef": { "type": "string", "description": "A vault:// secret ref the relay resolves to this Raptor's proxy credentials, answering HTTP 407 and HTTPS CONNECT challenges inside the Raptor. Requires proxy. The resolved value must be `username:password` (or JSON {\"username\":…,\"password\":…}) and bound by the resolver to the origin https://proxy.invalid. The credential and the ref are never returned; never put credentials themselves in arguments (username/password keys are refused). Failure to resolve refuses before any Raptor launches." },
             "proxyBypassList": { "type": "string", "description": "Chrome --proxy-bypass-list for this Raptor (semicolon separated)." },
             "timezone": { "type": "string", "description": "IANA timezone id, e.g. America/Sao_Paulo." },
             "locale": { "type": "string", "description": "Locale, e.g. pt-BR." },
@@ -343,7 +451,7 @@ impl Tool for SpawnRaptorTool {
         properties.insert("flank".into(), flank_schema());
         ToolSpec {
             name: "spawn_raptor".into(),
-            description: "Launch a fresh isolated headless Rowser Raptor (its own Chromium process and profile) and open its first tab. Returns {raptor_id, tab, url, title?, status: \"ready\", group?, flank?}; a configured proxy is only ever reported as \"configured\". If no isolated browser can be started the call fails with `isolated_context_not_available` and never opens a tab in your own browser. Use the returned tab with every other tool, and destroy_raptor when done.".into(),
+            description: "Launch a fresh isolated headless Rowser Raptor (its own Chromium process and profile) and open its first tab. Returns {raptor_id, tab, url, title?, status: \"ready\", group?, flank?}; a configured proxy is only ever reported as \"configured\". With flank.proxy + flank.proxyRef (a vault:// ref) the Raptor also answers the proxy's HTTP 407 / HTTPS CONNECT auth challenges; the credential is resolved by the relay, never accepted inline and never returned. If no isolated browser can be started the call fails with `isolated_context_not_available` and never opens a tab in your own browser. Use the returned tab with every other tool, and destroy_raptor when done.".into(),
             input_schema: object(Value::Object(properties), &[]),
             output_schema: Some(browse_core::output_schema(
                 json!({
@@ -360,9 +468,12 @@ impl Tool for SpawnRaptorTool {
         }
     }
 
-    async fn call(&self, _ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
+    async fn call(&self, ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
         let relay = relay()?;
-        let flank = parse_flank(&args)?;
+        let mut flank = parse_flank(&args)?;
+        // Resolve `flank.proxyRef` (when named) through the secret resolver before anything launches: a
+        // missing resolver, a failed resolve or a malformed credential refuses here with zero Raptors.
+        resolve_flank_proxy_ref(&ctx, &args, &mut flank).await?;
         let url = string(&args, "url");
         let options = TabOptions::from_args(&args)?;
         let raptor_id = match string(&args, "id") {
@@ -2880,7 +2991,8 @@ impl Tool for ImprintCloneTool {
         let requested_id = string(&args, "imprint_id").ok_or_else(|| anyhow!("imprint_clone needs an imprint_id: the id imprint_save returned"))?;
         let imprint_id = validate_imprint_id(&requested_id)?;
         let count = clamped_int(&args, "count", 1, 1, 8)? as usize;
-        let flank = parse_flank(&args)?;
+        let mut flank = parse_flank(&args)?;
+        resolve_flank_proxy_ref(&ctx, &args, &mut flank).await?;
         let url_arg = string(&args, "url");
         // Lookup: in-memory cache first, then the on-disk store (only when an env key configures it). A
         // present-but-corrupt on-disk envelope fails closed here; it never falls back to "not found".
@@ -3166,6 +3278,9 @@ pub struct HuntTaskSpec {
     pub url: Option<String>,
     pub flank: browse_cdp::browser::FlankConfig,
     pub flank_public: Option<Value>,
+    /// The task's validated `flank.proxyRef`, when it named one: resolved into `flank.proxy_auth` by the
+    /// hunt tool before any Raptor spawns (parsing stays side-effect free). Never shown in results.
+    pub proxy_ref: Option<browse_core::secrets::SecretRef>,
 }
 
 impl std::fmt::Debug for HuntTaskSpec {
@@ -3415,9 +3530,10 @@ pub fn parse_hunt_args(args: &Value) -> anyhow::Result<HuntRequest> {
         for (key, value) in hunt_flank_object(task_object.get("flank"), &format!("tasks[{index}]"))? {
             merged_flank.insert(key, value);
         }
+        let proxy_ref = flank_proxy_ref(&Value::Object(merged_flank.clone())).map_err(|_| anyhow!("tasks[{index}].flank.proxyRef is invalid"))?;
         let flank = parse_flank(&json!({ "flank": Value::Object(merged_flank) })).map_err(|_| anyhow!("tasks[{index}].flank is invalid"))?;
         let flank_public = flank_public(&flank);
-        tasks.push(HuntTaskSpec { id, url, flank, flank_public });
+        tasks.push(HuntTaskSpec { id, url, flank, flank_public, proxy_ref });
     }
     Ok(HuntRequest { hunt_id, tasks, concurrency, mode, timeout, barrier, supervise })
 }
@@ -3852,10 +3968,17 @@ impl Tool for HuntTool {
         }
     }
 
-    async fn call(&self, _ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
+    async fn call(&self, ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
         // Validation first: an invalid hunt is refused before the relay is even
         // consulted for spawning, so zero Raptors/processes/tabs can be created by it.
-        let request = parse_hunt_args(&args)?;
+        let mut request = parse_hunt_args(&args)?;
+        // Then resolve any task `flank.proxyRef` — still before the first spawn, so an unresolvable
+        // credential refuses the whole hunt with zero Raptors (never a half-authenticated task).
+        for task in &mut request.tasks {
+            if let Some(reference) = task.proxy_ref.clone() {
+                attach_proxy_auth(&ctx, &mut task.flank, &reference).await?;
+            }
+        }
         let relay = relay()?;
         for task in &request.tasks {
             let raptor_id = request.resolved_raptor_id(&task.id);
@@ -3886,4 +4009,53 @@ pub fn rowse_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(HuntTool),
         crate::human_control::human_control_tool(),
     ]
+}
+
+#[cfg(test)]
+mod proxy_ref_tests {
+    use super::*;
+
+    #[test]
+    fn proxy_credential_parses_plain_and_json_forms() {
+        // Plain: everything after the first `:` is the password (it may itself contain `:`).
+        assert_eq!(parse_proxy_credential("user:pa:ss"), Some(browse_cdp::browser::ProxyAuth::new("user", "pa:ss")));
+        assert_eq!(parse_proxy_credential("{\"username\":\"user\",\"password\":\"pa:ss\"}"), Some(browse_cdp::browser::ProxyAuth::new("user", "pa:ss")));
+        for bad in
+            ["", "no-colon-here", ":password-only", "{\"username\":\"user\"}", "{\"password\":\"x\"}", "{\"username\":\"\",\"password\":\"x\"}", "{not json"]
+        {
+            assert!(parse_proxy_credential(bad).is_none(), "{bad:?} must not parse as a proxy credential");
+        }
+    }
+
+    #[test]
+    fn flank_proxy_ref_is_coherent_and_never_echoes_values() {
+        const CANARY: &str = "canary-inline-pass";
+
+        // proxyRef without a proxy refuses (a ref credentials a proxy; it does not choose one).
+        let error = parse_flank(&json!({ "flank": { "proxyRef": "vault://test/proxy" } })).unwrap_err().to_string();
+        assert!(error.contains("proxyRef"), "{error}");
+
+        // Inline credentials are refused generically, without echoing the supplied value.
+        for key in ["username", "password"] {
+            let error = parse_flank(&json!({ "flank": { "proxy": "http://127.0.0.1:8080", key: CANARY } })).unwrap_err().to_string();
+            assert!(error.contains("proxyRef"), "{error}");
+            assert!(!error.contains(CANARY), "the inline value was echoed: {error}");
+        }
+
+        // A proxy with userinfo plus a proxyRef is ambiguous and refuses, again without echoing credentials.
+        let error = parse_flank(&json!({ "flank": { "proxy": format!("http://user:{CANARY}@127.0.0.1:8080"), "proxyRef": "vault://test/proxy" } }))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("userinfo"), "{error}");
+        assert!(!error.contains(CANARY), "the proxy userinfo was echoed: {error}");
+
+        // A well-formed pair parses, stays unresolved (auth arrives only via the resolver), and the
+        // public flank shows only "configured" — no ref, no credential.
+        let flank = parse_flank(&json!({ "flank": { "proxy": "http://127.0.0.1:8080", "proxyRef": "vault://test/proxy" } })).unwrap();
+        assert!(flank.proxy_auth.is_none(), "parsing never resolves a credential");
+        let public = flank_public(&flank).expect("a configured proxy is reported");
+        assert_eq!(public["proxy"], "configured");
+        assert!(public.get("proxyRef").is_none(), "{public}");
+        assert!(!public.to_string().contains("vault://"), "{public}");
+    }
 }
