@@ -50,7 +50,7 @@ Convenções gerais:
 | `vault_fill` | Implementado atrás de flag, parcial | **Alias que delega a `fill_secret`** (valor cru; TOTP não passa por ele) |
 | `vault_totp` | Implementado atrás de flag (tool adicional) | Mesmos args/guardas de `fill_secret`; preenche código TOTP RFC 6238 (6/30/SHA-1) de seed base32; saída `[hidden: 6 characters]`; seed/código nunca no output |
 | `request_flare` | Implementado atrás de flag, parcial | Aba Raptor: lease `HumanControl` via `FlareActor` (`8304a9c`), audit integrado; token out-of-band nunca exposto; aba não-Raptor: `handoff` legado; retorno só `{outcome}`, sem `resolvedAt` |
-| `human_control` | Novo, implementado atrás de flag | Takeover nativo (`rowser-stream`) em aba Raptor: lease pausado, WS loopback, metadata/audit; token só out-of-band, nunca no output; `StreamMetrics` (RA-STREAM-07) expõe drop/coalesce counters no status JSON aditivo |
+| `human_control` | Novo, implementado atrás de flag | Takeover nativo (`rowser-stream`) em aba Raptor: lease pausado, WS loopback, metadata/audit; token só out-of-band, nunca no output; `take_over` em lease `Paused` expirado renova a capability (`view:"renewed"`/`token_renewed`, schema frouxo, o anterior é superseded); `StreamMetrics` (RA-STREAM-07) expõe drop/coalesce counters no status JSON aditivo |
 | `imprint_save` | Implementado atrás de flag, parcial | ChaCha20-Poly1305; crate `rowser-imprint`; store em disco 0600 **só com** `OPENCODE_BROWSER_IMPRINT_KEY` (senão memória); **IndexedDB não capturado** → `PartialCapture` explícito (`partial:true`) |
 | `imprint_clone` | Implementado atrás de flag, parcial | Cookies antes de navegar + storage após load (isolated world, escopo/caps `ResourceExhausted`); ≥2 clones isolados e fonte imutável provados; verificação pós-clone best-effort; profile-copy P2-10 existe no crate mas **não wired** |
 
@@ -638,8 +638,9 @@ fallback.
   sessão que ele mesmo registrou; token single-use com TTL, replay cache,
   revogação e rate-limit.
 - `GatedTab` recusa escritas semânticas do agente durante o lease (leituras
-  passam); `protocol_send` cru e as tools do relay **não** são bloqueadas
-  nesta entrega (limite honesto).
+  passam); o gate de `protocol_send`/dispatch foi fechado no p4-relay e o do
+  driver/`check_lease` no p4-core (ver “Implementação atual”; o `execute` real
+  não é linkado nos testes do relay).
 - `request`/`take_over` pausam o agente; `release` retoma. Irmãos não pausam.
 
 **Exemplo**
@@ -655,12 +656,20 @@ human_control({ action: "release", challenge_id })
 loopback `127.0.0.1:0`, pause/resume do lease, crop pixel por `register_tab_cropped`
 quando `region` é dada). O token **nunca** está no output/audit/erro: entrega
 out-of-band via `take_pending_token` (gancho interno de painel/teste, uso único)
-ou `WebhookNotifier` (só metadados). Limites honestos: o gate `GatedTab` cobre a
-superfície semântica e, **desde `8304a9c` (p4-relay)**, `protocol_send` checa o lease, o
-dispatch recusa tools de página durante a pausa (allowlist mínima) e o B10 está no
-stream (`FrameGate`); restam `execute` aninhado e `GuardedTabDriver` do `browse-core`,
-estado em memória, WS/JPEG sem TLS e TTL token×pausa. Ver
-[`HUMAN-CONTROL.md`](HUMAN-CONTROL.md) e [`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8.
+ou `WebhookNotifier` (só metadados). **Pós-p4-core (`00ddb3e`):** `take_over` em
+lease `Paused` sem controlador com capability expirada renova o token single-use e
+devolve `view:"renewed"` + `token_renewed:true` (schema frouxo; entrega OOB; o token
+anterior é superseded; o deadline da pausa não muda). Limites honestos: o gate
+`GatedTab` cobre a superfície semântica e, **desde `8304a9c` (p4-relay)**,
+`protocol_send` checa o lease, o dispatch recusa tools de página durante a pausa
+(allowlist mínima) e o B10 está no stream (`FrameGate`); **desde `00ddb3e`
+(p4-core)** o `GuardedTabDriver::protocol_send`/`check_paused` e o
+`RelayBrowser::check_lease` fecham o raw CDP e o `execute` aninhado
+(`nested_execute_gate`). Restam: `execute` real não linkado nos testes do relay,
+`foreground`/`bringToFront` fora do `check_lease` (pré-existente), estado em
+memória, WS/JPEG sem TLS e knobs de TTL token×pausa separados (renovação sob
+demanda). Ver [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md) e
+[`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8/§8.8.
 
 ---
 

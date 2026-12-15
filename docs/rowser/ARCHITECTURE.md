@@ -314,8 +314,8 @@ Fonte de verdade: [`INTEGRATION.md`](INTEGRATION.md). Resumo do estado real:
 | Fase 1 (protótipo + integração) | Protótipo `browser_context.rs` provou isolamento/proxy/407; **integrado = processo-por-Raptor** (`launch_raptor` tipado `isolated_context_not_available`, endpoint loopback, perfil `0700`), sem pool `createBrowserContext` (P1-11 mediu `Not allowed` pela extensão — [`CDP-LIMITS.md`](CDP-LIMITS.md)); crates `rowser-raptor` (ator) e `rowser-pack` (scheduler/Hunt/telemetria) entregues e tool `hunt` P1-09 registrada atrás da flag (v1 sem `steps`/JS); Flank hardening + geo por Raptor + egress/bypass/WebRTC via tool provados em Chrome real ([`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md), `4287ddc`; **407 autenticado via tool FECHADO** HTTP+CONNECT, `a373bc7`/`eee9661`; 100 browser-contexts browser-level dentro do Raptor em `browser_context_lifecycle`, `ace2d10`); `hunt` com arg `supervise` (kill+supervisor em teste único, `dd41727`); soak 300 s + **1 h medido** flat (P1-12; §12 Fase 1 atendido tecnicamente @ `9bef366`) |
 | Fase 2 (protótipo + integração) | Envelope ChaCha20-Poly1305/AAD/sha256 provado em protótipo; **integrado em memória**, cookies + local/sessionStorage, **sem IndexedDB** |
 | Fase 3 (protótipo + integração) | AXTree provada em protótipo (−90% na fixture, `ea7337c`); **`ax_snapshot` integrado** (`compact`/`aria`/`ax`, sem `value` nem descendentes textuais de valor) e **`act` integrado** por `ref`/`backendNodeId` com recheck `DOM.describeNode` (sem CSS de nome/id, sem JS/`secret_ref`, texto nunca ecoado); OOPIF fora da sessão principal; E2E real cobre canário e ação. **§12-3 medido (2026-12-15):** corpus 12 páginas mediana 92,30% o200k (`2a20502`), round-trip 58/58 (`67d0eb5`), p95 5k 375 ms O2/613 ms debug + caps (`a269f65`), `mode:"aria"` byte-idêntico, OOPIF limitação medida, SoM `screenshot{som:true}` com B10 (`30a189a`) — consolidado em [`PERCEPTION.md`](PERCEPTION.md) |
-| Fase 4 (protótipo + integração) | Crate `rowser-flare` provada (token + pausa 3-Raptors); **integrado @ `8304a9c`:** `request_flare` unificado ao `HumanControl` (`FlareActor`), auditoria integrada, reaper durável, B10 no stream e gate `protocol_send` no dispatch ([`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8); WebRTC/QUIC **não iniciado**; fase **não** declarada fechada |
-| Fase 5 (protótipo + integração) | Crate `rowser-vault` provada (vetores RFC 6238); integrada como lib; **`vault_fill` delega `fill_secret` (com `outputSchema` espelhado, LA-P0-01), `vault_totp` preenche código TOTP (6/30/SHA-1) e `flank.proxyRef` resolve credencial de proxy atrás da flag** |
+| Fase 4 (protótipo + integração) | Crate `rowser-flare` provada (token + pausa 3-Raptors); **integrado @ `8304a9c`:** `request_flare` unificado ao `HumanControl` (`FlareActor`), auditoria integrada, reaper durável, B10 no stream e gate `protocol_send` no dispatch ([`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8); **p4-core @ `00ddb3e`:** gate no driver/`check_lease` (`execute` aninhado), renovação single-use do token em `Paused` expirado (`view:"renewed"`/`token_renewed`) e reconciliação das trilhas; **p4-acceptance @ `b19010c`:** 4 testes formais do §12-4 (Hunt de 3 Chrome real, token replay/expirado/origem, túnel, auditoria) verdes. WebRTC/QUIC **não iniciado**; **fase não declarada fechada** (critérios medidos tecnicamente, aceite formal = operador) |
+| Fase 5 (protótipo + integração) | Crate `rowser-vault` provada (vetores RFC 6238); integrada como lib; **`vault_fill` delega `fill_secret` (com `outputSchema` espelhado, LA-P0-01), `vault_totp` preenche código TOTP (6/30/SHA-1) e `flank.proxyRef` resolve credencial de proxy atrás da flag**; **p5-wiring @ `0c1df3b`:** `ScopedSecretRegistry` zeroize/quotas/formas/B10 vivo e `VaultAuditRecord` emitido no dispatch com ids/`tab_hash` sem valor (residuais G1-a/b/c, G2-a/b/c em [`VAULT-AUDIT.md`](VAULT-AUDIT.md)); fase **não** declarada fechada (P5-07/08 parked) |
 | Fase 6 | Não iniciada; gatilhos inalterados |
 
 Evidência: `browse-cdp/tests/raptor.rs` (6 testes, Chrome real, nível driver) +
@@ -396,13 +396,19 @@ Raptor (TabDriver, Flank, lease)
   insert_text/drag/emulate…) e é provado nos testes do crate; leituras passam. **Atualização
   p4-relay (`8304a9c`):** `GatedTab::protocol_send` agora checa o lease, o dispatch do relay
   recusa tools de página durante a pausa (allowlist mínima) e `protocol_driver` recusa o CDP cru
-  de ax/act/imprint (`protocol_send_gate`); `destroy_raptor` cancela leases. **Limite restante:**
-  `execute` aninhado alcança page tools fora do dispatch e o `GuardedTabDriver::protocol_send` do
-  `browse-core` segue delegando. `request_flare` foi unificado ao `HumanControl` (`FlareActor`,
-  `8304a9c`), não é mais um token paralelo.
+  de ax/act/imprint (`protocol_send_gate`); `destroy_raptor` cancela leases. **p4-core
+  (`00ddb3e`):** `GuardedTabDriver::check_write`/`protocol_send` consultam
+  `TabPolicy::check_paused` e `RelayBrowser::check_lease` aplica o gate ao `execute` aninhado
+  (`nested_execute_gate`, Chrome real); `take_over` em `Paused` expirado renova o token
+  single-use (supersede; OOB) e o terminal é reconciliado. **Limites restantes:** o `execute`
+  real não é linkado nos testes do relay e `foreground`/`bringToFront` dentro de script não
+  passam por `check_lease` (pré-existente, não dirige a página). `request_flare` foi unificado
+  ao `HumanControl` (`FlareActor`, `8304a9c`), não é mais um token paralelo.
 - **Evidência:** 18 unit + 8 `human_control` + 2 `e2e_slider` (Chrome headless real: slider com 2
   Raptors e crop regional) + 1 CLI, clippy 0. Primeiro frame ≈44 ms; **p95 input→paint assertado
-  ≤250 ms**, medidos 54–71 ms em 3 rodadas (antes do pump: 337 ms).
+  ≤250 ms**, medidos 54–71 ms em 3 rodadas (antes do pump: 337 ms). Pós-p4-core: `human_control`
+  4, `protocol_send_gate` 1, `nested_execute_gate` 1, `flare_unified` 2, `durable_reaper` 2,
+  `rowse_e2e` 1; `rowser-stream --lib` 21 e `rowser-flare` 46.
 - **P1 restante:** WebRTC só com gatilho, gravação opt-in, detecção Arkose,
   OOPIF/captcha em iframe, durabilidade de token/lease/audit, a11y/UI mobile, IME real do SO e
   touch em device real. Backlog em [`ROADMAP.md`](ROADMAP.md) §14.
@@ -459,3 +465,8 @@ Raptor (TabDriver, Flank, lease)
   single-use + TTL + capability; campos sensíveis mascarados; auditoria só de metadados;
   fallback para o `handoff` atual.
 - Sem tocar as 35 tools/protocolo v3 default até a flag de ativação.
+- **Norte visual desktop/web (2026-12-15):** [`PRODUCT-VISUAL.md`](PRODUCT-VISUAL.md) §8
+  (console em 3 abas Hunt → Swarm Execution → Automated Packs; correções C9–C15: `//content`
+  só na Fase 6/P6-03, `PACK` × `HUNT`, `0 Flares`, 64 slots, domínio, Flank IDs e progresso
+  agregado; wireframe `assets/product-visual-desktop-wireframe.svg`). Vault/Metrics ausentes
+  no desktop = gap/decisão do operador; UI não implementada.

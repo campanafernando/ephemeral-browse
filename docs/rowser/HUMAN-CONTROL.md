@@ -16,6 +16,13 @@
 > B10 wired no stream (`FrameGate`), gate `protocol_send` fechado no dispatch do relay
 > (allowlist; limite `execute` aninhado/`GuardedTabDriver`), `request_flare` unificado ao
 > `HumanControl` (`FlareActor`), `PauseJournal` durável 0600 local para pausas.
+> Pós-p4-core (`00ddb3e`, §8.8 do mesmo doc): o gate fechou também no driver
+> (`GuardedTabDriver::protocol_send`/`check_paused`) e no `RelayBrowser::check_lease` do
+> `execute` aninhado; `take_over` em lease `Paused` com capability expirada renova o token
+> single-use (`view:"renewed"`/`token_renewed`, entrega OOB; o anterior é superseded);
+> audit ganhou `auth_renewed`/`disconnect` e o terminal é reconciliado. `PauseJournal`
+> metadata-only. O `browse-script` real não é linkado nos testes do relay (seam
+> `check_lease` provado com relay/Chrome reais).
 > Limites honestos seguem em §13: token out-of-band sem painel, lease/audit em memória
 > (+ journal single-host), WS/JPEG sem TLS (sem WebRTC), OOPIF/IME/touch real não exercitados.
 > Evidência marcada como **[E]** medida, **[C]** lida no código ou **[P]**
@@ -86,6 +93,11 @@ Notas do protótipo (verificáveis em `rust/crates/rowser-stream/src/state.rs`):
 - **multi-operador (P1):** uma 2ª `auth` com controlador ativo recebe `busy` **sem gastar** o
   token; `resume` é a reconexão sancionada e **substitui** explicitamente o controlador (a
   conexão antiga recebe `substituted` e é fechada).
+- **renovação de capability (p4-core, `00ddb3e`):** em lease `Paused` sem controlador e com a
+  capability `Auth` expirada/ausente, `take_over` emite um novo token single-use (o anterior é
+  superseded e nunca autentica de novo) e audita `auth_renewed`; o deadline da pausa **não**
+  muda. O token renovado continua OOB (`take_pending_token`/webhook), nunca no output da tool.
+  A desconexão do controlador audita `disconnect` (`grace_started`/`human_disconnected`).
 
 ## 3. Credenciais: capability single-use + ticket rotativo
 
@@ -98,6 +110,7 @@ Código: `rust/crates/rowser-stream/src/token.rs`; emissão/uso em `state.rs`.
 | TTL | auth: default **60 s**, clamp **1..300 s**; resume: default **120 s** (também clampado no mint) |
 | Single-use | `jti` gasto só na verificação bem-sucedida; scope/kind/expirado errado **não** gasta o token |
 | Rotação | cada `auth`/`resume` bem-sucedido devolve **um novo** `resume_token`; o anterior morre no uso |
+| Renovação (p4-core) | `take_over` em lease `Paused` sem controlador com `Auth` expirado emite novo token single-use (1..300 s, `timeoutSeconds`) e **supersede** o anterior, que nunca autentica de novo mesmo não expirado; audita `auth_renewed`; o deadline da pausa não muda; entrega OOB |
 | Revogação | `release`/`revoke`/`fail`/`expire` revogam o challenge na hora; novas autenticações falham; o `release` vindo do cliente encerra a conexão; o hub de frames para no `unregister`/`shutdown` |
 | Rate-limit | > **5** falhas por challenge em **10 s** → `rate_limited` antes de verificar |
 | Entrega | token viaja só na resposta `auth_ok`/`take_over`; **nunca** em audit, evento, erro ou log |
@@ -281,8 +294,11 @@ Raptor pausado retoma no release/expiração.
   `human_control` só aceita aba Raptor (nunca extensão/perfil) e confere `raptor_id`/`origin`
   contra a aba.
 - **Auditoria:** `AuditRecord {at_unix, challenge_id, raptor_id, tab_id, origin, event, outcome}`
-  (cap 10k, em memória), events `start|take_over|auth|resume_auth|release|revoke|fail|expire|
-  auth_failed`; sem conteúdo.
+  (cap 10k, em memória), events `start|take_over|auth|resume_auth|auth_renewed|release|revoke|
+  fail|expire|disconnect|auth_failed`; sem conteúdo. O `EventLog` do flare tem 7 campos fixos
+  (`raptor_id,hunt_id,origin,ttl_seconds,event,outcome,at_unix_ms`) e o `PauseJournal` guarda só
+  ids/origin/kind/ttl/deadline (metadata-only, 0600). Renovação de token não move o deadline da
+  pausa e o token renovado não entra em nenhuma trilha.
 
 ## 12. Testes e evidências (P1 `86833c0`, merge `659309c`/`3cc43c1`)
 
@@ -315,6 +331,12 @@ deadline, `down/up/cancel` entre passos, flush orçado no `up`) derrubou o p95 p
 a margem ao gate de 250 ms é ~3,5×. Em container muito carregado a 1ª amostra de move após
 `down` pode chegar a ~60–70 ms. O medidor é o E2E real, não um benchmark sintético.
 
+**Pós-p4-core (`00ddb3e`, Chrome real onde o teste pede):** `browse-relay --test human_control`
+**4 passed** (+1 renovação de TTL), `protocol_send_gate` **1**, `nested_execute_gate` **1**
+(novo), `flare_unified` **2** (+1 reconciliação), `durable_reaper` **2**, `rowse_e2e` **1**;
+`rowser-stream --lib` **21** (+1 supersede da capability) e `rowser-flare` **46**; clippy do
+workspace `-D warnings` **0**. Detalhe em [`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8.8.
+
 ## 13. Limitações e roadmap P1
 
 Limitações honestas pós-merge (todas verificáveis no código/testes; a integração atrás da flag não removeu estes limites):
@@ -330,11 +352,17 @@ Limitações honestas pós-merge (todas verificáveis no código/testes; a integ
 - Transporte só WS/JPEG; sem WebRTC/QUIC, gravação/replay ou resize dinâmico de viewport.
 - Sem SDK/UI web/mobile ou acessibilidade; sem mascaramento de pixel de senha revelada (B10
   wired no stream limita captura/publicação; pixel não é redigido).
-- Pós-p4-relay (`8304a9c`): `GatedTab::protocol_send` checa o lease; o dispatch do relay recusa
-  tools que dirigem o tab durante a pausa (allowlist `human_control`/`tabs`/`status`/`lease`/
-  `destroy_raptor`); `protocol_driver` recusa raw CDP. **Limites:** `execute` aninhado roda page
-  tools fora do dispatch e `GuardedTabDriver::protocol_send` do `browse-core` segue delegando —
-  pausa do lease ≠ sandbox total do agente.
+- Pós-p4-relay (`8304a9c`) e pós-p4-core (`00ddb3e`): `GatedTab::protocol_send` checa o
+  lease; o dispatch do relay recusa tools que dirigem o tab durante a pausa (allowlist
+  `human_control`/`tabs`/`status`/`lease`/`destroy_raptor`); `protocol_driver` recusa raw CDP;
+  o `GuardedTabDriver::protocol_send`/`check_paused` do `browse-core` recusa writes e raw CDP; e
+  `RelayBrowser::check_lease` aplica o mesmo gate ao `execute` aninhado (`nested_execute_gate`,
+  Chrome real). **Limites:** o `execute` real não é linkado nos testes do relay (`browse-script`
+  não é dev-dep de `browse-relay`; o seam `check_lease` é provado) e `foreground`/`bringToFront`
+  dentro de script não passam por `check_lease` (pré-existente, não dirige a página) — pausa do
+  lease ≠ sandbox total do agente.
+- TTL token × pausa: mitigado por renovação sob demanda no `take_over` (p4-core); os knobs
+  seguem separados (token 60 s default × pausa 600 s) e a renovação não é automática no connect.
 - Entrega do token é out-of-band: sem painel integrado, o operador depende do webhook de
   metadata ou do gancho interno `take_pending_token` (o tool nunca devolve o capability).
 - Token/lease/audit em memória: restart perde replay cache e leases; chave HMAC é do chamador
