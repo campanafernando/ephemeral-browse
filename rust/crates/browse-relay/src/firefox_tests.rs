@@ -55,7 +55,10 @@ fn profiles_ini_lists_relative_and_absolute_profiles_and_install_defaults() {
     mkdir(&root.join("Profiles/zzzz.unlisted"));
     let found = profiles(&root).unwrap();
     let dirs: Vec<&Path> = found.list.iter().map(|p| p.dir.as_path()).collect();
-    assert_eq!(dirs, [root.join("Profiles/abcd.default").as_path(), &root.join("Profiles/wxyz.default-release"), &outside, &root.join("Profiles/zzzz.unlisted")]);
+    assert_eq!(
+        dirs,
+        [root.join("Profiles/abcd.default").as_path(), &root.join("Profiles/wxyz.default-release"), &outside, &root.join("Profiles/zzzz.unlisted")]
+    );
     assert_eq!(found.names(), ["default", "default-release", "work", "zzzz.unlisted"]);
     assert_eq!(found.install_defaults, [root.join("Profiles/wxyz.default-release")]);
 }
@@ -108,13 +111,23 @@ fn selection_follows_its_order() {
         other => panic!("{other:?}"),
     }
 
-    let record = RecordedFirefox { app: "firefox".into(), exe: "/x".into(), profile: work.clone(), endpoint: None, dedicated: false, headless: false, name: None, prefs_added: true };
+    let record = RecordedFirefox {
+        app: "firefox".into(),
+        exe: "/x".into(),
+        profile: work.clone(),
+        endpoint: None,
+        dedicated: false,
+        headless: false,
+        name: None,
+        prefs_added: true,
+    };
     let zen = RecordedFirefox { app: "zen".into(), profile: legacy.clone(), ..record.clone() };
     let recorded = select_profile(AppKind::Firefox, None, &[zen.clone(), record.clone()], all(), &s.0, |_| ProfileState::NotRunning).unwrap();
     assert_eq!((recorded.dir.clone(), recorded.how), (work.clone(), Chosen::Recorded));
     assert_eq!(recorded.recorded, Some(record.clone()));
 
-    let listening = |dir: &Path| if dir == legacy { ProfileState::Listening { url: "ws://127.0.0.1:1/session".into(), pid: None } } else { ProfileState::NotRunning };
+    let listening =
+        |dir: &Path| if dir == legacy { ProfileState::Listening { url: "ws://127.0.0.1:1/session".into(), pid: None } } else { ProfileState::NotRunning };
     let chosen = select_profile(AppKind::Firefox, None, std::slice::from_ref(&zen), all(), &s.0, listening).unwrap();
     assert_eq!((chosen.dir, chosen.how), (legacy.clone(), Chosen::Listening));
 
@@ -358,7 +371,15 @@ fn apps_are_found_in_bundles_program_files_and_path() {
 #[test]
 fn profile_roots_follow_each_platform() {
     let home = PathBuf::from("/h");
-    let on = |os| Discovery { os, home: home.clone(), app_dirs: vec![], program_files: vec![], path: None, xdg_config: Some("/cfg".into()), appdata: Some("/appdata".into()) };
+    let on = |os| Discovery {
+        os,
+        home: home.clone(),
+        app_dirs: vec![],
+        program_files: vec![],
+        path: None,
+        xdg_config: Some("/cfg".into()),
+        appdata: Some("/appdata".into()),
+    };
     assert_eq!(on(Os::Mac).profile_roots(AppKind::Nightly), [home.join("Library/Application Support/Firefox")]);
     assert_eq!(on(Os::Mac).profile_roots(AppKind::Zen), [home.join("Library/Application Support/zen")]);
     let linux = on(Os::Linux).profile_roots(AppKind::Firefox);
@@ -374,7 +395,16 @@ fn recorded_profiles_round_trip() {
     let s = Scratch::new("recorded");
     let paths = Paths::rooted(s.0.clone());
     assert!(read_recorded(&paths).is_empty());
-    let one = RecordedFirefox { app: "firefox".into(), exe: "/x/firefox".into(), profile: s.0.join("a"), endpoint: None, dedicated: false, headless: false, name: Some("Firefox".into()), prefs_added: true };
+    let one = RecordedFirefox {
+        app: "firefox".into(),
+        exe: "/x/firefox".into(),
+        profile: s.0.join("a"),
+        endpoint: None,
+        dedicated: false,
+        headless: false,
+        name: Some("Firefox".into()),
+        prefs_added: true,
+    };
     let two = RecordedFirefox { app: "zen".into(), profile: s.0.join("b"), dedicated: true, headless: true, prefs_added: false, name: None, ..one.clone() };
     record(&paths, one.clone()).unwrap();
     record(&paths, two.clone()).unwrap();
@@ -425,7 +455,16 @@ fn the_next_step_hint_names_firefox_only_when_it_is_installed() {
     assert_eq!(next_step_hint(Some(&discovery), &[], &[]).unwrap(), " Or run `browse firefox` to connect Firefox.");
     discovery.app_dirs.clear();
     let profile = mkdir(&s.0.join("p"));
-    let recorded = [RecordedFirefox { app: "firefox".into(), exe: "/x".into(), profile, endpoint: None, dedicated: false, headless: false, name: None, prefs_added: false }];
+    let recorded = [RecordedFirefox {
+        app: "firefox".into(),
+        exe: "/x".into(),
+        profile,
+        endpoint: None,
+        dedicated: false,
+        headless: false,
+        name: None,
+        prefs_added: false,
+    }];
     assert_eq!(next_step_hint(Some(&discovery), &recorded, &[]), None, "a recorded profile that isn't running needs nothing");
 }
 
@@ -434,7 +473,16 @@ fn the_next_step_hint_names_firefox_only_when_it_is_installed() {
 fn the_next_step_hint_says_what_a_recorded_profile_needs() {
     let s = Scratch::new("hint-running");
     let profile = mkdir(&s.0.join("p"));
-    let recorded = [RecordedFirefox { app: "zen".into(), exe: "/x".into(), profile: profile.clone(), endpoint: None, dedicated: false, headless: false, name: None, prefs_added: false }];
+    let recorded = [RecordedFirefox {
+        app: "zen".into(),
+        exe: "/x".into(),
+        profile: profile.clone(),
+        endpoint: None,
+        dedicated: false,
+        headless: false,
+        name: None,
+        prefs_added: false,
+    }];
     let holder = Holder::start(&profile);
     let hint = next_step_hint(None, &recorded, &[]).unwrap();
     assert!(hint.contains("Zen is open without remote control") && hint.contains("--relaunch") && hint.contains("--dedicated"), "{hint}");

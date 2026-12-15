@@ -32,11 +32,7 @@ pub struct Task {
 impl Task {
     /// A task without a URL payload.
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            label: label.into(),
-            url: None,
-        }
+        Self { id: id.into(), label: label.into(), url: None }
     }
 
     /// Attach an opaque URL payload.
@@ -60,10 +56,7 @@ pub struct TaskOutput {
 impl TaskOutput {
     /// Build an output for `task_id`.
     pub fn new(task_id: impl Into<String>, detail: impl Into<String>) -> Self {
-        Self {
-            task_id: task_id.into(),
-            detail: detail.into(),
-        }
+        Self { task_id: task_id.into(), detail: detail.into() }
     }
 }
 
@@ -92,26 +85,17 @@ pub struct TaskError {
 impl TaskError {
     /// A failed task.
     pub fn failed(message: impl Into<String>) -> Self {
-        Self {
-            kind: TaskErrorKind::Failed,
-            message: message.into(),
-        }
+        Self { kind: TaskErrorKind::Failed, message: message.into() }
     }
 
     /// A cancelled task.
     pub fn cancelled(message: impl Into<String>) -> Self {
-        Self {
-            kind: TaskErrorKind::Cancelled,
-            message: message.into(),
-        }
+        Self { kind: TaskErrorKind::Cancelled, message: message.into() }
     }
 
     /// A lost driver/session.
     pub fn driver_lost(message: impl Into<String>) -> Self {
-        Self {
-            kind: TaskErrorKind::DriverLost,
-            message: message.into(),
-        }
+        Self { kind: TaskErrorKind::DriverLost, message: message.into() }
     }
 
     /// Map to the snapshot-visible failure kind (cancelled maps to none:
@@ -153,11 +137,7 @@ impl std::error::Error for TaskError {}
 /// aborted only after the shutdown grace timeout.
 pub trait TaskExecutor: Send + Sync + 'static {
     /// Run one task to completion, cancellation, or failure.
-    fn execute(
-        &self,
-        task: Task,
-        cancel: CancellationToken,
-    ) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>>;
+    fn execute(&self, task: Task, cancel: CancellationToken) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>>;
 }
 
 /// Submit-channel message. The reply oneshot carries the task result.
@@ -169,29 +149,11 @@ pub(crate) struct SubmitCommand {
 
 /// Control-channel message. Always polled, even while `Busy`.
 pub(crate) enum ControlCommand {
-    Status {
-        reply: oneshot::Sender<Snapshot>,
-    },
-    Pause {
-        reason: String,
-        reply: oneshot::Sender<Result<Snapshot, RaptorError>>,
-    },
-    Resume {
-        reply: oneshot::Sender<Result<Snapshot, RaptorError>>,
-    },
-    Attach {
-        driver_id: String,
-        tab_id: String,
-        executor: Arc<dyn TaskExecutor>,
-        reply: oneshot::Sender<Result<Snapshot, RaptorError>>,
-    },
-    Detach {
-        reply: oneshot::Sender<Result<Snapshot, RaptorError>>,
-    },
-    Reset {
-        reply: oneshot::Sender<Result<Snapshot, RaptorError>>,
-    },
-    Shutdown {
-        reply: oneshot::Sender<Result<(), RaptorError>>,
-    },
+    Status { reply: oneshot::Sender<Snapshot> },
+    Pause { reason: String, reply: oneshot::Sender<Result<Snapshot, RaptorError>> },
+    Resume { reply: oneshot::Sender<Result<Snapshot, RaptorError>> },
+    Attach { driver_id: String, tab_id: String, executor: Arc<dyn TaskExecutor>, reply: oneshot::Sender<Result<Snapshot, RaptorError>> },
+    Detach { reply: oneshot::Sender<Result<Snapshot, RaptorError>> },
+    Reset { reply: oneshot::Sender<Result<Snapshot, RaptorError>> },
+    Shutdown { reply: oneshot::Sender<Result<(), RaptorError>> },
 }

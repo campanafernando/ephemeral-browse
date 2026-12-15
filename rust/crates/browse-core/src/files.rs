@@ -24,8 +24,7 @@ pub use os::{create_private_dir, ensure_private_dir};
 /// The user's home directory (`USERPROFILE` then `HOME` on Windows; `HOME` then `USERPROFILE` on Unix).
 pub fn home_dir() -> Option<PathBuf> {
     let vars = if cfg!(windows) { ["USERPROFILE", "HOME"] } else { ["HOME", "USERPROFILE"] };
-    vars.into_iter()
-        .find_map(|name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute()))
+    vars.into_iter().find_map(|name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from).filter(|p| p.is_absolute()))
 }
 
 /// Writes `bytes` atomically to `path` (0600 temp file created with `create_new`, synced, and renamed into place),
@@ -166,9 +165,7 @@ fn lstat(path: &Path) -> anyhow::Result<Option<std::fs::Metadata>> {
 /// `/tmp -> /private/tmp`). Skips bare drive prefixes and root dirs so Windows `C:` isn't stat'd directly.
 fn has_non_system_symlink(target: &Path, roots: &[PathBuf]) -> anyhow::Result<bool> {
     for ancestor in target.ancestors() {
-        if ancestor.as_os_str().is_empty()
-            || matches!(ancestor.components().next_back(), Some(Component::Prefix(_) | Component::RootDir))
-        {
+        if ancestor.as_os_str().is_empty() || matches!(ancestor.components().next_back(), Some(Component::Prefix(_) | Component::RootDir)) {
             continue;
         }
         if let Some(meta) = lstat(ancestor)?
@@ -281,10 +278,7 @@ fn check_upload_with_owned(path: &str, roots: &[PathBuf], owned: &[PathBuf]) -> 
 
 /// Whether the folder holding an upload path is private enough for Chrome to reopen the file later.
 pub fn private_for_paths(path: &str) -> bool {
-    Path::new(path)
-        .parent()
-        .and_then(|parent| std::fs::symlink_metadata(parent).ok())
-        .is_some_and(|meta| meta.is_dir() && !os::shared(&meta))
+    Path::new(path).parent().and_then(|parent| std::fs::symlink_metadata(parent).ok()).is_some_and(|meta| meta.is_dir() && !os::shared(&meta))
 }
 
 static FILES_DIRECTORIES: LazyLock<RwLock<HashMap<PathBuf, PathBuf>>> = LazyLock::new(RwLock::default);
@@ -335,9 +329,7 @@ fn absolute(roots: &[PathBuf], raw: &str, operation: &str) -> anyhow::Result<Pat
     if raw.is_absolute() {
         return normalize(raw);
     }
-    let Some(first) = roots.first() else {
-        bail_user!("{operation}: no file roots are configured (add some with {FILE_ROOTS_VARIABLE})")
-    };
+    let Some(first) = roots.first() else { bail_user!("{operation}: no file roots are configured (add some with {FILE_ROOTS_VARIABLE})") };
     let base = if os::shared(&std::fs::metadata(first)?) { files_directory(first)? } else { first.clone() };
     normalize(&base.join(raw))
 }
@@ -604,9 +596,7 @@ mod tests {
         std::fs::create_dir_all(&browse_dir).unwrap();
         let token = browse_dir.join("relay-token");
         std::fs::write(&token, "secret").unwrap();
-        let error = check_upload_with_owned(token.to_str().unwrap(), std::slice::from_ref(&root), std::slice::from_ref(&browse_dir))
-            .unwrap_err()
-            .to_string();
+        let error = check_upload_with_owned(token.to_str().unwrap(), std::slice::from_ref(&root), std::slice::from_ref(&browse_dir)).unwrap_err().to_string();
         assert!(error.contains("browse's own files"), "{error}");
         std::fs::remove_dir_all(root).unwrap();
     }

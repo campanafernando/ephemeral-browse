@@ -37,9 +37,11 @@ pub fn parse_origin_pattern(raw: &str) -> Result<OriginRule, String> {
         _ => (None, pattern),
     };
     if let Some(scheme) = &scheme
-        && scheme != "http" && scheme != "https" {
-            return Err(format!("Origin pattern {quoted}: only http and https origins can be allowed"));
-        }
+        && scheme != "http"
+        && scheme != "https"
+    {
+        return Err(format!("Origin pattern {quoted}: only http and https origins can be allowed"));
+    }
     let rest = rest.strip_suffix('/').unwrap_or(rest);
     if rest.contains(['/', '?', '#']) {
         return Err(format!("Origin pattern {quoted} must be a host or origin, without a path"));
@@ -235,7 +237,8 @@ pub fn check_secret_target(frame_url: &str, rules: &[OriginRule], origins: &[Str
     if rules.is_empty() {
         return Err("this tab has no allowed origins, so no secret can be filled into it; open it with allowedOrigins naming the exact https origin".into());
     }
-    let url = Url::parse(frame_url).map_err(|_| format!("{} is not a valid URL", serde_json::to_string(&frame_url.chars().take(200).collect::<String>()).unwrap_or_default()))?;
+    let url = Url::parse(frame_url)
+        .map_err(|_| format!("{} is not a valid URL", serde_json::to_string(&frame_url.chars().take(200).collect::<String>()).unwrap_or_default()))?;
     if url.scheme() != "https" {
         return Err(format!("secrets are filled only into https frames, not {}:", url.scheme()));
     }
@@ -366,8 +369,14 @@ mod tests {
         // on the pair binding alike. An allowed host *with* a fragment is still that host's origin (the fragment
         // never reaches a server and cannot change the origin the url crate reports).
         assert!(check_secret_target("https://evil.example#@app.example/", &list, &[]).is_err(), "fragment trick: the host is evil.example, not app.example");
-        assert!(check_secret_target("https://evil.example/login#@app.example", &list, &["https://app.example".to_string()]).is_err(), "fragment trick: pair binding uses the real origin, not the fragment");
-        assert!(check_secret_target("https://app.example/login#@evil.example/", &list, &[]).is_ok(), "pinned: a fragment on the allowed host does not change its origin");
+        assert!(
+            check_secret_target("https://evil.example/login#@app.example", &list, &["https://app.example".to_string()]).is_err(),
+            "fragment trick: pair binding uses the real origin, not the fragment"
+        );
+        assert!(
+            check_secret_target("https://app.example/login#@evil.example/", &list, &[]).is_ok(),
+            "pinned: a fragment on the allowed host does not change its origin"
+        );
         assert!(check_secret_target("https://evil.example/", &list, &[]).is_err());
         assert!(check_secret_target("not a url", &list, &[]).is_err());
     }
@@ -377,7 +386,10 @@ mod tests {
         assert!(check_secret_target("https://app.example/", &[], &[]).is_err(), "no parsed rules refuse (never the fail-open navigation helper)");
         assert!(check_secret_target_patterns("https://app.example/", None, &[]).is_err());
         assert!(check_secret_target_patterns("https://app.example/", Some(&[]), &[]).is_err());
-        assert!(check_secret_target_patterns("https://app.example/", Some(&["https://app.example/x".to_string()]), &[]).is_err(), "an unparseable pattern refuses, naming no secret");
+        assert!(
+            check_secret_target_patterns("https://app.example/", Some(&["https://app.example/x".to_string()]), &[]).is_err(),
+            "an unparseable pattern refuses, naming no secret"
+        );
         assert!(check_secret_target_patterns("https://app.example/", Some(&["https://app.example".to_string()]), &[]).is_ok());
     }
 

@@ -29,6 +29,4 @@ pub use fill::{BlindFillTarget, CapabilityGate, FieldHandle, FieldIdentity, Fill
 pub use lease::{Lease, LeaseError, LeaseRegistry, LeaseScope, Operation};
 pub use openbao::{OpenBaoClient, OpenBaoConfig, OpenBaoError, RetryPolicy};
 pub use secret::SecretValue;
-pub use totp::{
-    Algorithm, DEFAULT_DIGITS, DEFAULT_STEP, MAX_SKEW_STEPS, MIN_SECRET_LEN, ReplayCache, Totp, TotpError, totp, verify,
-};
+pub use totp::{Algorithm, DEFAULT_DIGITS, DEFAULT_STEP, MAX_SKEW_STEPS, MIN_SECRET_LEN, ReplayCache, Totp, TotpError, totp, verify};

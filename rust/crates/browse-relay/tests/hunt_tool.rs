@@ -11,8 +11,8 @@ use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, anyhow, ensure};
@@ -29,9 +29,8 @@ const CONTAINER_CHROME: &str = "/tmp/opencode/chrome/chrome-linux64/chrome";
 const PROBE_ENV: &str = "BROWSE_HUNT_PROBE";
 const SURFACE_PROBE: &str = "surface";
 const DEFAULT_NAMES: [&str; 6] = ["status", "tabs", "handoff", "demonstrate", "settings", "lease"];
-const ROWSE_RELAY_NAMES: [&str; 9] = [
-    "spawn_raptor", "destroy_raptor", "ax_snapshot", "act", "imprint_save", "imprint_clone", "request_flare", "vault_fill", "hunt",
-];
+const ROWSE_RELAY_NAMES: [&str; 9] =
+    ["spawn_raptor", "destroy_raptor", "ax_snapshot", "act", "imprint_save", "imprint_clone", "request_flare", "vault_fill", "hunt"];
 
 fn chrome_available() -> bool {
     if std::env::var_os("OPENCODE_BROWSER_CHROME").is_some() {
@@ -86,9 +85,7 @@ async fn call_err(relay: &Arc<Relay>, name: &str, arguments: Value) -> anyhow::R
 }
 
 async fn within<F: Future>(future: F) -> F::Output {
-    tokio::time::timeout(Duration::from_secs(20), future)
-        .await
-        .expect("timed out (deadlock?)")
+    tokio::time::timeout(Duration::from_secs(20), future).await.expect("timed out (deadlock?)")
 }
 
 fn run_self(test: &str, probe: &str, env: &[(&str, &str)]) -> String {
@@ -134,10 +131,7 @@ async fn hunt_surface_flag_off_is_six_and_on_adds_hunt_with_its_schema() {
     let rowse_names: Vec<String> = browse_relay::rowse_tools().iter().map(|tool| tool.spec().name).collect();
     assert_eq!(rowse_names, ROWSE_RELAY_NAMES, "explicit Rowser registration appends hunt last");
 
-    let hunt = browse_relay::rowse_tools()
-        .into_iter()
-        .find(|tool| tool.spec().name == "hunt")
-        .expect("hunt registered through rowse_tools()");
+    let hunt = browse_relay::rowse_tools().into_iter().find(|tool| tool.spec().name == "hunt").expect("hunt registered through rowse_tools()");
     let spec = hunt.spec();
     assert_eq!(spec.input_schema["type"], "object", "{spec:?}");
     let required: Vec<&str> = spec.input_schema["required"].as_array().expect("required").iter().filter_map(Value::as_str).collect();
@@ -163,11 +157,7 @@ async fn hunt_surface_flag_off_is_six_and_on_adds_hunt_with_its_schema() {
         assert!(output_required.contains(&key), "hunt output must require {key}: {output_required:?}");
     }
 
-    run_self(
-        "hunt_surface_flag_off_is_six_and_on_adds_hunt_with_its_schema",
-        SURFACE_PROBE,
-        &[("OPENCODE_BROWSER_ROWSER_TOOLS", "1")],
-    );
+    run_self("hunt_surface_flag_off_is_six_and_on_adds_hunt_with_its_schema", SURFACE_PROBE, &[("OPENCODE_BROWSER_ROWSER_TOOLS", "1")]);
 }
 
 // ---------------------------------------------------------------------------
@@ -304,11 +294,7 @@ async fn wait_gate(rx: &mut watch::Receiver<bool>) {
 }
 
 impl TaskExecutor for FakeExecutor {
-    fn execute(
-        &self,
-        task: Task,
-        cancel: CancellationToken,
-    ) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
+    fn execute(&self, task: Task, cancel: CancellationToken) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
         let mut gate_rx = self.stats.gate.subscribe();
         let started = self.stats.started.clone();
         let inside = self.stats.inside.clone();
@@ -345,12 +331,7 @@ struct FakeFactory {
 impl FakeFactory {
     fn new(gate_open: bool) -> Arc<Self> {
         let (gate, _rx) = watch::channel(gate_open);
-        let stats = FakeStats {
-            gate,
-            started: Arc::new(AtomicUsize::new(0)),
-            inside: Arc::new(AtomicUsize::new(0)),
-            peak: Arc::new(AtomicUsize::new(0)),
-        };
+        let stats = FakeStats { gate, started: Arc::new(AtomicUsize::new(0)), inside: Arc::new(AtomicUsize::new(0)), peak: Arc::new(AtomicUsize::new(0)) };
         Arc::new(Self {
             calls: Arc::new(AtomicUsize::new(0)),
             handles: Arc::new(Mutex::new(Vec::new())),
@@ -373,10 +354,7 @@ impl FakeFactory {
 }
 
 impl RaptorFactory for FakeFactory {
-    fn create(
-        &self,
-        spec: RaptorSpec,
-    ) -> Pin<Box<dyn Future<Output = Result<RaptorHandle, FactoryError>> + Send + '_>> {
+    fn create(&self, spec: RaptorSpec) -> Pin<Box<dyn Future<Output = Result<RaptorHandle, FactoryError>> + Send + '_>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         let handle = RaptorHandle::spawn(
             RaptorConfig::new(spec.raptor_id)
@@ -399,21 +377,11 @@ async fn wait_until(mut cond: impl FnMut() -> bool) {
 }
 
 fn outcomes(value: &Value) -> Vec<&str> {
-    value["results"]
-        .as_array()
-        .expect("results")
-        .iter()
-        .map(|item| item["outcome"].as_str().expect("outcome"))
-        .collect()
+    value["results"].as_array().expect("results").iter().map(|item| item["outcome"].as_str().expect("outcome")).collect()
 }
 
 fn oks(value: &Value) -> Vec<bool> {
-    value["results"]
-        .as_array()
-        .expect("results")
-        .iter()
-        .map(|item| item["ok"].as_bool().expect("ok"))
-        .collect()
+    value["results"].as_array().expect("results").iter().map(|item| item["ok"].as_bool().expect("ok")).collect()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -554,7 +522,8 @@ fn own_raptor_processes() -> Vec<u32> {
         let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else { continue };
         let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else { continue };
         let cmdline = String::from_utf8_lossy(&cmdline);
-        if cmdline.contains("--remote-debugging-port=0") && cmdline.contains(prefix.as_str()) && cmdline.contains("--headless") && !cmdline.contains("--type=") {
+        if cmdline.contains("--remote-debugging-port=0") && cmdline.contains(prefix.as_str()) && cmdline.contains("--headless") && !cmdline.contains("--type=")
+        {
             found.push(pid);
         }
     }
@@ -564,11 +533,7 @@ fn own_raptor_processes() -> Vec<u32> {
 fn own_profile_dirs() -> Vec<PathBuf> {
     let prefix = profile_prefix();
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return Vec::new() };
-    entries
-        .flatten()
-        .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with(&prefix)))
-        .map(|entry| entry.path())
-        .collect()
+    entries.flatten().filter(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with(&prefix))).map(|entry| entry.path()).collect()
 }
 
 async fn wait_for_raptor_exit(before: &HashSet<u32>) {
@@ -621,16 +586,12 @@ fn fixture() -> Fixture {
                 let read = stream.read(&mut buffer).unwrap_or(0);
                 let request = String::from_utf8_lossy(&buffer[..read]);
                 let raw_path = request.lines().next().and_then(|line| line.split_whitespace().nth(1)).unwrap_or("/").to_string();
-                let (path_only, query) = raw_path.split_once('?').map(|(path, query)| (path.to_string(), query.to_string())).unwrap_or((raw_path.clone(), String::new()));
+                let (path_only, query) =
+                    raw_path.split_once('?').map(|(path, query)| (path.to_string(), query.to_string())).unwrap_or((raw_path.clone(), String::new()));
                 if path_only == "/slow" {
                     let now = inside.fetch_add(1, Ordering::SeqCst) + 1;
                     peak.fetch_max(now, Ordering::SeqCst);
-                    let ms: u64 = query
-                        .split('&')
-                        .find_map(|pair| pair.strip_prefix("ms="))
-                        .and_then(|digits| digits.parse().ok())
-                        .unwrap_or(500)
-                        .min(30_000);
+                    let ms: u64 = query.split('&').find_map(|pair| pair.strip_prefix("ms=")).and_then(|digits| digits.parse().ok()).unwrap_or(500).min(30_000);
                     std::thread::sleep(Duration::from_millis(ms));
                     inside.fetch_sub(1, Ordering::SeqCst);
                 }
@@ -640,19 +601,14 @@ fn fixture() -> Fixture {
                     "/slow" => ("200 OK", FIXTURE_SLOW),
                     _ => ("404 Not Found", "<!doctype html><html><head><title>Not found</title></head><body>no</body></html>"),
                 };
-                let response = format!(
-                    "HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
-                    page.len()
-                );
+                let response =
+                    format!("HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}", page.len());
                 let _ = stream.write_all(response.as_bytes());
                 let _ = stream.flush();
             });
         }
     });
-    Fixture {
-        origin: format!("http://127.0.0.1:{port}"),
-        slow_peak,
-    }
+    Fixture { origin: format!("http://127.0.0.1:{port}"), slow_peak }
 }
 
 /// An origin whose port is closed (bound, read, then dropped): connections are refused.

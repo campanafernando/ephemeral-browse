@@ -16,9 +16,17 @@ pub struct Spec {
 
 pub fn spec(key: &str) -> Option<Spec> {
     Some(match key {
-        "window" => Spec { label: "Where agents open their tabs (current: the user's window; separate: an unfocused window of their own)", values: &["current", "separate"] },
-        "grouping" => Spec { label: "How agent tabs are grouped (one shared group, one group per agent group label, or none)", values: &["shared", "session", "none"] },
-        "groupCollapse" => Spec { label: "Whether browse collapses agent groups by itself (auto: fold them away unless the user is on one; off: leave each group as the user set it)", values: &["auto", "off"] },
+        "window" => Spec {
+            label: "Where agents open their tabs (current: the user's window; separate: an unfocused window of their own)",
+            values: &["current", "separate"],
+        },
+        "grouping" => {
+            Spec { label: "How agent tabs are grouped (one shared group, one group per agent group label, or none)", values: &["shared", "session", "none"] }
+        }
+        "groupCollapse" => Spec {
+            label: "Whether browse collapses agent groups by itself (auto: fold them away unless the user is on one; off: leave each group as the user set it)",
+            values: &["auto", "off"],
+        },
         "idleMinutes" => Spec { label: "Close agent tabs untouched for this many minutes", values: &["10", "30", "60", "never"] },
         "humanInput" => Spec { label: "Human-like input (off is faster, but easier for sites to flag)", values: &["on", "off"] },
         "muteTabs" => Spec { label: "Mute the tabs agents open (on keeps them quiet)", values: &["on", "off"] },
@@ -88,12 +96,18 @@ pub fn parse_changes(input: &Value) -> Result<Vec<(String, String)>, String> {
     let mut changes = Vec::new();
     for (key, raw) in object {
         if key == "autoUpdate" {
-            problems.push("autoUpdate can't be read or changed here. The user changes it with `browse update --mode <on|notify|off>` or the extension's options page.".to_string());
+            problems.push(
+                "autoUpdate can't be read or changed here. The user changes it with `browse update --mode <on|notify|off>` or the extension's options page."
+                    .to_string(),
+            );
             continue;
         }
         let Some(spec) = spec(key) else {
             problems.push(if ["allow", "security", "cookie", "foreground", "storage", "file"].iter().any(|w| key.to_lowercase().contains(w)) {
-                format!("\"{key}\" is not a setting: security switches ({}) are set only in the relay's environment, never here.", SECURITY_VARIABLES.join(", "))
+                format!(
+                    "\"{key}\" is not a setting: security switches ({}) are set only in the relay's environment, never here.",
+                    SECURITY_VARIABLES.join(", ")
+                )
             } else {
                 format!("Unknown setting \"{key}\". Settings: {}.", AGENT_KEYS.join(", "))
             });
@@ -257,7 +271,10 @@ mod tests {
 
     #[test]
     fn defaults_what_an_older_extension_does_not_send() {
-        let stored = from_extension(&json!({ "settings": { "window": "current", "grouping": "shared", "idleMinutes": 10, "humanInput": "on", "handoffNotifications": "recording" } })).unwrap();
+        let stored = from_extension(
+            &json!({ "settings": { "window": "current", "grouping": "shared", "idleMinutes": 10, "humanInput": "on", "handoffNotifications": "recording" } }),
+        )
+        .unwrap();
         assert_eq!(lookup(&stored, "groupCollapse"), "auto");
         assert_eq!(lookup(&stored, "muteTabs"), "off", "muteTabs defaults off, though on is listed first");
         // Only exactly "on" mutes; any other value the extension might send reads as off, as in the extension.

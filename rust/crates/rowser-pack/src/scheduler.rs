@@ -26,14 +26,9 @@ use tokio::sync::Barrier;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use rowser_raptor::{
-    CancellationToken, RaptorConfig, RaptorError, RaptorHandle, Task, TaskError, TaskErrorKind,
-    TaskExecutor, TaskOutput,
-};
+use rowser_raptor::{CancellationToken, RaptorConfig, RaptorError, RaptorHandle, Task, TaskError, TaskErrorKind, TaskExecutor, TaskOutput};
 
-use crate::hunt::{
-    Hunt, HuntError, HuntMode, HuntReport, HuntStatus, HuntTask, TaskOutcome, TaskResult,
-};
+use crate::hunt::{Hunt, HuntError, HuntMode, HuntReport, HuntStatus, HuntTask, TaskOutcome, TaskResult};
 use crate::limits::{LimitError, PackLimiters, PackLimits};
 use crate::telemetry::{EventKind, SpanContext, Telemetry, duration_ms};
 
@@ -81,10 +76,7 @@ pub struct RaptorSpec {
 /// failed task by the scheduler's supervision.
 pub trait RaptorFactory: Send + Sync + 'static {
     /// Create the Raptor for `spec`.
-    fn create(
-        &self,
-        spec: RaptorSpec,
-    ) -> Pin<Box<dyn Future<Output = Result<RaptorHandle, FactoryError>> + Send + '_>>;
+    fn create(&self, spec: RaptorSpec) -> Pin<Box<dyn Future<Output = Result<RaptorHandle, FactoryError>> + Send + '_>>;
 }
 
 /// Executor wrapper holding one in-flight CDP permit for the whole
@@ -103,20 +95,14 @@ impl LimitedExecutor {
 }
 
 impl TaskExecutor for LimitedExecutor {
-    fn execute(
-        &self,
-        task: Task,
-        cancel: CancellationToken,
-    ) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
+    fn execute(&self, task: Task, cancel: CancellationToken) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
         let inner = Arc::clone(&self.inner);
         let limiters = Arc::clone(&self.limiters);
         Box::pin(async move {
             let _permit = match limiters.acquire_cdp(&cancel).await {
                 Ok(permit) => permit,
                 Err(LimitError::Cancelled) => {
-                    return Err(TaskError::cancelled(
-                        "cancelled while waiting for a CDP slot",
-                    ));
+                    return Err(TaskError::cancelled("cancelled while waiting for a CDP slot"));
                 }
                 Err(error) => {
                     return Err(TaskError::failed(format!("cdp limiter: {error}")));
@@ -146,11 +132,7 @@ impl BarrierExecutor {
 }
 
 impl TaskExecutor for BarrierExecutor {
-    fn execute(
-        &self,
-        task: Task,
-        cancel: CancellationToken,
-    ) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
+    fn execute(&self, task: Task, cancel: CancellationToken) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
         let inner = Arc::clone(&self.inner);
         let barrier = Arc::clone(&self.barrier);
         Box::pin(async move {
@@ -182,12 +164,7 @@ impl SimpleRaptorFactory {
     /// (queue 8, 5s shutdown grace from `rowser-raptor`).
     #[must_use]
     pub fn new(executor: Arc<dyn TaskExecutor>) -> Self {
-        Self {
-            executor,
-            queue: rowser_raptor::DEFAULT_QUEUE,
-            shutdown_timeout: rowser_raptor::DEFAULT_SHUTDOWN_TIMEOUT,
-            limiters: None,
-        }
+        Self { executor, queue: rowser_raptor::DEFAULT_QUEUE, shutdown_timeout: rowser_raptor::DEFAULT_SHUTDOWN_TIMEOUT, limiters: None }
     }
 
     /// Bound each Raptor's channels (at least 1).
@@ -213,10 +190,7 @@ impl SimpleRaptorFactory {
 }
 
 impl RaptorFactory for SimpleRaptorFactory {
-    fn create(
-        &self,
-        spec: RaptorSpec,
-    ) -> Pin<Box<dyn Future<Output = Result<RaptorHandle, FactoryError>> + Send + '_>> {
+    fn create(&self, spec: RaptorSpec) -> Pin<Box<dyn Future<Output = Result<RaptorHandle, FactoryError>> + Send + '_>> {
         let mut executor: Arc<dyn TaskExecutor> = Arc::clone(&self.executor);
         if let Some(barrier) = &spec.barrier {
             executor = Arc::new(BarrierExecutor::new(executor, Arc::clone(barrier)));
@@ -300,10 +274,7 @@ impl PackScheduler {
     /// (factory failure, mid-task driver loss, mid-task failure).
     #[cfg(feature = "fail")]
     #[must_use]
-    pub fn with_failpoints(
-        mut self,
-        failpoints: Arc<crate::failpoints::FailpointRegistry>,
-    ) -> Self {
+    pub fn with_failpoints(mut self, failpoints: Arc<crate::failpoints::FailpointRegistry>) -> Self {
         self.failpoints = Some(failpoints);
         self
     }
@@ -357,11 +328,7 @@ impl PackScheduler {
     /// token, so cancelling it cancels the hunt (and, through the token
     /// tree, every Raptor and task). Validation errors return before
     /// any factory call, permit acquisition or telemetry span.
-    pub async fn run_hunt_with_token(
-        &self,
-        hunt: Hunt,
-        parent: CancellationToken,
-    ) -> Result<HuntReport, PackError> {
+    pub async fn run_hunt_with_token(&self, hunt: Hunt, parent: CancellationToken) -> Result<HuntReport, PackError> {
         hunt.validate(&self.limits)?;
         let token = parent.child_token();
         Ok(self.execute(hunt, token).await)
@@ -370,11 +337,7 @@ impl PackScheduler {
     async fn execute(&self, hunt: Hunt, token: CancellationToken) -> HuntReport {
         let started = Instant::now();
         let hunt_context = SpanContext::hunt(hunt.id().to_string());
-        let span = self.telemetry.span(
-            EventKind::HuntStarted,
-            EventKind::HuntFinished,
-            hunt_context,
-        );
+        let span = self.telemetry.span(EventKind::HuntStarted, EventKind::HuntFinished, hunt_context);
         let total = hunt.tasks().len();
         let mut results: Vec<Option<TaskResult>> = (0..total).map(|_| None).collect();
         let mut spawned: Vec<usize> = Vec::new();
@@ -498,10 +461,7 @@ impl PackScheduler {
                 *slot = Some(synthetic_result(&hunt, index, outcome, Some(error)));
             }
         }
-        let results: Vec<TaskResult> = results
-            .into_iter()
-            .map(|result| result.expect("every task has a result after drain"))
-            .collect();
+        let results: Vec<TaskResult> = results.into_iter().map(|result| result.expect("every task has a result after drain")).collect();
 
         let status = if timed_out {
             HuntStatus::TimedOut
@@ -515,22 +475,13 @@ impl PackScheduler {
             HuntStatus::Completed
         };
         span.finish(status.as_str());
-        HuntReport {
-            hunt_id: hunt.id().to_string(),
-            status,
-            results,
-            duration_ms: duration_ms(started.elapsed()),
-        }
+        HuntReport { hunt_id: hunt.id().to_string(), status, results, duration_ms: duration_ms(started.elapsed()) }
     }
 }
 
 impl std::fmt::Debug for PackScheduler {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("PackScheduler")
-            .field("limits", &self.limits)
-            .field("cancelled", &self.token.is_cancelled())
-            .finish()
+        formatter.debug_struct("PackScheduler").field("limits", &self.limits).field("cancelled", &self.token.is_cancelled()).finish()
     }
 }
 
@@ -556,17 +507,11 @@ async fn run_task(mission: Mission, task: HuntTask) -> TaskResult {
     if let (Some(browser_context), Some(target)) = (&task.browser_context_id, &task.target_id) {
         context = context.with_context(browser_context.clone(), target.clone());
     } else {
-        context
-            .browser_context_id
-            .clone_from(&task.browser_context_id);
+        context.browser_context_id.clone_from(&task.browser_context_id);
         context.target_id.clone_from(&task.target_id);
     }
     context = context.with_task(task.id.clone());
-    let span = mission.telemetry.span(
-        EventKind::TaskStarted,
-        EventKind::TaskFinished,
-        context.clone(),
-    );
+    let span = mission.telemetry.span(EventKind::TaskStarted, EventKind::TaskFinished, context.clone());
     let (outcome, detail, error) = run_task_inner(&mission, &task, &raptor_id, &context).await;
     span.finish(outcome.as_str());
     TaskResult {
@@ -582,55 +527,30 @@ async fn run_task(mission: Mission, task: HuntTask) -> TaskResult {
     }
 }
 
-async fn run_task_inner(
-    mission: &Mission,
-    task: &HuntTask,
-    raptor_id: &str,
-    context: &SpanContext,
-) -> (TaskOutcome, Option<String>, Option<String>) {
+async fn run_task_inner(mission: &Mission, task: &HuntTask, raptor_id: &str, context: &SpanContext) -> (TaskOutcome, Option<String>, Option<String>) {
     let token = &mission.token;
     // Acquire in fixed order (raptors -> contexts) so concurrent tasks
     // cannot deadlock; the CDP slot is taken inside the executor.
     let _raptor_permit = match mission.limiters.acquire_raptor(token).await {
         Ok(permit) => permit,
         Err(LimitError::Cancelled) => {
-            return (
-                TaskOutcome::Cancelled,
-                None,
-                Some("cancelled while waiting for a raptor slot".to_string()),
-            );
+            return (TaskOutcome::Cancelled, None, Some("cancelled while waiting for a raptor slot".to_string()));
         }
         Err(error) => {
-            return (
-                TaskOutcome::Failed,
-                None,
-                Some(format!("raptor limiter: {error}")),
-            );
+            return (TaskOutcome::Failed, None, Some(format!("raptor limiter: {error}")));
         }
     };
     let _context_permit = match mission.limiters.acquire_context(token).await {
         Ok(permit) => permit,
         Err(LimitError::Cancelled) => {
-            return (
-                TaskOutcome::Cancelled,
-                None,
-                Some("cancelled while waiting for a context slot".to_string()),
-            );
+            return (TaskOutcome::Cancelled, None, Some("cancelled while waiting for a context slot".to_string()));
         }
         Err(error) => {
-            return (
-                TaskOutcome::Failed,
-                None,
-                Some(format!("context limiter: {error}")),
-            );
+            return (TaskOutcome::Failed, None, Some(format!("context limiter: {error}")));
         }
     };
     if token.is_cancelled() {
-        return (
-            TaskOutcome::Cancelled,
-            None,
-            Some("hunt cancelled before start".to_string()),
-        );
+        return (TaskOutcome::Cancelled, None, Some("hunt cancelled before start".to_string()));
     }
     let spec = RaptorSpec {
         hunt_id: mission.hunt_id.clone(),
@@ -645,11 +565,7 @@ async fn run_task_inner(
     if let Some(failpoints) = &mission.failpoints
         && failpoints.factory_should_fail()
     {
-        return (
-            TaskOutcome::Failed,
-            None,
-            Some("factory: failpoint failed raptor creation".to_string()),
-        );
+        return (TaskOutcome::Failed, None, Some("factory: failpoint failed raptor creation".to_string()));
     }
     let handle = match mission.factory.create(spec).await {
         Ok(handle) => handle,
@@ -657,9 +573,7 @@ async fn run_task_inner(
             return (TaskOutcome::Failed, None, Some(format!("factory: {error}")));
         }
     };
-    mission
-        .telemetry
-        .record(EventKind::RaptorCreated, context, None, None);
+    mission.telemetry.record(EventKind::RaptorCreated, context, None, None);
 
     // P1-12 failpoints: the Raptor exists but its driver dies (or the
     // task fails) before any work runs. The handle is shut down through
@@ -676,9 +590,7 @@ async fn run_task_inner(
         };
         if let Some(error) = injection {
             let _ = handle.shutdown().await;
-            mission
-                .telemetry
-                .record(EventKind::RaptorShutdown, context, None, None);
+            mission.telemetry.record(EventKind::RaptorShutdown, context, None, None);
             return (TaskOutcome::Failed, None, Some(error.to_string()));
         }
     }
@@ -699,16 +611,10 @@ async fn run_task_inner(
     // also close the actor, but explicit shutdown makes drain
     // deterministic for the caller awaiting this hunt.
     let _ = handle.shutdown().await;
-    mission
-        .telemetry
-        .record(EventKind::RaptorShutdown, context, None, None);
+    mission.telemetry.record(EventKind::RaptorShutdown, context, None, None);
 
     match run {
-        None => (
-            TaskOutcome::Cancelled,
-            None,
-            Some("hunt cancelled".to_string()),
-        ),
+        None => (TaskOutcome::Cancelled, None, Some("hunt cancelled".to_string())),
         Some(Ok(output)) => (TaskOutcome::Ok, Some(output.detail), None),
         Some(Err(RaptorError::Task(task_error))) => match task_error.kind {
             TaskErrorKind::Cancelled => (TaskOutcome::Cancelled, None, Some(task_error.message)),
@@ -716,11 +622,7 @@ async fn run_task_inner(
         },
         Some(Err(error)) => {
             if token.is_cancelled() {
-                (
-                    TaskOutcome::Cancelled,
-                    None,
-                    Some("hunt cancelled".to_string()),
-                )
+                (TaskOutcome::Cancelled, None, Some("hunt cancelled".to_string()))
             } else {
                 (TaskOutcome::Failed, None, Some(error.to_string()))
             }
@@ -728,12 +630,7 @@ async fn run_task_inner(
     }
 }
 
-fn synthetic_result(
-    hunt: &Hunt,
-    index: usize,
-    outcome: TaskOutcome,
-    error: Option<String>,
-) -> TaskResult {
+fn synthetic_result(hunt: &Hunt, index: usize, outcome: TaskOutcome, error: Option<String>) -> TaskResult {
     let task = &hunt.tasks()[index];
     TaskResult {
         task_id: task.id.clone(),
@@ -754,12 +651,7 @@ fn synthetic_result(
 /// the first spawned task still missing a result.
 fn synthesize_panic_result(results: &mut [Option<TaskResult>], spawned: &[usize], hunt: &Hunt) {
     if let Some(&index) = spawned.iter().find(|&&index| results[index].is_none()) {
-        results[index] = Some(synthetic_result(
-            hunt,
-            index,
-            TaskOutcome::Failed,
-            Some("task panicked".to_string()),
-        ));
+        results[index] = Some(synthetic_result(hunt, index, TaskOutcome::Failed, Some("task panicked".to_string())));
     }
 }
 
@@ -770,25 +662,16 @@ mod tests {
     struct EchoExecutor;
 
     impl TaskExecutor for EchoExecutor {
-        fn execute(
-            &self,
-            task: Task,
-            _cancel: CancellationToken,
-        ) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
+        fn execute(&self, task: Task, _cancel: CancellationToken) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
             Box::pin(async move { Ok(TaskOutput::new(task.id, "echo")) })
         }
     }
 
     #[tokio::test]
     async fn limited_executor_holds_and_releases_cdp_slot() {
-        let limiters = Arc::new(
-            PackLimiters::new(PackLimits::new().with_max_cdp_inflight(1)).expect("limits"),
-        );
+        let limiters = Arc::new(PackLimiters::new(PackLimits::new().with_max_cdp_inflight(1)).expect("limits"));
         let executor = LimitedExecutor::new(Arc::new(EchoExecutor), Arc::clone(&limiters));
-        let output = executor
-            .execute(Task::new("t1", "label"), CancellationToken::new())
-            .await
-            .expect("echo runs");
+        let output = executor.execute(Task::new("t1", "label"), CancellationToken::new()).await.expect("echo runs");
         assert_eq!(output.detail, "echo");
         let snapshot = limiters.snapshot();
         assert_eq!(snapshot.cdp_inflight.active, 0);
@@ -803,10 +686,7 @@ mod tests {
         let waiter = tokio::spawn(async move {
             let _ = other.wait().await;
         });
-        let output = executor
-            .execute(Task::new("t1", "label"), CancellationToken::new())
-            .await
-            .expect("barrier releases");
+        let output = executor.execute(Task::new("t1", "label"), CancellationToken::new()).await.expect("barrier releases");
         assert_eq!(output.detail, "echo");
         waiter.await.expect("waiter finishes");
     }
@@ -815,9 +695,7 @@ mod tests {
     async fn simple_factory_wires_parent_token_and_limiter() {
         let limits = PackLimits::new();
         let limiters = Arc::new(PackLimiters::new(limits).expect("limits"));
-        let factory = SimpleRaptorFactory::new(Arc::new(EchoExecutor))
-            .with_limiters(Arc::clone(&limiters))
-            .with_shutdown_timeout(Duration::from_millis(200));
+        let factory = SimpleRaptorFactory::new(Arc::new(EchoExecutor)).with_limiters(Arc::clone(&limiters)).with_shutdown_timeout(Duration::from_millis(200));
         let parent = CancellationToken::new();
         let handle = factory
             .create(RaptorSpec {
@@ -841,16 +719,8 @@ mod tests {
 
     #[test]
     fn scheduler_rejects_invalid_limits() {
-        let factory: Arc<dyn RaptorFactory> =
-            Arc::new(SimpleRaptorFactory::new(Arc::new(EchoExecutor)));
-        let result = PackScheduler::new(
-            factory,
-            PackLimits {
-                max_raptors: 0,
-                max_contexts: 1,
-                max_cdp_inflight: 1,
-            },
-        );
+        let factory: Arc<dyn RaptorFactory> = Arc::new(SimpleRaptorFactory::new(Arc::new(EchoExecutor)));
+        let result = PackScheduler::new(factory, PackLimits { max_raptors: 0, max_contexts: 1, max_cdp_inflight: 1 });
         assert!(matches!(result, Err(PackError::Limits(_))));
     }
 }

@@ -51,26 +51,17 @@ impl FailpointRegistry {
 
     /// The `call`-th factory creation (1-based) fails once.
     pub fn fail_factory_on_call(&self, call: usize) {
-        self.factory_fail_calls
-            .lock()
-            .expect("failpoint mutex")
-            .insert(call);
+        self.factory_fail_calls.lock().expect("failpoint mutex").insert(call);
     }
 
     /// The Raptor running `task_id` loses its driver mid-task, once.
     pub fn kill_driver_for_task(&self, task_id: impl Into<String>) {
-        self.kill_driver_tasks
-            .lock()
-            .expect("failpoint mutex")
-            .insert(task_id.into());
+        self.kill_driver_tasks.lock().expect("failpoint mutex").insert(task_id.into());
     }
 
     /// The task `task_id` fails mid-run, once.
     pub fn fail_task(&self, task_id: impl Into<String>) {
-        self.fail_tasks
-            .lock()
-            .expect("failpoint mutex")
-            .insert(task_id.into());
+        self.fail_tasks.lock().expect("failpoint mutex").insert(task_id.into());
     }
 
     /// Factory creations seen so far (including failed ones).
@@ -93,18 +84,11 @@ impl FailpointRegistry {
 
     pub(crate) fn factory_should_fail(&self) -> bool {
         let call = self.factory_calls.fetch_add(1, Ordering::SeqCst) + 1;
-        self.factory_fail_calls
-            .lock()
-            .expect("failpoint mutex")
-            .remove(&call)
+        self.factory_fail_calls.lock().expect("failpoint mutex").remove(&call)
     }
 
     pub(crate) fn should_kill_driver(&self, task_id: &str) -> bool {
-        let fired = self
-            .kill_driver_tasks
-            .lock()
-            .expect("failpoint mutex")
-            .remove(task_id);
+        let fired = self.kill_driver_tasks.lock().expect("failpoint mutex").remove(task_id);
         if fired {
             self.driver_kills_fired.fetch_add(1, Ordering::SeqCst);
         }
@@ -112,11 +96,7 @@ impl FailpointRegistry {
     }
 
     pub(crate) fn should_fail_task(&self, task_id: &str) -> bool {
-        let fired = self
-            .fail_tasks
-            .lock()
-            .expect("failpoint mutex")
-            .remove(task_id);
+        let fired = self.fail_tasks.lock().expect("failpoint mutex").remove(task_id);
         if fired {
             self.task_fails_fired.fetch_add(1, Ordering::SeqCst);
         }
@@ -134,9 +114,7 @@ pub struct ReplacementPolicy {
 
 impl Default for ReplacementPolicy {
     fn default() -> Self {
-        Self {
-            max_replacements_per_task: 1,
-        }
+        Self { max_replacements_per_task: 1 }
     }
 }
 
@@ -156,11 +134,7 @@ pub struct SupervisedReport {
 /// on a fresh Raptor (new factory call) up to
 /// `policy.max_replacements_per_task` times. See the module docs for
 /// the exact semantics (FailFast/cancelled/timed-out never replaced).
-pub async fn run_supervised(
-    scheduler: &PackScheduler,
-    hunt: Hunt,
-    policy: ReplacementPolicy,
-) -> Result<SupervisedReport, PackError> {
+pub async fn run_supervised(scheduler: &PackScheduler, hunt: Hunt, policy: ReplacementPolicy) -> Result<SupervisedReport, PackError> {
     let hunt_id = hunt.id().to_string();
     let mode = hunt.mode();
     let timeout = hunt.timeout();
@@ -170,31 +144,17 @@ pub async fn run_supervised(
     let mut replacement_attempts = 0usize;
 
     if mode == HuntMode::CollectAll && policy.max_replacements_per_task > 0 {
-        let failed: Vec<usize> = report
-            .results
-            .iter()
-            .enumerate()
-            .filter(|(_, result)| result.outcome == TaskOutcome::Failed)
-            .map(|(index, _)| index)
-            .collect();
+        let failed: Vec<usize> =
+            report.results.iter().enumerate().filter(|(_, result)| result.outcome == TaskOutcome::Failed).map(|(index, _)| index).collect();
         for index in failed {
             let (task_id, browser_context_id, target_id, duration_ms) = {
                 let result = &report.results[index];
-                (
-                    result.task_id.clone(),
-                    result.browser_context_id.clone(),
-                    result.target_id.clone(),
-                    result.duration_ms,
-                )
+                (result.task_id.clone(), result.browser_context_id.clone(), result.target_id.clone(), result.duration_ms)
             };
             for attempt in 1..=policy.max_replacements_per_task {
                 replacement_attempts += 1;
-                let mut single = Hunt::new(
-                    format!("{hunt_id}-replace-{attempt}"),
-                    vec![tasks[index].clone()],
-                )
-                .with_concurrency(1)
-                .with_mode(HuntMode::CollectAll);
+                let mut single =
+                    Hunt::new(format!("{hunt_id}-replace-{attempt}"), vec![tasks[index].clone()]).with_concurrency(1).with_mode(HuntMode::CollectAll);
                 if let Some(timeout) = timeout {
                     single = single.with_timeout(timeout);
                 }
@@ -226,9 +186,5 @@ pub async fn run_supervised(
             report.status = crate::hunt::HuntStatus::Completed;
         }
     }
-    Ok(SupervisedReport {
-        report,
-        replacements,
-        replacement_attempts,
-    })
+    Ok(SupervisedReport { report, replacements, replacement_attempts })
 }

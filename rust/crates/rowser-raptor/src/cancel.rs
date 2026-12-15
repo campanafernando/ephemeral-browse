@@ -32,36 +32,19 @@ impl CancellationToken {
     /// A fresh, uncancelled root token.
     #[must_use]
     pub fn new() -> Self {
-        Self {
-            inner: Arc::new(Inner {
-                cancelled: AtomicBool::new(false),
-                notify: Notify::new(),
-                parent: None,
-            }),
-        }
+        Self { inner: Arc::new(Inner { cancelled: AtomicBool::new(false), notify: Notify::new(), parent: None }) }
     }
 
     /// A token cancelled whenever this token (or an ancestor of it) is.
     #[must_use]
     pub fn child_token(&self) -> Self {
-        Self {
-            inner: Arc::new(Inner {
-                cancelled: AtomicBool::new(false),
-                notify: Notify::new(),
-                parent: Some(Box::new(self.clone())),
-            }),
-        }
+        Self { inner: Arc::new(Inner { cancelled: AtomicBool::new(false), notify: Notify::new(), parent: Some(Box::new(self.clone())) }) }
     }
 
     /// True once this token or any ancestor has been cancelled.
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        self.inner.cancelled.load(Ordering::SeqCst)
-            || self
-                .inner
-                .parent
-                .as_deref()
-                .is_some_and(CancellationToken::is_cancelled)
+        self.inner.cancelled.load(Ordering::SeqCst) || self.inner.parent.as_deref().is_some_and(CancellationToken::is_cancelled)
     }
 
     /// Cancel this token (descendants observe it; ancestors do not).
@@ -102,9 +85,7 @@ impl CancellationToken {
         }
     }
 
-    fn cancelled_boxed(
-        &self,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+    fn cancelled_boxed(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
         Box::pin(self.cancelled())
     }
 }
@@ -117,10 +98,7 @@ impl Default for CancellationToken {
 
 impl fmt::Debug for CancellationToken {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("CancellationToken")
-            .field("cancelled", &self.is_cancelled())
-            .finish()
+        formatter.debug_struct("CancellationToken").field("cancelled", &self.is_cancelled()).finish()
     }
 }
 
@@ -138,9 +116,7 @@ mod tests {
         parent.cancel();
         assert!(child.is_cancelled());
         assert!(grandchild.is_cancelled());
-        tokio::time::timeout(Duration::from_secs(5), grandchild.cancelled())
-            .await
-            .expect("cancelled future resolves");
+        tokio::time::timeout(Duration::from_secs(5), grandchild.cancelled()).await.expect("cancelled future resolves");
     }
 
     #[tokio::test]
@@ -164,9 +140,6 @@ mod tests {
             waiter.cancelled().await;
         });
         token.cancel();
-        tokio::time::timeout(Duration::from_secs(5), handle)
-            .await
-            .expect("waiter finishes")
-            .expect("waiter task ok");
+        tokio::time::timeout(Duration::from_secs(5), handle).await.expect("waiter finishes").expect("waiter task ok");
     }
 }

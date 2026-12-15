@@ -115,11 +115,7 @@ impl Lease {
 
 impl fmt::Debug for Lease {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Lease")
-            .field("id", &"[redacted]")
-            .field("scope", &self.scope)
-            .field("exp_unix", &self.exp_unix)
-            .finish()
+        f.debug_struct("Lease").field("id", &"[redacted]").field("scope", &self.scope).field("exp_unix", &self.exp_unix).finish()
     }
 }
 

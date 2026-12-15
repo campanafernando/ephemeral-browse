@@ -98,7 +98,12 @@ impl Tool for ExecuteTool {
                 0 => Some(slot.clone().lock_owned().await),
                 ms => match tokio::time::timeout(std::time::Duration::from_millis(ms), slot.clone().lock_owned()).await {
                     Ok(guard) => Some(guard),
-                    Err(_) => return Ok(ToolOutput::error(format!("execute timed out after {ms} ms waiting for another execute in tab {} to finish", tab.unwrap_or_default()))),
+                    Err(_) => {
+                        return Ok(ToolOutput::error(format!(
+                            "execute timed out after {ms} ms waiting for another execute in tab {} to finish",
+                            tab.unwrap_or_default()
+                        )));
+                    }
                 },
             },
         };
@@ -123,7 +128,11 @@ impl Tool for ExecuteTool {
         used.retain(|t| Some(*t) != ended_on);
         if let Some(saved) = outcome.finished.as_ref().and_then(|f| f.state.clone()) {
             if saved.len() > MAX_STATE {
-                warnings.push(format!("state is {} KB as JSON, more than the {} KB kept between calls, so this call's changes to it were dropped", saved.len() / 1024, MAX_STATE / 1024));
+                warnings.push(format!(
+                    "state is {} KB as JSON, more than the {} KB kept between calls, so this call's changes to it were dropped",
+                    saved.len() / 1024,
+                    MAX_STATE / 1024
+                ));
             } else {
                 match (held.take(), ended_on) {
                     (Some(mut guard), Some(on)) if Some(on) == tab => *guard = saved,
@@ -194,7 +203,8 @@ fn render(outcome: host::Outcome, mut warnings: Vec<String>, tab: Option<TabId>,
     };
     let mut parts = Vec::new();
     if let Some(tab) = tab {
-        let also = if others.is_empty() { String::new() } else { format!(" (also used: {})", others.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")) };
+        let also =
+            if others.is_empty() { String::new() } else { format!(" (also used: {})", others.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", ")) };
         parts.push(format!("tab: {tab}{also}"));
     }
     parts.push(head);
@@ -211,9 +221,7 @@ fn render(outcome: host::Outcome, mut warnings: Vec<String>, tab: Option<TabId>,
         }
     }
     if dropped_returned > 0 {
-        warnings.push(format!(
-            "{dropped_returned} earlier returned image(s) were evicted from memory after exceeding the per-execute image buffer"
-        ));
+        warnings.push(format!("{dropped_returned} earlier returned image(s) were evicted from memory after exceeding the per-execute image buffer"));
     }
     if !warnings.is_empty() {
         parts.push(format!("Warnings:\n{}", warnings.iter().map(|w| format!("- {w}")).collect::<Vec<_>>().join("\n")));

@@ -130,16 +130,21 @@ impl Harness {
         // The support server's page has no password field; add one, then load it.
         let url = format!("{origin}/");
         h.ok("navigate", json!({ "url": url })).await;
-        h.ok("eval", json!({ "expression": "document.body.insertAdjacentHTML('beforeend', '<label>Password <input id=\"pw\" type=\"password\" name=\"pw\"></label>')" })).await;
+        h.ok(
+            "eval",
+            json!({ "expression": "document.body.insertAdjacentHTML('beforeend', '<label>Password <input id=\"pw\" type=\"password\" name=\"pw\"></label>')" }),
+        )
+        .await;
         Some(h)
     }
 
     async fn call(&self, name: &str, mut args: Value) -> ToolOutput {
         let tool = self.tools.iter().find(|tool| tool.spec().name == name).unwrap_or_else(|| panic!("no tool {name}"));
         if let Some(map) = args.as_object_mut()
-            && !map.contains_key("tab") {
-                map.insert("tab".into(), json!(1));
-            }
+            && !map.contains_key("tab")
+        {
+            map.insert("tab".into(), json!(1));
+        }
         tool.call(self.ctx.clone(), args).await.unwrap()
     }
 
@@ -198,10 +203,14 @@ fn expect_refusal(output: &ToolOutput, needle: &str) {
     assert!(
         output.content.iter().all(|content| !matches!(content, browse_core::Content::Image { .. })),
         "a refused capture returned an image: {:?}",
-        output.content.iter().map(|content| match content {
-            browse_core::Content::Text { .. } => "text",
-            browse_core::Content::Image { .. } => "image",
-        }).collect::<Vec<_>>()
+        output
+            .content
+            .iter()
+            .map(|content| match content {
+                browse_core::Content::Text { .. } => "text",
+                browse_core::Content::Image { .. } => "image",
+            })
+            .collect::<Vec<_>>()
     );
 }
 
@@ -223,10 +232,7 @@ async fn revealed_password_refuses_snapshot_screenshot_recording_har_and_eval_in
     let recording_status = h.ok("recording", json!({ "action": "status" })).await;
     assert!(recording_status.contains("\"recording\":false"), "no recording may have started: {recording_status}");
     expect_refusal(&h.call("network_har", json!({ "action": "export" })).await, "re-mask the password field before capturing");
-    expect_refusal(
-        &h.call("eval", json!({ "expression": "(el) => el.value", "selector": "#pw" })).await,
-        "re-mask the password field before capturing",
-    );
+    expect_refusal(&h.call("eval", json!({ "expression": "(el) => el.value", "selector": "#pw" })).await, "re-mask the password field before capturing");
 
     // Re-mask: every capture works again.
     h.set_password_type("password").await;
@@ -257,7 +263,10 @@ async fn eval_transform_refused_in_both_worlds_after_fill_in_chrome() {
     h.fill_and_capture_network().await;
 
     for (label, args) in [
-        ("main btoa", json!({ "expression": "(()=>{document.body.dataset.evalRan='main';return btoa(document.getElementById('pw').value)})()", "world": "main" })),
+        (
+            "main btoa",
+            json!({ "expression": "(()=>{document.body.dataset.evalRan='main';return btoa(document.getElementById('pw').value)})()", "world": "main" }),
+        ),
         ("isolated btoa", json!({ "expression": "(()=>{document.body.dataset.evalRan='isolated';return btoa(document.getElementById('pw').value)})()" })),
         ("isolated read-back", json!({ "expression": "(el) => el.value", "selector": "#pw" })),
         ("main read-back", json!({ "expression": "document.getElementById('pw').value", "world": "main" })),
@@ -267,11 +276,7 @@ async fn eval_transform_refused_in_both_worlds_after_fill_in_chrome() {
         expect_refusal(&refused, "eval is refused on a tab where fill_secret filled a secret");
         let text = all_text(&refused);
         assert!(!text.contains(&canary_b64()), "{label}: base64 canary reached output: {text}");
-        assert_eq!(
-            support::evaluate(&h.cdp, "document.body.dataset.evalRan ?? null").await,
-            Value::Null,
-            "{label}: the refused script ran anyway"
-        );
+        assert_eq!(support::evaluate(&h.cdp, "document.body.dataset.evalRan ?? null").await, Value::Null, "{label}: the refused script ran anyway");
     }
 }
 

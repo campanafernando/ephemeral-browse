@@ -14,10 +14,7 @@ pub fn bin_root() -> PathBuf {
     if let Some(home) = std::env::var_os("OPENCODE_BROWSER_HOME").filter(|h| !h.is_empty()) {
         return PathBuf::from(home).join("bin");
     }
-    std::env::var_os("XDG_BIN_HOME")
-        .map(PathBuf::from)
-        .filter(|p| p.is_absolute())
-        .unwrap_or_else(|| crate::setup::home().join(".local").join("bin"))
+    std::env::var_os("XDG_BIN_HOME").map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| crate::setup::home().join(".local").join("bin"))
 }
 
 /// The port the running relay listens on (a pinned port, else a live relay.json's, else 19988).

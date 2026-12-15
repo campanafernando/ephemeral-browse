@@ -37,8 +37,7 @@ const FIXTURE_HOME: &str = concat!(
     "color.onchange = () => { out.textContent = 'color-' + color.value; };",
     "</script></body></html>"
 );
-const FIXTURE_SECOND: &str =
-    "<!doctype html><html><head><title>Second</title></head><body><h1>Second</h1></body></html>";
+const FIXTURE_SECOND: &str = "<!doctype html><html><head><title>Second</title></head><body><h1>Second</h1></body></html>";
 const FIXTURE_MISSING: &str = "<!doctype html><html><head><title>Not found</title></head><body><h1>Not found</h1></body></html>";
 
 fn chrome_available() -> bool {
@@ -49,11 +48,7 @@ fn chrome_available() -> bool {
         return true;
     }
     let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).any(|dir| {
-        ["google-chrome", "chromium", "chromium-browser", "chrome"]
-            .iter()
-            .any(|name| dir.join(name).is_file())
-    })
+    std::env::split_paths(&path).any(|dir| ["google-chrome", "chromium", "chromium-browser", "chrome"].iter().any(|name| dir.join(name).is_file()))
 }
 
 struct Fixture {
@@ -70,28 +65,20 @@ fn fixture() -> Fixture {
                 let mut buffer = [0u8; 2048];
                 let read = stream.read(&mut buffer).unwrap_or(0);
                 let request = String::from_utf8_lossy(&buffer[..read]);
-                let path = request
-                    .lines()
-                    .next()
-                    .and_then(|line| line.split_whitespace().nth(1))
-                    .unwrap_or("/");
+                let path = request.lines().next().and_then(|line| line.split_whitespace().nth(1)).unwrap_or("/");
                 let (status, body) = match path {
                     "/" => ("200 OK", FIXTURE_HOME),
                     "/second" => ("200 OK", FIXTURE_SECOND),
                     _ => ("404 Not Found", FIXTURE_MISSING),
                 };
-                let response = format!(
-                    "HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
+                let response =
+                    format!("HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
                 let _ = stream.write_all(response.as_bytes());
                 let _ = stream.flush();
             });
         }
     });
-    Fixture {
-        origin: format!("http://127.0.0.1:{port}"),
-    }
+    Fixture { origin: format!("http://127.0.0.1:{port}") }
 }
 
 struct Scratch(PathBuf);
@@ -103,14 +90,8 @@ impl Drop for Scratch {
 }
 
 fn scratch_dir() -> PathBuf {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_nanos())
-        .unwrap_or_default();
-    std::env::temp_dir().join(format!(
-        "browse-rowse-act-e2e-{}-{nanos}",
-        std::process::id()
-    ))
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_nanos()).unwrap_or_default();
+    std::env::temp_dir().join(format!("browse-rowse-act-e2e-{}-{nanos}", std::process::id()))
 }
 
 fn text_of(output: &ToolOutput) -> String {
@@ -125,21 +106,10 @@ fn text_of(output: &ToolOutput) -> String {
         .join("\n")
 }
 
-async fn relay_call(
-    relay: &Arc<Relay>,
-    name: &str,
-    arguments: Value,
-) -> anyhow::Result<ToolOutput> {
-    call_tool(
-        relay,
-        ToolCallRequest {
-            name: name.to_string(),
-            arguments,
-        },
-        None,
-    )
-    .await
-    .map_err(|(status, message)| anyhow!("the relay refused {name}: {status} {message}"))
+async fn relay_call(relay: &Arc<Relay>, name: &str, arguments: Value) -> anyhow::Result<ToolOutput> {
+    call_tool(relay, ToolCallRequest { name: name.to_string(), arguments }, None)
+        .await
+        .map_err(|(status, message)| anyhow!("the relay refused {name}: {status} {message}"))
 }
 
 async fn call_text(relay: &Arc<Relay>, name: &str, arguments: Value) -> anyhow::Result<String> {
@@ -162,10 +132,7 @@ async fn call_err(relay: &Arc<Relay>, name: &str, arguments: Value) -> anyhow::R
     match relay_call(relay, name, arguments).await {
         Ok(output) => {
             let text = text_of(&output);
-            ensure!(
-                output.is_error,
-                "{name} was expected to fail, but it returned: {text}"
-            );
+            ensure!(output.is_error, "{name} was expected to fail, but it returned: {text}");
             Ok(text)
         }
         Err(error) => Ok(error.to_string()),
@@ -173,12 +140,7 @@ async fn call_err(relay: &Arc<Relay>, name: &str, arguments: Value) -> anyhow::R
 }
 
 async fn eval_text(relay: &Arc<Relay>, tab: i64, expression: &str) -> anyhow::Result<String> {
-    let value = call_json(
-        relay,
-        "eval",
-        json!({ "tab": tab, "world": "main", "expression": expression }),
-    )
-    .await?;
+    let value = call_json(relay, "eval", json!({ "tab": tab, "world": "main", "expression": expression })).await?;
     // The eval tool wraps a scalar in {value}; navigate-style answers are already the value.
     let inner = value.get("value").cloned().unwrap_or(value);
     Ok(match inner {
@@ -200,28 +162,12 @@ fn node_by(nodes: &[Value], role: &str, name: &str, skip: usize) -> anyhow::Resu
 }
 
 fn record(spawned: &Mutex<Vec<i64>>, tab: i64) {
-    spawned
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .push(tab);
+    spawned.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).push(tab);
 }
 
-async fn scenario(
-    relay: &Arc<Relay>,
-    origin: &str,
-    spawned: &Mutex<Vec<i64>>,
-) -> anyhow::Result<()> {
-    let names: Vec<String> = relay
-        .tools
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .map(|tool| tool.spec().name)
-        .collect();
-    ensure!(
-        names.iter().any(|name| name == "act"),
-        "the relay must register act: {names:?}"
-    );
+async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>) -> anyhow::Result<()> {
+    let names: Vec<String> = relay.tools.read().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().map(|tool| tool.spec().name).collect();
+    ensure!(names.iter().any(|name| name == "act"), "the relay must register act: {names:?}");
 
     let spawn = call_json(
         relay,
@@ -234,24 +180,16 @@ async fn scenario(
         }),
     )
     .await?;
-    let tab = spawn["tab"]
-        .as_i64()
-        .context("spawn_raptor must return a numeric tab")?;
+    let tab = spawn["tab"].as_i64().context("spawn_raptor must return a numeric tab")?;
     record(spawned, tab);
 
     // Snapshot: two Same buttons, the Name field, the Color select, the far button.
-    let ax = call_json(
-        relay,
-        "ax_snapshot",
-        json!({ "tab": tab, "mode": "ax", "interactive": true }),
-    )
-    .await?;
+    let ax = call_json(relay, "ax_snapshot", json!({ "tab": tab, "mode": "ax", "interactive": true })).await?;
     let nodes = ax["nodes"].as_array().context("ax nodes")?.clone();
     let first_same = node_by(&nodes, "button", "Same", 0)?;
     let second_same = node_by(&nodes, "button", "Same", 1)?;
     ensure!(
-        first_same["backend_node_id"].as_i64() != second_same["backend_node_id"].as_i64()
-            && first_same["ref"] != second_same["ref"],
+        first_same["backend_node_id"].as_i64() != second_same["backend_node_id"].as_i64() && first_same["ref"] != second_same["ref"],
         "the two Same buttons are distinct nodes: {first_same} {second_same}"
     );
     let name_field = node_by(&nodes, "textbox", "Name", 0)?;
@@ -259,241 +197,78 @@ async fn scenario(
     let far_button = node_by(&nodes, "button", "Far", 0)?;
 
     // Click by ref hits the SECOND Same button (only its backend node can say so).
-    let clicked = call_json(
-        relay,
-        "act",
-        json!({ "tab": tab, "action": "click", "ref": second_same["ref"] }),
-    )
-    .await?;
-    ensure!(
-        clicked["ok"] == true && clicked["target"] == second_same["ref"],
-        "{clicked}"
-    );
-    ensure!(
-        clicked["backend_node_id"] == second_same["backend_node_id"],
-        "{clicked}"
-    );
+    let clicked = call_json(relay, "act", json!({ "tab": tab, "action": "click", "ref": second_same["ref"] })).await?;
+    ensure!(clicked["ok"] == true && clicked["target"] == second_same["ref"], "{clicked}");
+    ensure!(clicked["backend_node_id"] == second_same["backend_node_id"], "{clicked}");
     let out = eval_text(relay, tab, "out.textContent").await?;
-    ensure!(
-        out == "clicked-b2",
-        "act by ref clicked the second Same button: {out}"
-    );
+    ensure!(out == "clicked-b2", "act by ref clicked the second Same button: {out}");
 
     // Click by backend_node_id alone hits the first.
-    let clicked = call_json(
-        relay,
-        "act",
-        json!({ "tab": tab, "action": "click", "backend_node_id": first_same["backend_node_id"] }),
-    )
-    .await?;
-    ensure!(
-        clicked["backend_node_id"] == first_same["backend_node_id"],
-        "{clicked}"
-    );
+    let clicked = call_json(relay, "act", json!({ "tab": tab, "action": "click", "backend_node_id": first_same["backend_node_id"] })).await?;
+    ensure!(clicked["backend_node_id"] == first_same["backend_node_id"], "{clicked}");
     let out = eval_text(relay, tab, "out.textContent").await?;
-    ensure!(
-        out == "clicked-b1",
-        "act by backend_node_id clicked the first Same button: {out}"
-    );
+    ensure!(out == "clicked-b1", "act by backend_node_id clicked the first Same button: {out}");
 
     // Hover moves the pointer over the second button (its mouseover handler fires).
-    let hovered = call_json(
-        relay,
-        "act",
-        json!({ "tab": tab, "action": "hover", "ref": second_same["ref"] }),
-    )
-    .await?;
+    let hovered = call_json(relay, "act", json!({ "tab": tab, "action": "hover", "ref": second_same["ref"] })).await?;
     ensure!(hovered["hovered"] == second_same["ref"], "{hovered}");
     let out = eval_text(relay, tab, "out.textContent").await?;
-    ensure!(
-        out == "hover-b2",
-        "act hover reached the second Same button: {out}"
-    );
+    ensure!(out == "hover-b2", "act hover reached the second Same button: {out}");
 
     // fill replaces the field's value and never echoes it; type appends; press edits; focus lands.
-    let filled = call_text(
-        relay,
-        "act",
-        json!({ "tab": tab, "action": "fill", "ref": name_field["ref"], "text": "act-hello" }),
-    )
-    .await?;
-    ensure!(
-        !filled.contains("act-hello"),
-        "act fill must never echo typed text: {filled}"
-    );
-    ensure!(
-        eval_text(relay, tab, "document.getElementById('name').value").await? == "act-hello",
-        "act fill set the field"
-    );
-    call_json(
-        relay,
-        "act",
-        json!({ "tab": tab, "action": "type", "ref": name_field["ref"], "text": "!" }),
-    )
-    .await?;
-    ensure!(
-        eval_text(relay, tab, "document.getElementById('name').value").await? == "act-hello!",
-        "act type appended"
-    );
-    call_json(
-        relay,
-        "act",
-        json!({ "tab": tab, "action": "press", "ref": name_field["ref"], "key": "Backspace" }),
-    )
-    .await?;
-    ensure!(
-        eval_text(relay, tab, "document.getElementById('name').value").await? == "act-hello",
-        "act press edited the field"
-    );
-    eval_text(
-        relay,
-        tab,
-        "document.getElementById('name').blur(); 'blurred'",
-    )
-    .await?;
-    call_json(
-        relay,
-        "act",
-        json!({ "tab": tab, "action": "focus", "ref": name_field["ref"] }),
-    )
-    .await?;
-    ensure!(
-        eval_text(
-            relay,
-            tab,
-            "document.activeElement && document.activeElement.id"
-        )
-        .await?
-            == "name",
-        "act focus landed on the field"
-    );
+    let filled = call_text(relay, "act", json!({ "tab": tab, "action": "fill", "ref": name_field["ref"], "text": "act-hello" })).await?;
+    ensure!(!filled.contains("act-hello"), "act fill must never echo typed text: {filled}");
+    ensure!(eval_text(relay, tab, "document.getElementById('name').value").await? == "act-hello", "act fill set the field");
+    call_json(relay, "act", json!({ "tab": tab, "action": "type", "ref": name_field["ref"], "text": "!" })).await?;
+    ensure!(eval_text(relay, tab, "document.getElementById('name').value").await? == "act-hello!", "act type appended");
+    call_json(relay, "act", json!({ "tab": tab, "action": "press", "ref": name_field["ref"], "key": "Backspace" })).await?;
+    ensure!(eval_text(relay, tab, "document.getElementById('name').value").await? == "act-hello", "act press edited the field");
+    eval_text(relay, tab, "document.getElementById('name').blur(); 'blurred'").await?;
+    call_json(relay, "act", json!({ "tab": tab, "action": "focus", "ref": name_field["ref"] })).await?;
+    ensure!(eval_text(relay, tab, "document.activeElement && document.activeElement.id").await? == "name", "act focus landed on the field");
 
     // select by label; a missing option and a disabled option fail like the granular tool.
-    let selected = call_json(
-        relay,
-        "act",
-        json!({ "tab": tab, "action": "select", "ref": color_field["ref"], "values": ["Green"] }),
-    )
-    .await?;
+    let selected = call_json(relay, "act", json!({ "tab": tab, "action": "select", "ref": color_field["ref"], "values": ["Green"] })).await?;
     ensure!(selected["selected"] == json!(["g"]), "{selected}");
-    ensure!(
-        eval_text(relay, tab, "color.value").await? == "g",
-        "act select set the select"
-    );
-    let missing = call_err(
-        relay,
-        "act",
-        json!({ "tab": tab, "action": "select", "ref": color_field["ref"], "values": ["Purple"] }),
-    )
-    .await?;
-    ensure!(
-        missing.contains("No option matches") && missing.contains("Red"),
-        "{missing}"
-    );
-    let disabled = call_err(
-        relay,
-        "act",
-        json!({ "tab": tab, "action": "select", "ref": color_field["ref"], "value": "b" }),
-    )
-    .await?;
+    ensure!(eval_text(relay, tab, "color.value").await? == "g", "act select set the select");
+    let missing = call_err(relay, "act", json!({ "tab": tab, "action": "select", "ref": color_field["ref"], "values": ["Purple"] })).await?;
+    ensure!(missing.contains("No option matches") && missing.contains("Red"), "{missing}");
+    let disabled = call_err(relay, "act", json!({ "tab": tab, "action": "select", "ref": color_field["ref"], "value": "b" })).await?;
     ensure!(disabled.contains("The option is disabled"), "{disabled}");
 
     // scroll brings the far button into view; a click after it lands.
-    ensure!(
-        eval_text(relay, tab, "String(window.scrollY)").await? == "0",
-        "the page starts unscrolled"
-    );
-    let scrolled = call_json(
-        relay,
-        "act",
-        json!({ "tab": tab, "action": "scroll", "ref": far_button["ref"] }),
-    )
-    .await?;
-    ensure!(
-        scrolled["scrollY"].as_f64().is_some_and(|y| y > 0.0),
-        "{scrolled}"
-    );
-    ensure!(
-        eval_text(relay, tab, "String(Math.round(window.scrollY))")
-            .await?
-            .parse::<i64>()
-            .unwrap_or(0)
-            > 0,
-        "act scroll moved the page"
-    );
+    ensure!(eval_text(relay, tab, "String(window.scrollY)").await? == "0", "the page starts unscrolled");
+    let scrolled = call_json(relay, "act", json!({ "tab": tab, "action": "scroll", "ref": far_button["ref"] })).await?;
+    ensure!(scrolled["scrollY"].as_f64().is_some_and(|y| y > 0.0), "{scrolled}");
+    ensure!(eval_text(relay, tab, "String(Math.round(window.scrollY))").await?.parse::<i64>().unwrap_or(0) > 0, "act scroll moved the page");
     // The select onchange from before is still the last output; clicking Far overwrites it.
-    call_json(
-        relay,
-        "act",
-        json!({ "tab": tab, "action": "click", "ref": far_button["ref"] }),
-    )
-    .await?;
-    ensure!(
-        eval_text(relay, tab, "out.textContent").await? == "clicked-far",
-        "act clicked the far button after scrolling"
-    );
+    call_json(relay, "act", json!({ "tab": tab, "action": "click", "ref": far_button["ref"] })).await?;
+    ensure!(eval_text(relay, tab, "out.textContent").await? == "clicked-far", "act clicked the far button after scrolling");
 
     // Refusals: a selector is never accepted, an unknown ref fails, and neither sends input.
-    let refused = call_err(relay, "act", json!({ "tab": tab, "action": "click", "selector": "#b2", "backend_node_id": second_same["backend_node_id"] })).await?;
+    let refused =
+        call_err(relay, "act", json!({ "tab": tab, "action": "click", "selector": "#b2", "backend_node_id": second_same["backend_node_id"] })).await?;
     ensure!(refused.contains("selector"), "{refused}");
-    ensure!(
-        eval_text(relay, tab, "out.textContent").await? == "clicked-far",
-        "the refused selector act sent nothing"
-    );
-    let unknown = call_err(
-        relay,
-        "act",
-        json!({ "tab": tab, "action": "click", "ref": "e9999" }),
-    )
-    .await?;
+    ensure!(eval_text(relay, tab, "out.textContent").await? == "clicked-far", "the refused selector act sent nothing");
+    let unknown = call_err(relay, "act", json!({ "tab": tab, "action": "click", "ref": "e9999" })).await?;
     ensure!(unknown.contains("Unknown ax ref"), "{unknown}");
 
     // Detached node: removing #b1 retires its backend id for act (clear error, no crash, page untouched).
-    eval_text(
-        relay,
-        tab,
-        "document.getElementById('b1').remove(); 'removed'",
-    )
-    .await?;
-    let detached = call_err(
-        relay,
-        "act",
-        json!({ "tab": tab, "action": "click", "backend_node_id": first_same["backend_node_id"] }),
-    )
-    .await?;
+    eval_text(relay, tab, "document.getElementById('b1').remove(); 'removed'").await?;
+    let detached = call_err(relay, "act", json!({ "tab": tab, "action": "click", "backend_node_id": first_same["backend_node_id"] })).await?;
     ensure!(
-        detached.contains("stale")
-            || detached.contains("detached")
-            || detached.contains("no visible box"),
+        detached.contains("stale") || detached.contains("detached") || detached.contains("no visible box"),
         "a detached backend id fails clearly: {detached}"
     );
-    ensure!(
-        eval_text(relay, tab, "out.textContent").await? == "clicked-far",
-        "the detached act sent nothing"
-    );
+    ensure!(eval_text(relay, tab, "out.textContent").await? == "clicked-far", "the detached act sent nothing");
 
     // Navigation retires every ref from the old document.
-    call_json(
-        relay,
-        "navigate",
-        json!({ "tab": tab, "url": format!("{origin}/second") }),
-    )
-    .await?;
-    let stale = call_err(
-        relay,
-        "act",
-        json!({ "tab": tab, "action": "click", "ref": second_same["ref"] }),
-    )
-    .await?;
-    ensure!(
-        stale.contains("stale") || stale.contains("Unknown ax ref"),
-        "refs die with their document: {stale}"
-    );
+    call_json(relay, "navigate", json!({ "tab": tab, "url": format!("{origin}/second") })).await?;
+    let stale = call_err(relay, "act", json!({ "tab": tab, "action": "click", "ref": second_same["ref"] })).await?;
+    ensure!(stale.contains("stale") || stale.contains("Unknown ax ref"), "refs die with their document: {stale}");
     let fresh = call_json(relay, "ax_snapshot", json!({ "tab": tab, "mode": "ax" })).await?;
     ensure!(
-        fresh["nodes"]
-            .as_array()
-            .is_some_and(|nodes| nodes.iter().any(|node| node["role"] == "heading")),
+        fresh["nodes"].as_array().is_some_and(|nodes| nodes.iter().any(|node| node["role"] == "heading")),
         "a fresh snapshot works after navigation: {fresh}"
     );
 
@@ -509,21 +284,14 @@ fn raptor_processes() -> Vec<u32> {
         return found;
     };
     for entry in entries.flatten() {
-        let Some(pid) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse::<u32>().ok())
-        else {
+        let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else {
             continue;
         };
         let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
             continue;
         };
         let cmdline = String::from_utf8_lossy(&cmdline).replace('\0', " ");
-        if cmdline.contains("--remote-debugging-port=0")
-            && cmdline.contains("rowse-raptor-")
-            && !cmdline.contains("--type=")
-        {
+        if cmdline.contains("--remote-debugging-port=0") && cmdline.contains("rowse-raptor-") && !cmdline.contains("--type=") {
             found.push(pid);
         }
     }
@@ -538,17 +306,11 @@ fn raptor_processes() -> Vec<u32> {
 async fn wait_for_raptor_exit(before: &HashSet<u32>) {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
-        let leaked: Vec<u32> = raptor_processes()
-            .into_iter()
-            .filter(|pid| !before.contains(pid))
-            .collect();
+        let leaked: Vec<u32> = raptor_processes().into_iter().filter(|pid| !before.contains(pid)).collect();
         if leaked.is_empty() {
             return;
         }
-        assert!(
-            Instant::now() < deadline,
-            "Chrome processes from the test are still alive: {leaked:?}"
-        );
+        assert!(Instant::now() < deadline, "Chrome processes from the test are still alive: {leaked:?}");
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
@@ -570,33 +332,16 @@ async fn act_by_ref_and_backend_node_id_on_real_headless_chrome() {
     let mut tools = browse_relay::tools();
     tools.extend(browse_page::tools());
     tools.extend(browse_relay::rowse_tools());
-    let options = ServeOptions {
-        port: Some(0),
-        paths,
-        version: "0.0.0-test".into(),
-        firefox: None,
-        ..ServeOptions::default()
-    };
+    let options = ServeOptions { port: Some(0), paths, version: "0.0.0-test".into(), firefox: None, ..ServeOptions::default() };
     let handle = start(options, tools).await.expect("the test relay starts");
     let relay = handle.relay.clone();
     let spawned: Arc<Mutex<Vec<i64>>> = Arc::new(Mutex::new(Vec::new()));
 
     let outcome = tokio::time::timeout(SCENARIO_LIMIT, scenario(&relay, &origin, &spawned)).await;
 
-    let recorded: Vec<i64> = spawned
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .clone();
+    let recorded: Vec<i64> = spawned.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
     for tab in recorded {
-        let _ = call_tool(
-            &relay,
-            ToolCallRequest {
-                name: "destroy_raptor".into(),
-                arguments: json!({ "tab": tab }),
-            },
-            None,
-        )
-        .await;
+        let _ = call_tool(&relay, ToolCallRequest { name: "destroy_raptor".into(), arguments: json!({ "tab": tab }) }, None).await;
     }
     handle.stop();
     handle.wait().await;
@@ -605,9 +350,6 @@ async fn act_by_ref_and_backend_node_id_on_real_headless_chrome() {
     match outcome {
         Ok(Ok(())) => {}
         Ok(Err(error)) => panic!("{error:#}"),
-        Err(_) => panic!(
-            "the act E2E scenario didn't finish within {} s",
-            SCENARIO_LIMIT.as_secs()
-        ),
+        Err(_) => panic!("the act E2E scenario didn't finish within {} s", SCENARIO_LIMIT.as_secs()),
     }
 }

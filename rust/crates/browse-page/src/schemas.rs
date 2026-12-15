@@ -15,7 +15,10 @@ fn tab_prop() -> Value {
 
 fn target_props(mut props: Map<String, Value>) -> Map<String, Value> {
     props.insert("ref".into(), json!({ "type": "string", "description": "Snapshot ref, e.g. \"e12\"." }));
-    props.insert("selector".into(), json!({ "type": "string", "description": "CSS or Playwright selector, used when there is no ref. Must match exactly one element." }));
+    props.insert(
+        "selector".into(),
+        json!({ "type": "string", "description": "CSS or Playwright selector, used when there is no ref. Must match exactly one element." }),
+    );
     props.insert("tab".into(), tab_prop());
     props
 }
@@ -249,7 +252,9 @@ pub(crate) fn output_schema(name: &str) -> Option<Value> {
         "eval" => return Some(eval_output_schema()),
         "navigate" => browse_core::output_schema(with(json!({ "tab": tab, "note": string() })), &["tab", "url"]),
         "click" => browse_core::output_schema(with(json!({ "clicked": string() })), &[]),
-        "fill" => browse_core::output_schema(with(json!({ "filled": { "type": "array", "items": { "type": "object" } }, "submitted": { "type": "boolean" } })), &[]),
+        "fill" => {
+            browse_core::output_schema(with(json!({ "filled": { "type": "array", "items": { "type": "object" } }, "submitted": { "type": "boolean" } })), &[])
+        }
         "fill_secret" => browse_core::output_schema(with(json!({ "ref": string(), "target": string(), "filled": string() })), &["filled"]),
         "type" => browse_core::output_schema(with(json!({ "target": string(), "typed": { "type": "integer" } })), &[]),
         "press" => browse_core::output_schema(with(json!({ "pressed": { "type": "array", "items": string() }, "target": string() })), &[]),
@@ -257,11 +262,19 @@ pub(crate) fn output_schema(name: &str) -> Option<Value> {
         "hover" => browse_core::output_schema(with(json!({ "hovered": string() })), &[]),
         "drag" => browse_core::output_schema(with(json!({ "from": {}, "to": {}, "html5": { "type": "boolean" } })), &[]),
         "scroll" => browse_core::output_schema(
-            with(json!({ "scrollY": { "type": "number" }, "scrollHeight": { "type": "number" }, "viewportHeight": { "type": "number" }, "atBottom": { "type": "boolean" }, "target": string() })),
+            with(
+                json!({ "scrollY": { "type": "number" }, "scrollHeight": { "type": "number" }, "viewportHeight": { "type": "number" }, "atBottom": { "type": "boolean" }, "target": string() }),
+            ),
             &[],
         ),
-        "wait_for" => browse_core::output_schema(json!({ "ok": { "type": "boolean" }, "waitedFor": string(), "waitedMs": { "type": "integer" }, "url": string(), "dialog": { "type": "object" } }), &["ok"]),
-        "dialog" => browse_core::output_schema(json!({ "dialog": { "description": "The open dialog (type, message), or null" }, "handled": {}, "autoPolicy": string() }), &[]),
+        "wait_for" => browse_core::output_schema(
+            json!({ "ok": { "type": "boolean" }, "waitedFor": string(), "waitedMs": { "type": "integer" }, "url": string(), "dialog": { "type": "object" } }),
+            &["ok"],
+        ),
+        "dialog" => browse_core::output_schema(
+            json!({ "dialog": { "description": "The open dialog (type, message), or null" }, "handled": {}, "autoPolicy": string() }),
+            &[],
+        ),
         "upload" => browse_core::output_schema(with(json!({ "target": string(), "files": { "type": "array" } })), &[]),
         "emulate" => browse_core::output_schema(json!({ "applied": { "type": "object" }, "note": string() }), &["applied"]),
         "hitl" => browse_core::output_schema(

@@ -244,10 +244,7 @@ fn validate_request(request: &FillRequest<'_>) -> Result<(), FillError> {
     {
         return Err(FillError::InvalidRequest("secret_ref"));
     }
-    if !request.origin.starts_with("https://")
-        || request.origin.len() > 256
-        || request.origin.chars().any(|ch| ch.is_control() || ch.is_whitespace())
-    {
+    if !request.origin.starts_with("https://") || request.origin.len() > 256 || request.origin.chars().any(|ch| ch.is_control() || ch.is_whitespace()) {
         return Err(FillError::OriginNotHttps);
     }
     Ok(())

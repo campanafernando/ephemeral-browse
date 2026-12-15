@@ -33,7 +33,8 @@ pub fn pinned() -> bool {
 }
 
 pub fn read_relay_state(paths: &Paths, configured: u16) -> Option<RelayState> {
-    paths::read_json::<RelayState>(&paths.relay_state(configured)).filter(|s| s.configured_port == configured && s.port > 0 && s.pid > 0 && !s.instance_id.is_empty())
+    paths::read_json::<RelayState>(&paths.relay_state(configured))
+        .filter(|s| s.configured_port == configured && s.port > 0 && s.pid > 0 && !s.instance_id.is_empty())
 }
 
 pub fn write_relay_state(paths: &Paths, state: &RelayState) -> std::io::Result<()> {
@@ -106,14 +107,16 @@ pub async fn choose_port(paths: &Paths, configured: u16, pinned: bool, host: IpA
     }
     let timeout = Duration::from_millis(500);
     if let Some(state) = read_relay_state(paths, configured).filter(|s| browse_core::sys::process_alive(s.pid))
-        && crate::client::version(state.port, timeout).await.is_some_and(|v| v["instanceId"] == state.instance_id.as_str()) {
-            return Err(in_use(host, state.port));
-        }
+        && crate::client::version(state.port, timeout).await.is_some_and(|v| v["instanceId"] == state.instance_id.as_str())
+    {
+        return Err(in_use(host, state.port));
+    }
     if !host.is_loopback()
         && let Some(last) = read_last_port(paths, configured)
-            && can_listen(host, last).await {
-                return Ok(last);
-            }
+        && can_listen(host, last).await
+    {
+        return Ok(last);
+    }
     let mut ports = candidates.unwrap_or_else(|| std::iter::once(configured).chain(FALLBACK_PORTS).collect());
     ports.dedup();
     for port in &ports {

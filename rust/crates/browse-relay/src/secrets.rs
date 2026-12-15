@@ -29,9 +29,10 @@ pub fn relay_token(paths: &Paths) -> anyhow::Result<String> {
         {
             use std::os::unix::fs::PermissionsExt;
             if let Ok(meta) = std::fs::metadata(file)
-                && meta.permissions().mode() & 0o077 != 0 {
-                    let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600));
-                }
+                && meta.permissions().mode() & 0o077 != 0
+            {
+                let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600));
+            }
         }
         std::fs::read_to_string(file).ok().map(|text| text.trim().to_string())
     };

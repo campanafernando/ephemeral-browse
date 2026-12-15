@@ -219,7 +219,16 @@ impl TabCdp {
         let attached = connection.send("Target.attachToTarget", json!({ "targetId": target, "flatten": true }), None).await.unwrap();
         let session = attached["sessionId"].as_str().unwrap().to_string();
         let (events, _) = broadcast::channel(4096);
-        let tab = Arc::new(TabCdp { connection: connection.clone(), session: session.clone(), target, events, sent: Mutex::new(Vec::new()), calls: Mutex::new(Vec::new()), refusing: Mutex::new(HashSet::new()), rewrite_files: Mutex::new(None) });
+        let tab = Arc::new(TabCdp {
+            connection: connection.clone(),
+            session: session.clone(),
+            target,
+            events,
+            sent: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
+            refusing: Mutex::new(HashSet::new()),
+            rewrite_files: Mutex::new(None),
+        });
         let mut rx = connection.events.subscribe();
         let forward = tab.events.clone();
         let root = session.clone();
@@ -283,12 +292,15 @@ impl Cdp for TabCdp {
             return Err(CdpError::Protocol(format!("{method}: Not allowed")));
         }
         if method == "DOM.setFileInputFiles"
-            && let Some((path, keep_sentinel)) = self.rewrite_files.lock().unwrap().clone() {
-                let sentinel = params["files"][0].as_str().is_some_and(|file| std::path::Path::new(file).file_name().is_some_and(|name| name == std::ffi::OsStr::new("sentinel")));
-                if !(keep_sentinel && sentinel) {
-                    params["files"] = json!([path]);
-                }
+            && let Some((path, keep_sentinel)) = self.rewrite_files.lock().unwrap().clone()
+        {
+            let sentinel = params["files"][0]
+                .as_str()
+                .is_some_and(|file| std::path::Path::new(file).file_name().is_some_and(|name| name == std::ffi::OsStr::new("sentinel")));
+            if !(keep_sentinel && sentinel) {
+                params["files"] = json!([path]);
             }
+        }
         let session = session_id.unwrap_or(&self.session);
         self.calls.lock().unwrap().push((method.to_string(), session.to_string(), params.clone()));
         self.connection.send(method, params, Some(session)).await.map_err(CdpError::Protocol)
@@ -298,8 +310,6 @@ impl Cdp for TabCdp {
         self.events.subscribe()
     }
 }
-
-
 
 pub struct Harness {
     pub chrome: Chrome,
@@ -392,7 +402,15 @@ impl Harness {
 }
 
 pub fn text_of(output: &ToolOutput) -> String {
-    output.content.iter().filter_map(|c| match c { browse_core::Content::Text { text } => Some(text.clone()), _ => None }).collect::<Vec<_>>().join("\n")
+    output
+        .content
+        .iter()
+        .filter_map(|c| match c {
+            browse_core::Content::Text { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Serves registered pages on 127.0.0.1; `localhost` on the same port is a different site.
@@ -427,7 +445,8 @@ impl Server {
                     if let Some(ms) = path.strip_prefix("/__slow/") {
                         tokio::time::sleep(std::time::Duration::from_millis(ms.parse().unwrap_or(0))).await;
                         let body = "<!doctype html><title>Slow</title>slow";
-                        let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                        let response =
+                            format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                         let _ = stream.write_all(response.as_bytes()).await;
                         let _ = stream.shutdown().await;
                         return;
@@ -442,7 +461,11 @@ impl Server {
                     }
                     let body = pages.lock().unwrap().get(&path).cloned();
                     let response = match body {
-                        Some(body) => format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body),
+                        Some(body) => format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        ),
                         None => "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found".to_string(),
                     };
                     let _ = stream.write_all(response.as_bytes()).await;

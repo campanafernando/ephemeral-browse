@@ -27,15 +27,21 @@ use ureq::tls::{RootCerts, TlsConfig};
 
 pub use crate::method::{Global, Install, Manager, dist_tag, install};
 use crate::method::{PACKAGE, Runner};
-use crate::relay_api::paths;
 use crate::protocol::{self, Decision};
+use crate::relay_api::paths;
 use crate::{VERSION, session};
 
 const HOUR: Duration = Duration::from_secs(3600);
 
 /// The release service's name for this build's platform.
 pub fn target() -> String {
-    let os = if cfg!(target_os = "macos") { "macos" } else if cfg!(windows) { "windows" } else { "linux" };
+    let os = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(windows) {
+        "windows"
+    } else {
+        "linux"
+    };
     let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
     format!("{os}-{arch}{}", if cfg!(target_env = "musl") { "-musl" } else { "" })
 }
@@ -77,9 +83,10 @@ impl Mode {
 
 /// OPENCODE_BROWSER_AUTO_UPDATE (or OPENCODE_BROWSER_UPDATE_CHECK=0) fixes the mode over the stored one.
 pub fn override_mode() -> Option<Mode> {
-    std::env::var("OPENCODE_BROWSER_AUTO_UPDATE").ok().and_then(|v| Mode::parse(&v)).or_else(|| {
-        (std::env::var("OPENCODE_BROWSER_UPDATE_CHECK").as_deref() == Ok("0")).then_some(Mode::Off)
-    })
+    std::env::var("OPENCODE_BROWSER_AUTO_UPDATE")
+        .ok()
+        .and_then(|v| Mode::parse(&v))
+        .or_else(|| (std::env::var("OPENCODE_BROWSER_UPDATE_CHECK").as_deref() == Ok("0")).then_some(Mode::Off))
 }
 
 pub fn stored_mode() -> Mode {
@@ -220,10 +227,7 @@ pub enum Check {
 }
 
 fn service() -> Option<String> {
-    std::env::var("OPENCODE_BROWSER_RELEASE_SERVICE")
-        .ok()
-        .map(|s| s.trim().trim_end_matches('/').to_owned())
-        .filter(|s| !s.is_empty())
+    std::env::var("OPENCODE_BROWSER_RELEASE_SERVICE").ok().map(|s| s.trim().trim_end_matches('/').to_owned()).filter(|s| !s.is_empty())
 }
 
 /// The client every update request uses: this install's User-Agent, `timeout`, and the given roots. The platform
@@ -245,10 +249,7 @@ fn agent(kind: Kind, timeout: Duration, roots: RootCerts) -> ureq::Agent {
 fn should_fall_back(error: &ureq::Error) -> bool {
     match error {
         ureq::Error::Rustls(_) | ureq::Error::Tls(_) => true,
-        ureq::Error::Io(error) => matches!(
-            error.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()),
-            Some(rustls::Error::InvalidCertificate(_))
-        ),
+        ureq::Error::Io(error) => matches!(error.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()), Some(rustls::Error::InvalidCertificate(_))),
         _ => false,
     }
 }
@@ -305,7 +306,9 @@ pub fn check(install: &Install) -> anyhow::Result<Check> {
         Decision::Reject(reason) => bail!("the release manifest doesn't fit this install ({reason})"),
         Decision::None("up_to_date") => Check::UpToDate(version()),
         Decision::None(_) => Check::Deferred(version()),
-        Decision::Install { version, target, .. } => Check::Available(Release { version, file: Some(ReleaseFile { url: target.url, size: target.size, sha256: target.sha256 }) }),
+        Decision::Install { version, target, .. } => {
+            Check::Available(Release { version, file: Some(ReleaseFile { url: target.url, size: target.size, sha256: target.sha256 }) })
+        }
         Decision::Notify { version, .. } => Check::Available(Release { version, file: None }),
     })
 }
@@ -442,7 +445,9 @@ pub enum Installed {
 /// yarn's "Couldn't find any versions", pnpm's ERR_PNPM_NO_MATCHING_VERSION. A release is on the service a few minutes
 /// before npm, so this is a wait, not a failure.
 fn not_published(text: &str) -> bool {
-    ["ETARGET", "No matching version", "No version matching", "Couldn't find any versions", "ERR_PNPM_NO_MATCHING_VERSION"].iter().any(|needle| text.contains(needle))
+    ["ETARGET", "No matching version", "No version matching", "Couldn't find any versions", "ERR_PNPM_NO_MATCHING_VERSION"]
+        .iter()
+        .any(|needle| text.contains(needle))
 }
 
 /// Installs @ephemeral/rowser@<version> into this global install with its package manager.
@@ -655,7 +660,11 @@ pub fn command(args: &[String]) -> anyhow::Result<()> {
                 Ok(Check::UpToDate(_)) => println!("rowser {VERSION} is up to date."),
                 Err(error) => println!("! couldn't check for a release: {error:#}"),
             }
-            println!("For automatic updates run `{} install` once (the self-updating binary), or install it globally: `{}`.", runner.run(tag), runner.global_words(tag));
+            println!(
+                "For automatic updates run `{} install` once (the self-updating binary), or install it globally: `{}`.",
+                runner.run(tag),
+                runner.global_words(tag)
+            );
             return Ok(());
         }
         Install::Other => {
@@ -684,7 +693,10 @@ pub fn command(args: &[String]) -> anyhow::Result<()> {
         Check::Available(release) => {
             let binary = match binary {
                 Some(binary) => binary,
-                None => bail!("this rowser is a checkout build ({}); rebuild it, or run `rowser install` for the self-updating binary", crate::relay::current_exe()?.display()),
+                None => bail!(
+                    "this rowser is a checkout build ({}); rebuild it, or run `rowser install` for the self-updating binary",
+                    crate::relay::current_exe()?.display()
+                ),
             };
             println!("Downloading rowser {}…", release.version);
             install_binary(&release, &binary)?;
@@ -854,12 +866,8 @@ impl Updater {
         let executable = install.executable();
         let updates = matches!(install, Install::Binary(_) | Install::Global(_)) && executable.is_some();
         let started = executable.as_deref().and_then(fingerprint);
-        let interval = std::env::var("OPENCODE_BROWSER_AUTO_UPDATE_INTERVAL_MS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .map(Duration::from_millis)
-            .unwrap_or(HOUR)
-            .min(HOUR);
+        let interval =
+            std::env::var("OPENCODE_BROWSER_AUTO_UPDATE_INTERVAL_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(HOUR).min(HOUR);
         let installing = Arc::new(AtomicBool::new(false));
         let worker = Worker { install: install.clone(), updates, interval, idle, installing: installing.clone(), checked: None, failed: None };
         Some((Updater { install, updates, started, seen: None, installing }, worker))
@@ -984,7 +992,15 @@ impl Worker {
 /// The wait before trying the same package version again: npm's registry can need a few minutes to have a release the
 /// release service already has.
 fn retry_delay(attempts: u64) -> Duration {
-    Duration::from_secs(60 * if attempts <= 1 { 15 } else if attempts == 2 { 60 } else { 240 })
+    Duration::from_secs(
+        60 * if attempts <= 1 {
+            15
+        } else if attempts == 2 {
+            60
+        } else {
+            240
+        },
+    )
 }
 
 /// The package manager doesn't have `version` yet: retry on the same backoff as a failure, but don't record it as one
@@ -1029,7 +1045,9 @@ fn record_check(found: Option<&str>) -> anyhow::Result<()> {
 /// A failed install of `version`, as the options page shows it (auto-update.json `lastError`).
 fn record_failure(version: &str, error: &anyhow::Error) {
     let state = state();
-    let previous = (state.pointer("/lastError/version").and_then(Value::as_str) == Some(version)).then(|| state.pointer("/lastError/attempts").and_then(Value::as_u64)).flatten();
+    let previous = (state.pointer("/lastError/version").and_then(Value::as_str) == Some(version))
+        .then(|| state.pointer("/lastError/attempts").and_then(Value::as_u64))
+        .flatten();
     let at = now_iso();
     let _ = update_state(|s| s["lastError"] = json!({ "message": format!("{error:#}"), "version": version, "at": at, "attempts": previous.unwrap_or(0) + 1 }));
 }
@@ -1078,7 +1096,14 @@ mod tests {
 
     #[test]
     fn checks_name_the_install_kind_in_the_user_agent() {
-        let global = |manager| Install::Global(Global { package: "/x/@ephemeral/rowser".into(), platform: "rowser-linux-x64".into(), manager, launcher: crate::method::Launcher::default() });
+        let global = |manager| {
+            Install::Global(Global {
+                package: "/x/@ephemeral/rowser".into(),
+                platform: "rowser-linux-x64".into(),
+                manager,
+                launcher: crate::method::Launcher::default(),
+            })
+        };
         let table = [
             (Install::Binary("/b".into()), "binary"),
             (global(Manager::Npm { prefix: "/p".into() }), "npm"),
@@ -1095,11 +1120,8 @@ mod tests {
         ];
         for (install, kind) in table {
             let channel = super::channel();
-            let expected = if kind == "cli" {
-                format!("rowser/{channel}/{}/cli", super::VERSION)
-            } else {
-                format!("rowser/{channel}/{}/cli/{kind}", super::VERSION)
-            };
+            let expected =
+                if kind == "cli" { format!("rowser/{channel}/{}/cli", super::VERSION) } else { format!("rowser/{channel}/{}/cli/{kind}", super::VERSION) };
             assert_eq!(Kind::of(&install).user_agent(), expected, "{}", install.name());
         }
     }
@@ -1140,10 +1162,7 @@ mod tests {
     #[test]
     fn a_failed_check_is_read_from_the_state() {
         let state = serde_json::json!({ "failed": "couldn't get https://release.example/rowser/cli/stable.json: invalid peer certificate: UnknownIssuer" });
-        assert_eq!(
-            super::check_failure(&state),
-            Some("couldn't get https://release.example/rowser/cli/stable.json: invalid peer certificate: UnknownIssuer")
-        );
+        assert_eq!(super::check_failure(&state), Some("couldn't get https://release.example/rowser/cli/stable.json: invalid peer certificate: UnknownIssuer"));
         assert_eq!(super::check_failure(&serde_json::json!({ "lastError": { "message": "npm failed" } })), None);
     }
 
@@ -1156,7 +1175,12 @@ mod tests {
         assert!(super::Updater::new_configured(Install::Binary("/b".into()), idle(), false).is_none(), "no release service configured: no updater thread");
         let (mut other, worker) = super::Updater::new_configured(Install::Other, idle(), true).unwrap();
         assert!(!worker.updates && other.replacement().is_none());
-        let lost = Install::Global(Global { package: "/nowhere/@ephemeral/rowser".into(), platform: "rowser-linux-x64".into(), manager: Manager::Npm { prefix: "/nowhere".into() }, launcher: crate::method::Launcher::default() });
+        let lost = Install::Global(Global {
+            package: "/nowhere/@ephemeral/rowser".into(),
+            platform: "rowser-linux-x64".into(),
+            manager: Manager::Npm { prefix: "/nowhere".into() },
+            launcher: crate::method::Launcher::default(),
+        });
         assert!(lost.executable().is_none());
         let (mut updater, worker) = super::Updater::new_configured(lost, idle(), true).unwrap();
         assert!(!worker.updates, "no executable: check only");

@@ -4,9 +4,7 @@
 use async_trait::async_trait;
 use base64::Engine;
 use browse_core::image::image_size;
-use browse_core::{
-    Content, ImageFormat, Rect, Screenshot, ScreenshotArea, TabDriver, TabId, Tool, ToolContext, ToolOutput, ToolSpec,
-};
+use browse_core::{Content, ImageFormat, Rect, Screenshot, ScreenshotArea, TabDriver, TabId, Tool, ToolContext, ToolOutput, ToolSpec};
 use serde_json::{Value, json};
 
 use crate::page;
@@ -24,7 +22,10 @@ enum Region {
     /// Viewport CSS pixels.
     Clip(f64, f64, f64, f64),
     /// A snapshot ref or a selector, resolved like the page tools resolve them.
-    Element { reference: Option<String>, selector: Option<String> },
+    Element {
+        reference: Option<String>,
+        selector: Option<String>,
+    },
 }
 
 struct Shot {
@@ -43,7 +44,6 @@ struct Shot {
 const MAX_INLINE_SIDE: f64 = 8_000.0;
 /// Longest side of a saved image; Chrome can't capture larger surfaces.
 const MAX_SAVED_SIDE: f64 = 16_384.0;
-
 
 fn region(args: &Value) -> anyhow::Result<Region> {
     let full_page = arg_bool(args, "fullPage")?.unwrap_or(false);
@@ -64,9 +64,7 @@ fn region(args: &Value) -> anyhow::Result<Region> {
         (false, false, None) => Ok(Region::Viewport),
         (true, false, None) => Ok(Region::FullPage),
         (false, true, None) if reference.is_some() && selector.is_some() => bail_user!("use either ref or selector, not both"),
-        (false, true, None) => {
-            Ok(Region::Element { reference: reference.map(str::to_string), selector: selector.map(str::to_string) })
-        }
+        (false, true, None) => Ok(Region::Element { reference: reference.map(str::to_string), selector: selector.map(str::to_string) }),
         (false, false, Some((x, y, w, h))) => Ok(Region::Clip(x, y, w, h)),
         _ => bail_user!("use only one of fullPage, ref/selector and clip"),
     }
@@ -100,15 +98,10 @@ async fn resolve(ctx: &ToolContext, args: &Value, region: Region) -> anyhow::Res
     match region {
         Region::Element { reference, selector } => {
             let timeout = Duration::from_millis(arg_int(args, "timeoutMs", 0, 60_000)?.unwrap_or(5_000) as u64);
-            let (page, element, _) =
-                browse_page::resolve_element(ctx, target_tab(args)?, reference.as_deref(), selector.as_deref(), timeout).await?;
+            let (page, element, _) = browse_page::resolve_element(ctx, target_tab(args)?, reference.as_deref(), selector.as_deref(), timeout).await?;
             let mut rect = page.element_rect_in_page(&element).await?;
             let viewport = page::viewport(page.driver().as_ref()).await?;
-            if outside(&viewport, rect)
-                && rect.2 <= viewport.width
-                && rect.3 <= viewport.height
-                && page.scroll_element_into_view(&element).await.is_ok()
-            {
+            if outside(&viewport, rect) && rect.2 <= viewport.width && rect.3 <= viewport.height && page.scroll_element_into_view(&element).await.is_ok() {
                 rect = page.element_rect_in_page(&element).await?;
             }
             let (x, y, w, h) = rect;
@@ -124,26 +117,14 @@ async fn resolve(ctx: &ToolContext, args: &Value, region: Region) -> anyhow::Res
 /// Captures `region`. Clips inside the viewport are taken as they are on screen; only full pages and clips that reach
 /// beyond the viewport use captureBeyondViewport. Captures whose longest side would exceed `max_side` image pixels are
 /// scaled down; ones the browser can't take in one piece are taken in tiles and returned as PNG.
-async fn capture(
-    driver: &dyn TabDriver,
-    region: &Region,
-    format: Format,
-    quality: Option<i64>,
-    css_scale: bool,
-    max_side: f64,
-) -> anyhow::Result<Shot> {
+async fn capture(driver: &dyn TabDriver, region: &Region, format: Format, quality: Option<i64>, css_scale: bool, max_side: f64) -> anyhow::Result<Shot> {
     let viewport = page::viewport(driver).await?;
     let dpr = viewport.device_pixel_ratio;
     // Regions are in CSS pixels; the clip is in device-independent pixels, which page zoom makes larger.
     let zoom = viewport.page_zoom;
     let mut clip_scale = if css_scale { 1.0 / (dpr * zoom) } else { 1.0 };
     // The viewport's own clip keeps its size, so screenshot_diff baselines of the same viewport still match.
-    let viewport_rect = (
-        (viewport.page_x * zoom).round(),
-        (viewport.page_y * zoom).round(),
-        (viewport.width * zoom).round(),
-        (viewport.height * zoom).round(),
-    );
+    let viewport_rect = ((viewport.page_x * zoom).round(), (viewport.page_y * zoom).round(), (viewport.width * zoom).round(), (viewport.height * zoom).round());
     let (x, y, width, height, beyond) = match region {
         Region::Viewport => (viewport_rect.0, viewport_rect.1, viewport_rect.2, viewport_rect.3, false),
         Region::FullPage => {
@@ -182,10 +163,7 @@ async fn capture(
     let shot = Screenshot {
         format,
         quality: (format != Format::Png).then(|| quality.unwrap_or(80)),
-        area: ScreenshotArea::Clip {
-            rect: Rect { x, y, width, height },
-            beyond_viewport: beyond,
-        },
+        area: ScreenshotArea::Clip { rect: Rect { x, y, width, height }, beyond_viewport: beyond },
         scale: clip_scale,
     };
     let image = driver.screenshot(shot).await?;
@@ -193,14 +171,7 @@ async fn capture(
         note = Some(note.map_or(driver_note.clone(), |existing| format!("{existing}; {driver_note}")));
     }
     let (image_width, image_height) = image_size(&image.bytes).ok_or_else(|| anyhow::anyhow!("browser returned an unreadable image"))?;
-    Ok(Shot {
-        bytes: image.bytes,
-        format: image.format,
-        width: image_width,
-        height: image_height,
-        scale: image_width as f64 * zoom / width,
-        note,
-    })
+    Ok(Shot { bytes: image.bytes, format: image.format, width: image_width, height: image_height, scale: image_width as f64 * zoom / width, note })
 }
 
 fn image_content(bytes: &[u8], mime: &str) -> Content {
@@ -299,8 +270,7 @@ impl Tool for ScreenshotTool {
                     let value = page::evaluate(driver.as_ref(), &labels::script(max)).await?;
                     Ok(Some(serde_json::from_value::<labels::Found>(value)?.labels))
                 };
-                let (found, mut shot) =
-                    tokio::try_join!(find_labels, capture(driver.as_ref(), &region, format, quality, css_scale, max_side))?;
+                let (found, mut shot) = tokio::try_join!(find_labels, capture(driver.as_ref(), &region, format, quality, css_scale, max_side))?;
                 if let Some(found_labels) = found.clone() {
                     let bytes = std::mem::take(&mut shot.bytes);
                     let scale = shot.scale;
@@ -498,10 +468,7 @@ mod tests {
     fn fake() -> std::sync::Arc<FakeCdp> {
         let cdp = FakeCdp::new();
         let image = crate::pixeldiff::Rgba { width: 1, height: 1, data: vec![0, 0, 0, 255] };
-        cdp.reply(
-            "Page.captureScreenshot",
-            json!({ "data": base64::engine::general_purpose::STANDARD.encode(crate::pixeldiff::encode_png(&image).unwrap()) }),
-        );
+        cdp.reply("Page.captureScreenshot", json!({ "data": base64::engine::general_purpose::STANDARD.encode(crate::pixeldiff::encode_png(&image).unwrap()) }));
         cdp
     }
 
@@ -545,14 +512,9 @@ mod tests {
 
     /// A fake capture surface of `width`x`height` device pixels whose pixels carry their own coordinates.
     fn surface(cdp: &FakeCdp, width: u32, height: u32) {
-        let data = (0..height)
-            .flat_map(|y| (0..width).flat_map(move |x| [x as u8, y as u8, ((x >> 8) | ((y >> 8) << 4)) as u8, 255]))
-            .collect();
+        let data = (0..height).flat_map(|y| (0..width).flat_map(move |x| [x as u8, y as u8, ((x >> 8) | ((y >> 8) << 4)) as u8, 255])).collect();
         let image = crate::pixeldiff::Rgba { width, height, data };
-        cdp.reply(
-            "Page.captureScreenshot",
-            json!({ "data": base64::engine::general_purpose::STANDARD.encode(crate::pixeldiff::encode_png(&image).unwrap()) }),
-        );
+        cdp.reply("Page.captureScreenshot", json!({ "data": base64::engine::general_purpose::STANDARD.encode(crate::pixeldiff::encode_png(&image).unwrap()) }));
     }
 
     /// Where on the surface the shot's top-left pixel came from.

@@ -68,7 +68,11 @@ fn slot(spec: &ToolSpec, arguments: &Map<String, Value>, value: &str) -> Option<
         return Some("ref".into());
     }
     // A word naming one of an enum option's values (`rowser tabs close`) fills that option.
-    if let Some(key) = properties.iter().find(|(key, schema)| open(key) && schema["enum"].as_array().is_some_and(|values| values.iter().any(|v| v == value))).map(|(key, _)| key.clone()) {
+    if let Some(key) = properties
+        .iter()
+        .find(|(key, schema)| open(key) && schema["enum"].as_array().is_some_and(|values| values.iter().any(|v| v == value)))
+        .map(|(key, _)| key.clone())
+    {
         return Some(key);
     }
     // A required enum takes a free word so its own error says what it accepts (`console 12 strat`). The PRIMARY
@@ -310,11 +314,7 @@ fn parse(spec: &ToolSpec, args: &[String]) -> anyhow::Result<ParseResult> {
                 let schema = &properties[&key];
                 let boolean = kinds(schema) == ["boolean"];
                 // A boolean takes no value, but people write `--keepVisible true`: take a literal word as its value.
-                let literal = if boolean && inline.is_none() {
-                    args.get(i).filter(|next| matches!(next.as_str(), "true" | "false")).cloned()
-                } else {
-                    None
-                };
+                let literal = if boolean && inline.is_none() { args.get(i).filter(|next| matches!(next.as_str(), "true" | "false")).cloned() } else { None };
                 let value = match inline {
                     Some(raw) => coerce(flag, schema, raw)?,
                     None if boolean => match literal {

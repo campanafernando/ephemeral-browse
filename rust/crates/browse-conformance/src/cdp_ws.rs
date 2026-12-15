@@ -11,9 +11,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use browse_cdp::{Cdp, CdpError, CdpEvent, CdpTabDriver};
-use browse_core::{
-    BrowserDriver, BrowserEvent, CloseReason, DriverError, DriverInfo, DriverResult, TabDriver, TabOptions, TargetId,
-};
+use browse_core::{BrowserDriver, BrowserEvent, CloseReason, DriverError, DriverInfo, DriverResult, TabDriver, TabOptions, TargetId};
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, oneshot};
@@ -38,12 +36,9 @@ pub struct WsConnection {
 impl WsConnection {
     pub async fn connect(url: &str, closed_error: fn() -> CdpError) -> anyhow::Result<Arc<WsConnection>> {
         let config = WebSocketConfig::default().max_message_size(Some(512 << 20)).max_frame_size(Some(512 << 20));
-        let (socket, _) = tokio::time::timeout(
-            Duration::from_secs(10),
-            tokio_tungstenite::connect_async_with_config(url, Some(config), true),
-        )
-        .await
-        .map_err(|_| anyhow::anyhow!("connecting to {url} timed out"))??;
+        let (socket, _) = tokio::time::timeout(Duration::from_secs(10), tokio_tungstenite::connect_async_with_config(url, Some(config), true))
+            .await
+            .map_err(|_| anyhow::anyhow!("connecting to {url} timed out"))??;
         let (mut write, mut read) = socket.split();
         let (out, mut rx) = mpsc::unbounded_channel::<Message>();
         let (events, _) = broadcast::channel(8192);
@@ -87,9 +82,7 @@ impl WsConnection {
         if let Some(id) = value.get("id").and_then(Value::as_i64) {
             let Some(tx) = self.pending.lock().unwrap().remove(&id) else { return };
             let result = match value.get("error") {
-                Some(error) => Err(CdpError::Protocol(
-                    error.get("message").and_then(Value::as_str).unwrap_or("protocol error").to_string(),
-                )),
+                Some(error) => Err(CdpError::Protocol(error.get("message").and_then(Value::as_str).unwrap_or("protocol error").to_string())),
                 None => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
             };
             let _ = tx.send(result);
@@ -223,15 +216,7 @@ impl CdpWsBrowserDriver {
             transport: "ws".into(),
             browser: product.replace('/', " "),
         };
-        Ok(Arc::new(CdpWsBrowserDriver {
-            info,
-            endpoint,
-            browser,
-            events,
-            pages: Mutex::new(HashMap::new()),
-            pump: pump.abort_handle(),
-            product,
-        }))
+        Ok(Arc::new(CdpWsBrowserDriver { info, endpoint, browser, events, pages: Mutex::new(HashMap::new()), pump: pump.abort_handle(), product }))
     }
 
     /// `Browser.getVersion`'s product, e.g. `HeadlessChrome/148.0.7778.96`.
@@ -278,9 +263,7 @@ fn browser_event(event: &CdpEvent) -> Option<BrowserEvent> {
             opener: info.get("openerId").and_then(Value::as_str).map(TargetId::from),
             url: info.get("url").and_then(Value::as_str).unwrap_or("").to_string(),
         }),
-        "Target.targetDestroyed" => {
-            Some(BrowserEvent::TabClosed { target: TargetId::from(event.params["targetId"].as_str()?) })
-        }
+        "Target.targetDestroyed" => Some(BrowserEvent::TabClosed { target: TargetId::from(event.params["targetId"].as_str()?) }),
         _ => None,
     }
 }
@@ -313,11 +296,8 @@ impl BrowserDriver for CdpWsBrowserDriver {
         // screencast surface by the browser chrome height; on Linux/Windows Chromium 156+, foreground avoids stalled
         // frames after input.
         let background = cfg!(target_os = "macos");
-        let created = self
-            .browser
-            .send("Target.createTarget", json!({ "url": url.unwrap_or("about:blank"), "background": background }), None)
-            .await
-            .map_err(map)?;
+        let created =
+            self.browser.send("Target.createTarget", json!({ "url": url.unwrap_or("about:blank"), "background": background }), None).await.map_err(map)?;
         created
             .get("targetId")
             .and_then(Value::as_str)
@@ -340,9 +320,8 @@ impl BrowserDriver for CdpWsBrowserDriver {
 
     async fn attach(&self, target: &TargetId) -> DriverResult<Arc<dyn TabDriver>> {
         let url = format!("ws://{}/devtools/page/{}", self.endpoint, target.as_str());
-        let connection = WsConnection::connect(&url, || CdpError::TargetClosed)
-            .await
-            .map_err(|error| DriverError::Protocol(format!("attaching to {target}: {error}")))?;
+        let connection =
+            WsConnection::connect(&url, || CdpError::TargetClosed).await.map_err(|error| DriverError::Protocol(format!("attaching to {target}: {error}")))?;
         if let Some(previous) = self.pages.lock().unwrap().insert(target.clone(), connection.clone()) {
             previous.close();
         }

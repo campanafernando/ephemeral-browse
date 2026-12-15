@@ -177,12 +177,7 @@ impl OpenBaoClient {
         if token_text.chars().any(|ch| ch.is_control() || ch == ' ') {
             return Err(OpenBaoError::BadResponse("the vault token is not a header-safe value"));
         }
-        let agent = ureq::Agent::config_builder()
-            .timeout_global(Some(config.timeout))
-            .max_redirects(0)
-            .http_status_as_error(false)
-            .build()
-            .new_agent();
+        let agent = ureq::Agent::config_builder().timeout_global(Some(config.timeout)).max_redirects(0).http_status_as_error(false).build().new_agent();
         Ok(Self { config, token, agent })
     }
 
@@ -231,21 +226,14 @@ impl OpenBaoClient {
     /// blocking call and wiped when it returns.
     async fn request_once(&self, url: &str) -> Result<(u16, Zeroizing<Vec<u8>>), OpenBaoError> {
         let token = Zeroizing::new(
-            std::str::from_utf8(self.token.expose_secret())
-                .map_err(|_| OpenBaoError::BadResponse("the vault token is not valid UTF-8"))?
-                .to_owned(),
+            std::str::from_utf8(self.token.expose_secret()).map_err(|_| OpenBaoError::BadResponse("the vault token is not valid UTF-8"))?.to_owned(),
         );
         let agent = self.agent.clone();
         let url = url.to_owned();
         tokio::task::spawn_blocking(move || {
             let mut response = agent.get(&url).header("X-Vault-Token", token.as_str()).call().map_err(map_transport_error)?;
             let status = response.status().as_u16();
-            let body = response
-                .body_mut()
-                .with_config()
-                .limit(MAX_BODY_BYTES)
-                .read_to_vec()
-                .map_err(|_| OpenBaoError::VaultUnavailable)?;
+            let body = response.body_mut().with_config().limit(MAX_BODY_BYTES).read_to_vec().map_err(|_| OpenBaoError::VaultUnavailable)?;
             Ok((status, Zeroizing::new(body)))
         })
         .await
@@ -255,10 +243,7 @@ impl OpenBaoClient {
 
 impl fmt::Debug for OpenBaoClient {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("OpenBaoClient")
-            .field("config", &self.config)
-            .field("token", &"[redacted]")
-            .finish()
+        f.debug_struct("OpenBaoClient").field("config", &self.config).field("token", &"[redacted]").finish()
     }
 }
 
@@ -492,7 +477,8 @@ mod tests {
             500 => "Internal Server Error",
             _ => "Status",
         };
-        let response = format!("HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+        let response =
+            format!("HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
         stream.write_all(response.as_bytes()).await?;
         stream.flush().await
     }
@@ -502,11 +488,7 @@ mod tests {
     }
 
     fn test_client(url: &str, allowed: &[&str], retry: RetryPolicy, timeout: Duration) -> OpenBaoClient {
-        let config = OpenBaoConfig::new(url, allowed.iter().copied())
-            .unwrap()
-            .with_timeout(timeout)
-            .unwrap()
-            .with_retry(retry);
+        let config = OpenBaoConfig::new(url, allowed.iter().copied()).unwrap().with_timeout(timeout).unwrap().with_retry(retry);
         OpenBaoClient::new(config, SecretValue::from(TOKEN)).unwrap()
     }
 
@@ -551,7 +533,12 @@ mod tests {
     #[tokio::test]
     async fn openbao_timeout_is_unavailable_and_never_leaks_the_token_or_value() {
         let vault = FakeVault::start(vec![Reply::Delay { delay: Duration::from_secs(2), status: 200, body: kv_body("password", CANARY) }]).await;
-        let client = test_client(&vault.url, &[&vault.url], RetryPolicy::new(1, Duration::from_millis(1), Duration::from_millis(1)).unwrap(), Duration::from_millis(100));
+        let client = test_client(
+            &vault.url,
+            &[&vault.url],
+            RetryPolicy::new(1, Duration::from_millis(1), Duration::from_millis(1)).unwrap(),
+            Duration::from_millis(100),
+        );
         let error = client.read_kv("team/app/password", "password").await.unwrap_err();
         assert_eq!(error, OpenBaoError::VaultUnavailable);
         let shown = format!("{error} {error:?}");

@@ -85,7 +85,10 @@ async fn snapshot_click_fill_and_refs() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn navigation_statuses_redirects_fragments_and_history() {
     let h = harness!();
-    let landed = h.server.page("/__landed", "<!doctype html><title>Landed</title><main><h1 id=top>Landed Here</h1><p>Some Text</p><div style='height:3000px'></div><p id=bottom>end</p></main>");
+    let landed = h.server.page(
+        "/__landed",
+        "<!doctype html><title>Landed</title><main><h1 id=top>Landed Here</h1><p>Some Text</p><div style='height:3000px'></div><p id=bottom>end</p></main>",
+    );
 
     let missing = h.json("navigate", json!({ "url": h.server.url("/__status/404") })).await;
     assert_eq!(missing["status"], 404, "{missing}");
@@ -188,9 +191,7 @@ async fn iframes_same_and_cross_origin() {
     h.ok("click", json!({ "ref": cross_ref })).await;
     let after = h.ok("snapshot", json!({})).await;
     assert!(after.contains("same clicked") && after.contains("inner clicked"), "{after}");
-    let via_selector = h
-        .ok("eval", json!({ "expression": "document.querySelector('button').textContent", "frame": "iframe[title=Cross]" }))
-        .await;
+    let via_selector = h.ok("eval", json!({ "expression": "document.querySelector('button').textContent", "frame": "iframe[title=Cross]" })).await;
     assert_eq!(via_selector, "\"inner clicked\"");
     // Typing follows focus into the cross-origin frame.
     h.ok("type", json!({ "selector": "iframe[title=Cross] >> frame >> #field", "text": "Hi there" })).await;
@@ -219,10 +220,7 @@ async fn iframes_same_and_cross_origin() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn eval_worlds_serialization_errors_and_navigation() {
     let h = harness!();
-    let url = h.server.page(
-        "/eval",
-        "<!doctype html><title>Eval</title><body><div id=a class='x y'>hi</div><script>window.pageSecret = 42</script></body>",
-    );
+    let url = h.server.page("/eval", "<!doctype html><title>Eval</title><body><div id=a class='x y'>hi</div><script>window.pageSecret = 42</script></body>");
     h.json("navigate", json!({ "url": url })).await;
     assert_eq!(h.eval("typeof window.pageSecret").await, "undefined");
     assert_eq!(h.eval_main("window.pageSecret").await, 42);
@@ -264,9 +262,7 @@ async fn eval_worlds_serialization_errors_and_navigation() {
     // An awaited eval whose page navigates away ends at once instead of waiting forever.
     h.server.page("/after", "<!doctype html><title>After</title>");
     let started = Instant::now();
-    let error = h
-        .err("eval", json!({ "expression": "setTimeout(() => location.href = '/after', 200); await new Promise(() => {})", "timeout": 20000 }))
-        .await;
+    let error = h.err("eval", json!({ "expression": "setTimeout(() => location.href = '/after', 200); await new Promise(() => {})", "timeout": 20000 })).await;
     assert!(started.elapsed() < Duration::from_secs(8), "took {:?}: {error}", started.elapsed());
     assert!(error.contains("navigated"), "{error}");
     h.json("wait_for", json!({ "load": "load", "timeout": 5000 })).await;
@@ -427,7 +423,10 @@ async fn uploads_by_path_and_by_copy() {
     let h = harness!();
     let url = h.server.page("/upload", r#"<!doctype html><input id="file" type="file" multiple><button id="b">Not a file input</button>"#);
     h.json("navigate", json!({ "url": url })).await;
-    h.eval_main("window.uploadChanges = []; document.getElementById('file').addEventListener('change', (event) => window.uploadChanges.push(event.isTrusted)); 1").await;
+    h.eval_main(
+        "window.uploadChanges = []; document.getElementById('file').addEventListener('change', (event) => window.uploadChanges.push(event.isTrusted)); 1",
+    )
+    .await;
     let file = h.files.0.join("upload.txt");
     std::fs::write(&file, "hello").unwrap();
     let uploaded = h.json("upload", json!({ "selector": "#file", "files": [file.display().to_string()] })).await;
@@ -437,9 +436,8 @@ async fn uploads_by_path_and_by_copy() {
     assert_eq!(h.eval("document.getElementById('file').files[0].size").await, 5);
     assert_eq!(h.eval_main("window.uploadChanges").await, json!([true]));
 
-    let inline = h
-        .json("upload", json!({ "selector": "#file", "files": [{ "name": "notes.txt", "data": "aGVsbG8gaW5saW5l", "mimeType": "text/plain" }] }))
-        .await;
+    let inline =
+        h.json("upload", json!({ "selector": "#file", "files": [{ "name": "notes.txt", "data": "aGVsbG8gaW5saW5l", "mimeType": "text/plain" }] })).await;
     assert_eq!(inline["via"], "copy", "{inline}");
     assert_eq!(h.eval("document.getElementById('file').files[0].text()").await, "hello inline");
     let wrong = h.err("upload", json!({ "selector": "#b", "files": [file.display().to_string()] })).await;
@@ -669,7 +667,6 @@ async fn sessions_end_so_the_next_client_can_connect() {
     third.shutdown().await;
 }
 
-
 /// A real profile `browse firefox` connected keeps Firefox's own defaults (`remote.prefs.recommended` off): the tools
 /// work the same there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -698,19 +695,11 @@ async fn window_placement_opens_and_groups_tabs() {
 
     let initial_window = client_window(&h.driver, &h.target).await;
 
-    let first = h
-        .driver
-        .open_placed(Some("about:blank"), &TabOptions::default(), &WindowPlacement::NewWindow)
-        .await
-        .unwrap();
+    let first = h.driver.open_placed(Some("about:blank"), &TabOptions::default(), &WindowPlacement::NewWindow).await.unwrap();
     let first_window = client_window(&h.driver, &first).await;
     assert_ne!(first_window, initial_window, "NewWindow opens a window of its own");
 
-    let beside = h
-        .driver
-        .open_placed(Some("about:blank"), &TabOptions::default(), &WindowPlacement::Beside(first.clone()))
-        .await
-        .unwrap();
+    let beside = h.driver.open_placed(Some("about:blank"), &TabOptions::default(), &WindowPlacement::Beside(first.clone())).await.unwrap();
     let beside_window = client_window(&h.driver, &beside).await;
     assert_eq!(beside_window, first_window, "Beside lands in the reference tab's window");
 

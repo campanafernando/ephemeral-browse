@@ -34,12 +34,7 @@ const MAX_PENDING_CODES: usize = 5;
 static PAIRING_WRITES: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 
 fn pairing_write_lock(paths: &Paths) -> Arc<Mutex<()>> {
-    PAIRING_WRITES
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .entry(paths.data.clone())
-        .or_insert_with(|| Arc::new(Mutex::new(())))
-        .clone()
+    PAIRING_WRITES.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(paths.data.clone()).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
 }
 
 type HmacSha256 = Hmac<Sha256>;

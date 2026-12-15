@@ -17,11 +17,9 @@ pub mod pause;
 pub mod token;
 
 pub use pause::{
-    DEFAULT_PAUSE_TIMEOUT, DEFAULT_QUEUE, EventLog, FlareAwait, FlareEvent, FlareEventKind,
-    FlareOutcome, FlareRequest, FlareResolver, RaptorConfig, RaptorHandle, RaptorMonitor,
-    RaptorState, TunnelHandle,
+    DEFAULT_PAUSE_TIMEOUT, DEFAULT_QUEUE, EventLog, FlareAwait, FlareEvent, FlareEventKind, FlareOutcome, FlareRequest, FlareResolver, RaptorConfig,
+    RaptorHandle, RaptorMonitor, RaptorState, TunnelHandle,
 };
 pub use token::{
-    DEFAULT_TOKEN_TTL, FlareBind, FlareError, FlareExpect, FlareIssuer, FlareKey, FlareVerifier,
-    IssuedFlare, MAX_TOKEN_TTL, TOKEN_PREFIX, unix_now,
+    DEFAULT_TOKEN_TTL, FlareBind, FlareError, FlareExpect, FlareIssuer, FlareKey, FlareVerifier, IssuedFlare, MAX_TOKEN_TTL, TOKEN_PREFIX, unix_now,
 };

@@ -63,11 +63,7 @@ pub struct FlareExpect<'a> {
 
 impl<'a> FlareExpect<'a> {
     pub fn new(raptor_id: &'a str, tab_id: &'a str, origin: &'a str) -> Self {
-        Self {
-            raptor_id,
-            tab_id,
-            origin,
-        }
+        Self { raptor_id, tab_id, origin }
     }
 }
 
@@ -119,9 +115,7 @@ pub struct FlareIssuer {
 impl FlareIssuer {
     pub fn new(key: Arc<FlareKey>, ttl: Duration) -> Result<Self, FlareError> {
         if ttl < Duration::from_secs(1) || ttl > MAX_TOKEN_TTL {
-            return Err(FlareError::TtlOutOfRange {
-                max_seconds: MAX_TOKEN_TTL.as_secs(),
-            });
+            return Err(FlareError::TtlOutOfRange { max_seconds: MAX_TOKEN_TTL.as_secs() });
         }
         Ok(Self { key, ttl })
     }
@@ -137,23 +131,12 @@ impl FlareIssuer {
     }
 
     /// Mint a token bound to the current wall clock.
-    pub fn issue_now(
-        &self,
-        raptor_id: &str,
-        tab_id: &str,
-        origin: &str,
-    ) -> Result<IssuedFlare, FlareError> {
+    pub fn issue_now(&self, raptor_id: &str, tab_id: &str, origin: &str) -> Result<IssuedFlare, FlareError> {
         self.issue_at(raptor_id, tab_id, origin, unix_now())
     }
 
     /// Mint a token as of `now_unix`; tests use this to avoid sleeping.
-    pub fn issue_at(
-        &self,
-        raptor_id: &str,
-        tab_id: &str,
-        origin: &str,
-        now_unix: u64,
-    ) -> Result<IssuedFlare, FlareError> {
+    pub fn issue_at(&self, raptor_id: &str, tab_id: &str, origin: &str, now_unix: u64) -> Result<IssuedFlare, FlareError> {
         let bind = FlareBind {
             raptor_id: raptor_id.to_owned(),
             tab_id: tab_id.to_owned(),
@@ -169,15 +152,8 @@ impl FlareIssuer {
             return Err(FlareError::InvalidBind("payload"));
         }
         let mac = sign(self.key.as_bytes(), &payload);
-        let token = format!(
-            "{TOKEN_PREFIX}.{}.{}",
-            URL_SAFE_NO_PAD.encode(&payload),
-            URL_SAFE_NO_PAD.encode(mac)
-        );
-        Ok(IssuedFlare {
-            token: Zeroizing::new(token),
-            bind,
-        })
+        let token = format!("{TOKEN_PREFIX}.{}.{}", URL_SAFE_NO_PAD.encode(&payload), URL_SAFE_NO_PAD.encode(mac));
+        Ok(IssuedFlare { token: Zeroizing::new(token), bind })
     }
 }
 
@@ -199,10 +175,7 @@ impl IssuedFlare {
 
 impl fmt::Debug for IssuedFlare {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("IssuedFlare")
-            .field("token", &"[redacted]")
-            .field("bind", &self.bind)
-            .finish()
+        f.debug_struct("IssuedFlare").field("token", &"[redacted]").field("bind", &self.bind).finish()
     }
 }
 
@@ -216,11 +189,7 @@ pub struct FlareVerifier {
 
 impl FlareVerifier {
     pub fn new(key: Arc<FlareKey>) -> Self {
-        Self {
-            key,
-            seen: Mutex::new(HashMap::new()),
-            max_entries: DEFAULT_MAX_REPLAY_ENTRIES,
-        }
+        Self { key, seen: Mutex::new(HashMap::new()), max_entries: DEFAULT_MAX_REPLAY_ENTRIES }
     }
 
     /// Cap the replay cache. A verification that would overflow it returns [`FlareError::ReplayCacheFull`].
@@ -230,22 +199,14 @@ impl FlareVerifier {
     }
 
     /// Verify signature, bind, expiry and replay; on success the `jti` is spent and the bind is returned.
-    pub fn verify(
-        &self,
-        token: &str,
-        expected: &FlareExpect<'_>,
-        now_unix: u64,
-    ) -> Result<FlareBind, FlareError> {
+    pub fn verify(&self, token: &str, expected: &FlareExpect<'_>, now_unix: u64) -> Result<FlareBind, FlareError> {
         let (payload, mac) = split_token(token)?;
-        let mut hmac =
-            HmacSha256::new_from_slice(self.key.as_bytes()).expect("HMAC takes any key length");
+        let mut hmac = HmacSha256::new_from_slice(self.key.as_bytes()).expect("HMAC takes any key length");
         hmac.update(MAC_CONTEXT);
         hmac.update(&payload);
-        hmac.verify_slice(&mac)
-            .map_err(|_| FlareError::BadSignature)?;
+        hmac.verify_slice(&mac).map_err(|_| FlareError::BadSignature)?;
 
-        let bind: FlareBind = serde_json::from_slice(&payload)
-            .map_err(|_| FlareError::Malformed("payload is not a flare bind"))?;
+        let bind: FlareBind = serde_json::from_slice(&payload).map_err(|_| FlareError::Malformed("payload is not a flare bind"))?;
         if let Some(field) = bind_problem(&bind) {
             return Err(FlareError::Malformed(field));
         }
@@ -262,10 +223,7 @@ impl FlareVerifier {
             return Err(FlareError::WrongBind { field: "origin" });
         }
 
-        let mut seen = self
-            .seen
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut seen = self.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         seen.retain(|_, exp| *exp > now_unix);
         if seen.contains_key(&bind.jti) {
             return Err(FlareError::Replayed);
@@ -279,27 +237,18 @@ impl FlareVerifier {
 
     /// Number of unexpired spent tokens currently tracked (diagnostics only; no secrets).
     pub fn replay_cache_len(&self) -> usize {
-        self.seen
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .len()
+        self.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).len()
     }
 
     /// Drop spent tokens whose expiry is at or before `now_unix`.
     pub fn purge_expired(&self, now_unix: u64) {
-        self.seen
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .retain(|_, exp| *exp > now_unix);
+        self.seen.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).retain(|_, exp| *exp > now_unix);
     }
 }
 
 /// Current Unix time in whole seconds.
 pub fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| elapsed.as_secs())
-        .unwrap_or(0)
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_secs()).unwrap_or(0)
 }
 
 /// Flare token failures. No variant carries the token or key bytes.
@@ -347,12 +296,7 @@ fn random_jti() -> String {
 
 /// `Some(field)` when a bind field is empty or too long.
 fn bind_problem(bind: &FlareBind) -> Option<&'static str> {
-    for (field, value) in [
-        ("raptor_id", &bind.raptor_id),
-        ("tab_id", &bind.tab_id),
-        ("origin", &bind.origin),
-        ("jti", &bind.jti),
-    ] {
+    for (field, value) in [("raptor_id", &bind.raptor_id), ("tab_id", &bind.tab_id), ("origin", &bind.origin), ("jti", &bind.jti)] {
         if value.is_empty() || value.chars().count() > MAX_FIELD_LEN {
             return Some(field);
         }
@@ -366,16 +310,10 @@ fn split_token(token: &str) -> Result<(Vec<u8>, Vec<u8>), FlareError> {
     }
     let mut parts = token.split('.');
     let prefix = parts.next().unwrap_or_default();
-    let payload_part = parts.next().ok_or(FlareError::Malformed(
-        "token needs three dot-separated parts",
-    ))?;
-    let mac_part = parts.next().ok_or(FlareError::Malformed(
-        "token needs three dot-separated parts",
-    ))?;
+    let payload_part = parts.next().ok_or(FlareError::Malformed("token needs three dot-separated parts"))?;
+    let mac_part = parts.next().ok_or(FlareError::Malformed("token needs three dot-separated parts"))?;
     if parts.next().is_some() {
-        return Err(FlareError::Malformed(
-            "token needs three dot-separated parts",
-        ));
+        return Err(FlareError::Malformed("token needs three dot-separated parts"));
     }
     if prefix != TOKEN_PREFIX {
         return Err(FlareError::Malformed("unknown token version"));
@@ -383,12 +321,8 @@ fn split_token(token: &str) -> Result<(Vec<u8>, Vec<u8>), FlareError> {
     if payload_part.is_empty() || mac_part.is_empty() {
         return Err(FlareError::Malformed("token parts must not be empty"));
     }
-    let payload = URL_SAFE_NO_PAD
-        .decode(payload_part)
-        .map_err(|_| FlareError::Malformed("payload is not base64url"))?;
-    let mac = URL_SAFE_NO_PAD
-        .decode(mac_part)
-        .map_err(|_| FlareError::Malformed("mac is not base64url"))?;
+    let payload = URL_SAFE_NO_PAD.decode(payload_part).map_err(|_| FlareError::Malformed("payload is not base64url"))?;
+    let mac = URL_SAFE_NO_PAD.decode(mac_part).map_err(|_| FlareError::Malformed("mac is not base64url"))?;
     if payload.is_empty() || payload.len() > MAX_PAYLOAD_LEN {
         return Err(FlareError::Malformed("payload has the wrong size"));
     }
@@ -409,9 +343,8 @@ mod tests {
         assert_eq!(
             mac,
             [
-                0x5b, 0xdc, 0xc1, 0x46, 0xbf, 0x60, 0x75, 0x4e, 0x6a, 0x04, 0x24, 0x26, 0x08, 0x95,
-                0x75, 0xc7, 0x5a, 0x00, 0x3f, 0x08, 0x9d, 0x27, 0x39, 0x83, 0x9d, 0xec, 0x58, 0xb9,
-                0x64, 0xec, 0x38, 0x43,
+                0x5b, 0xdc, 0xc1, 0x46, 0xbf, 0x60, 0x75, 0x4e, 0x6a, 0x04, 0x24, 0x26, 0x08, 0x95, 0x75, 0xc7, 0x5a, 0x00, 0x3f, 0x08, 0x9d, 0x27, 0x39, 0x83,
+                0x9d, 0xec, 0x58, 0xb9, 0x64, 0xec, 0x38, 0x43,
             ]
         );
     }
@@ -424,9 +357,8 @@ mod tests {
         assert_eq!(
             mac,
             [
-                0xb0, 0x34, 0x4c, 0x61, 0xd8, 0xdb, 0x38, 0x53, 0x5c, 0xa8, 0xaf, 0xce, 0xaf, 0x0b,
-                0xf1, 0x2b, 0x88, 0x1d, 0xc2, 0x00, 0xc9, 0x83, 0x3d, 0xa7, 0x26, 0xe9, 0x37, 0x6c,
-                0x2e, 0x32, 0xcf, 0xf7,
+                0xb0, 0x34, 0x4c, 0x61, 0xd8, 0xdb, 0x38, 0x53, 0x5c, 0xa8, 0xaf, 0xce, 0xaf, 0x0b, 0xf1, 0x2b, 0x88, 0x1d, 0xc2, 0x00, 0xc9, 0x83, 0x3d, 0xa7,
+                0x26, 0xe9, 0x37, 0x6c, 0x2e, 0x32, 0xcf, 0xf7,
             ]
         );
     }
@@ -434,22 +366,11 @@ mod tests {
     #[test]
     fn signed_bind_with_empty_field_is_malformed() {
         let key = FlareKey::generate();
-        let payload =
-            br#"{"raptor_id":"","tab_id":"t","origin":"https://example.com","exp_unix":100,"jti":"j"}"#;
+        let payload = br#"{"raptor_id":"","tab_id":"t","origin":"https://example.com","exp_unix":100,"jti":"j"}"#;
         let mac = sign(key.as_bytes(), payload);
-        let token = format!(
-            "{TOKEN_PREFIX}.{}.{}",
-            URL_SAFE_NO_PAD.encode(payload),
-            URL_SAFE_NO_PAD.encode(mac)
-        );
+        let token = format!("{TOKEN_PREFIX}.{}.{}", URL_SAFE_NO_PAD.encode(payload), URL_SAFE_NO_PAD.encode(mac));
         let verifier = FlareVerifier::new(Arc::new(key));
-        let error = verifier
-            .verify(
-                &token,
-                &FlareExpect::new("", "t", "https://example.com"),
-                10,
-            )
-            .unwrap_err();
+        let error = verifier.verify(&token, &FlareExpect::new("", "t", "https://example.com"), 10).unwrap_err();
         assert_eq!(error, FlareError::Malformed("raptor_id"));
     }
 
@@ -458,19 +379,9 @@ mod tests {
         let key = FlareKey::generate();
         let payload = b"not a flare bind";
         let mac = sign(key.as_bytes(), payload);
-        let token = format!(
-            "{TOKEN_PREFIX}.{}.{}",
-            URL_SAFE_NO_PAD.encode(payload),
-            URL_SAFE_NO_PAD.encode(mac)
-        );
+        let token = format!("{TOKEN_PREFIX}.{}.{}", URL_SAFE_NO_PAD.encode(payload), URL_SAFE_NO_PAD.encode(mac));
         let verifier = FlareVerifier::new(Arc::new(key));
-        let error = verifier
-            .verify(
-                &token,
-                &FlareExpect::new("r", "t", "https://example.com"),
-                10,
-            )
-            .unwrap_err();
+        let error = verifier.verify(&token, &FlareExpect::new("r", "t", "https://example.com"), 10).unwrap_err();
         assert!(matches!(error, FlareError::Malformed(_)), "{error:?}");
     }
 }

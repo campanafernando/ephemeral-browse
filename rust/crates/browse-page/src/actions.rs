@@ -12,7 +12,7 @@ use crate::human::{self, Point};
 use crate::input::Input;
 use crate::page::{Element, TabPage, v};
 use crate::state::PageTab;
-use crate::target::{self, Resolved, ResolveOptions, Spec};
+use crate::target::{self, ResolveOptions, Resolved, Spec};
 
 const RETRY: Duration = Duration::from_millis(100);
 /// Covered-element checks retried before failing: enough for a fading toast or a layout shift, not for a modal.
@@ -51,11 +51,8 @@ pub async fn locate(page: &Arc<TabPage>, tab_state: &PageTab, input: &mut Input<
     loop {
         // The first attempt gets the whole timeout, so a failure reports the timeout the caller gave (not the
         // microseconds-shorter remainder, which reads as "waited 499 ms").
-        let remaining = if std::mem::take(&mut first) {
-            options.timeout
-        } else {
-            deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(100))
-        };
+        let remaining =
+            if std::mem::take(&mut first) { options.timeout } else { deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(100)) };
         let resolved = target::resolve(page, tab_state, spec, ResolveOptions { timeout: remaining, act: true }).await?;
         match prepare(page, input, &resolved, deadline, options).await {
             Ok(point) => return Ok((resolved, point)),
@@ -79,7 +76,14 @@ fn describe(resolved: &Resolved, spec: &Spec) -> String {
 /// enabled and editable. When the element detaches or re-renders it resolves the spec again and checks the new
 /// element, until the deadline, and returns the element it checked, which is the one to write to. force does no
 /// check and just returns the element.
-pub async fn ensure_reachable(page: &Arc<TabPage>, tab_state: &PageTab, input: &mut Input<'_>, spec: &Spec, deadline: Instant, force: bool) -> Result<Resolved> {
+pub async fn ensure_reachable(
+    page: &Arc<TabPage>,
+    tab_state: &PageTab,
+    input: &mut Input<'_>,
+    spec: &Spec,
+    deadline: Instant,
+    force: bool,
+) -> Result<Resolved> {
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now()).max(Duration::from_millis(100));
         let resolved = target::resolve(page, tab_state, spec, ResolveOptions { timeout: remaining, act: true }).await?;
@@ -99,7 +103,13 @@ pub async fn ensure_reachable(page: &Arc<TabPage>, tab_state: &PageTab, input: &
     }
 }
 
-async fn prepare(page: &Arc<TabPage>, input: &mut Input<'_>, resolved: &Resolved, deadline: Instant, options: PointerOptions) -> std::result::Result<Point, Prepare> {
+async fn prepare(
+    page: &Arc<TabPage>,
+    input: &mut Input<'_>,
+    resolved: &Resolved,
+    deadline: Instant,
+    options: PointerOptions,
+) -> std::result::Result<Point, Prepare> {
     let element = &resolved.element;
     let name = if resolved.label.is_empty() { "the element".to_string() } else { resolved.label.clone() };
     if !options.force {
@@ -134,7 +144,14 @@ async fn prepare(page: &Arc<TabPage>, input: &mut Input<'_>, resolved: &Resolved
 /// Scrolls the element into view, picks a point in it and checks that nothing covers that point, retrying a fade or
 /// a shift until the deadline. Returns None when it has no box to hit-test; wait_for_point says whether to retry
 /// that until the deadline or answer at once. No state waits: the states are prepare's job.
-async fn reach(page: &Arc<TabPage>, input: &mut Input<'_>, resolved: &Resolved, deadline: Instant, options: PointerOptions, wait_for_point: bool) -> std::result::Result<Option<Point>, Prepare> {
+async fn reach(
+    page: &Arc<TabPage>,
+    input: &mut Input<'_>,
+    resolved: &Resolved,
+    deadline: Instant,
+    options: PointerOptions,
+    wait_for_point: bool,
+) -> std::result::Result<Option<Point>, Prepare> {
     let element = &resolved.element;
     let name = if resolved.label.is_empty() { "the element".to_string() } else { resolved.label.clone() };
     scroll_into_view(page, input, element).await?;
@@ -248,10 +265,18 @@ pub async fn with_modifiers(input: &mut Input<'_>, modifiers: &[String]) -> Resu
     let mut held = Vec::new();
     for name in modifiers {
         let name = match name.as_str() {
-            "ControlOrMeta" => if input.mac() { "Meta" } else { "Control" },
+            "ControlOrMeta" => {
+                if input.mac() {
+                    "Meta"
+                } else {
+                    "Control"
+                }
+            }
             other => other,
         };
-        let def = crate::input::key_definition(name).filter(|_| crate::input::modifier_flag(name) != browse_core::Modifiers::NONE).ok_or_else(|| anyhow!("Unknown modifier {name:?}; use Shift, Control, Alt, Meta or ControlOrMeta"))?;
+        let def = crate::input::key_definition(name)
+            .filter(|_| crate::input::modifier_flag(name) != browse_core::Modifiers::NONE)
+            .ok_or_else(|| anyhow!("Unknown modifier {name:?}; use Shift, Control, Alt, Meta or ControlOrMeta"))?;
         input.key_down(&def).await?;
         held.push(def);
     }

@@ -164,12 +164,46 @@ pub fn current_exe() -> anyhow::Result<std::path::PathBuf> {
 }
 
 const ENV_NAMES: &[&str] = &[
-    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TEMP", "TMP", "LANG", "LANGUAGE", "TZ", "XDG_DATA_HOME",
-    "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_BIN_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
-    "DISPLAY", "WAYLAND_DISPLAY",
-    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "SYSTEMROOT", "SYSTEMDRIVE",
-    "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
-    "PROGRAMFILES(X86)", "HOMEDRIVE", "HOMEPATH", "USERNAME",
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LANGUAGE",
+    "TZ",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_BIN_HOME",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "USERNAME",
 ];
 
 /// Starts `rowser serve` detached from this install's executable: for a global install, the binary the launcher runs
@@ -370,9 +404,7 @@ fn authorized(method: &str, path: &str, extra: &[(&str, &str)], body: Option<&[u
 /// `clientInfo.name` with CR/LF would smuggle headers into the request. Client names are tokens (`opencode`,
 /// `claude-code`); anything else is sent as no name.
 fn valid_client_name(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 64
-        && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+    !name.is_empty() && name.len() <= 64 && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
 }
 
 /// The header naming the MCP client, when there is one, and the tools it asked for (`rowser mcp --tools`): the relay
@@ -427,9 +459,7 @@ pub fn instructions(client: &str, requested: Option<&str>) -> String {
         Probe::Running(_) => authorized("GET", "/instructions", &client_header(Some(client), requested), None, Some(Duration::from_secs(10))).ok(),
         _ => None,
     };
-    running
-        .and_then(|v| v["instructions"].as_str().map(str::to_string))
-        .unwrap_or_else(|| browse_relay::surface::instructions(client, requested).to_string())
+    running.and_then(|v| v["instructions"].as_str().map(str::to_string)).unwrap_or_else(|| browse_relay::surface::instructions(client, requested).to_string())
 }
 
 /// The extension's state (`connected`, `pairingState`, `nextStep`, browsers, tabs) when a relay is running.
@@ -587,11 +617,7 @@ mod tests {
     fn a_client_name_with_crlf_never_reaches_the_wire_verbatim() {
         // Headers are written raw; a clientInfo.name carrying CR/LF must go out as no name, not as smuggled headers.
         for name in ["opencode\r\nOpenCode-Browser-Session: ses_victim", "bad name", "bad\nname", "", &"a".repeat(65)] {
-            assert_eq!(
-                client_header(Some(name), None),
-                vec![(browse_core::CLIENT_HEADER, "")],
-                "{name:?} must not be forwarded verbatim"
-            );
+            assert_eq!(client_header(Some(name), None), vec![(browse_core::CLIENT_HEADER, "")], "{name:?} must not be forwarded verbatim");
         }
         assert_eq!(client_header(Some("opencode"), None), vec![(browse_core::CLIENT_HEADER, "opencode")]);
         assert_eq!(client_header(Some("claude-code"), Some("plain")), vec![(browse_core::CLIENT_HEADER, "claude-code"), (browse_core::TOOLS_HEADER, "plain")]);
@@ -615,4 +641,3 @@ mod tests {
         assert!(matches!(answer(503, br#"{"error":"unavailable"}"#), Answer::Other));
     }
 }
-

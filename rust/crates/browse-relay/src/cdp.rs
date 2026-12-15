@@ -62,7 +62,12 @@ impl TabCdp {
         let group = me.options.group.clone();
         st.tabs
             .values()
-            .filter(|t| t.id == self.tab || t.opener == Some(self.tab) || me.opener == Some(t.id) || (group.is_some() && t.owner == crate::relay::Owner::Relay && t.options.group == group))
+            .filter(|t| {
+                t.id == self.tab
+                    || t.opener == Some(self.tab)
+                    || me.opener == Some(t.id)
+                    || (group.is_some() && t.owner == crate::relay::Owner::Relay && t.options.group == group)
+            })
             .map(|t| t.url.clone())
             .collect()
     }

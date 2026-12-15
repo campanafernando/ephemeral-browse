@@ -96,18 +96,11 @@ impl DocumentId {
 
 /// Whether navigating from `current` to `next` only changes the URL fragment (same document).
 pub fn is_fragment_change(current: &str, next: &str) -> bool {
-    next.contains('#')
-        && !current.is_empty()
-        && current.split('#').next().unwrap_or("") == next.split('#').next().unwrap_or("")
+    next.contains('#') && !current.is_empty() && current.split('#').next().unwrap_or("") == next.split('#').next().unwrap_or("")
 }
 
 /// Pre-order traversal of a frame map starting at `root`, visiting each frame's children in sorted id order.
-pub fn order_frames<K, T, V>(
-    frames: &std::collections::HashMap<K, T>,
-    root: K,
-    parent_of: impl Fn(&T) -> Option<&K>,
-    extract: impl Fn(&T) -> V,
-) -> Vec<V>
+pub fn order_frames<K, T, V>(frames: &std::collections::HashMap<K, T>, root: K, parent_of: impl Fn(&T) -> Option<&K>, extract: impl Fn(&T) -> V) -> Vec<V>
 where
     K: Eq + std::hash::Hash + Ord + Clone,
 {
@@ -120,11 +113,7 @@ where
         }
         if let Some(entry) = frames.get(&id) {
             out.push(extract(entry));
-            let mut children: Vec<K> = frames
-                .iter()
-                .filter(|(_, candidate)| parent_of(candidate) == Some(&id))
-                .map(|(k, _)| k.clone())
-                .collect();
+            let mut children: Vec<K> = frames.iter().filter(|(_, candidate)| parent_of(candidate) == Some(&id)).map(|(k, _)| k.clone()).collect();
             children.sort();
             children.reverse();
             stack.extend(children);
@@ -223,14 +212,8 @@ pub struct DriverInfo {
 
 #[derive(Debug, Clone)]
 pub enum BrowserEvent {
-    TabOpened {
-        target: TargetId,
-        opener: Option<TargetId>,
-        url: String,
-    },
-    TabClosed {
-        target: TargetId,
-    },
+    TabOpened { target: TargetId, opener: Option<TargetId>, url: String },
+    TabClosed { target: TargetId },
     Disconnected,
 }
 
@@ -640,7 +623,10 @@ pub struct Rect {
 pub enum ScreenshotArea {
     Viewport,
     /// Clip rectangle in page CSS pixels; `beyond_viewport` indicates it extends past the current viewport.
-    Clip { rect: Rect, beyond_viewport: bool },
+    Clip {
+        rect: Rect,
+        beyond_viewport: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -730,11 +716,7 @@ pub struct Subscription<T> {
 }
 
 impl<T> Subscription<T> {
-    pub fn new(
-        rx: mpsc::UnboundedReceiver<T>,
-        abort: Option<tokio::task::AbortHandle>,
-        cleanup: Option<CleanupFn>,
-    ) -> Self {
+    pub fn new(rx: mpsc::UnboundedReceiver<T>, abort: Option<tokio::task::AbortHandle>, cleanup: Option<CleanupFn>) -> Self {
         Self { rx, abort, cleanup, flush: None }
     }
 
@@ -955,13 +937,7 @@ pub trait TabDriver: Send + Sync {
     async fn pointer(&self, event: PointerEvent) -> DriverResult<()>;
     async fn key(&self, event: KeyEvent) -> DriverResult<()>;
     async fn insert_text(&self, text: &str) -> DriverResult<()>;
-    async fn drag(
-        &self,
-        from: (f64, f64),
-        to: (f64, f64),
-        steps: &[PointerStep],
-        modifiers: Modifiers,
-    ) -> DriverResult<DragOutcome>;
+    async fn drag(&self, from: (f64, f64), to: (f64, f64), steps: &[PointerStep], modifiers: Modifiers) -> DriverResult<DragOutcome>;
     async fn answer_dialog(&self, accept: bool, text: Option<&str>) -> DriverResult<()>;
 
     // --- View ---

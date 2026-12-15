@@ -55,18 +55,13 @@ impl NetActivity {
     /// The tab's state at `now` for a `quiet` window, and the earliest moment it can be quiet if nothing else happens.
     pub(crate) fn status(&mut self, now: Instant, quiet: Duration) -> (NetQuiet, Instant) {
         self.inflight.retain(|_, started| now.saturating_duration_since(*started) < STALE * 30);
-        let young: Vec<Instant> =
-            self.inflight.values().copied().filter(|started| now.saturating_duration_since(*started) < STALE).collect();
+        let young: Vec<Instant> = self.inflight.values().copied().filter(|started| now.saturating_duration_since(*started) < STALE).collect();
         let since_last = now.saturating_duration_since(self.last);
         let mut next = self.last + quiet;
         if let Some(youngest) = young.iter().max() {
             next = next.max(*youngest + STALE);
         }
-        let answer = NetQuiet {
-            quiet: young.is_empty() && since_last >= quiet,
-            inflight: u32::try_from(young.len()).unwrap_or(u32::MAX),
-            since_last,
-        };
+        let answer = NetQuiet { quiet: young.is_empty() && since_last >= quiet, inflight: u32::try_from(young.len()).unwrap_or(u32::MAX), since_last };
         (answer, next)
     }
 }

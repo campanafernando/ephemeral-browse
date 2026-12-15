@@ -35,11 +35,7 @@ impl Tracker {
             }
             "Target.attachedToTarget" => {
                 let session = params.get("sessionId").and_then(Value::as_str)?.to_string();
-                let kind = params
-                    .pointer("/targetInfo/type")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string();
+                let kind = params.pointer("/targetInfo/type").and_then(Value::as_str).unwrap_or("").to_string();
                 if !matches!(kind.as_str(), "iframe" | "worker" | "shared_worker" | "service_worker") {
                     return None;
                 }
@@ -48,8 +44,7 @@ impl Tracker {
             "Target.detachedFromTarget" => {
                 let session = params.get("sessionId").and_then(Value::as_str)?.to_string();
                 self.children.remove(&session);
-                self.isolated
-                    .retain(|(other, _)| other.as_deref() != Some(session.as_str()));
+                self.isolated.retain(|(other, _)| other.as_deref() != Some(session.as_str()));
             }
             _ => {}
         }
@@ -62,9 +57,7 @@ impl Tracker {
             "Runtime.exceptionThrown" => event.params.pointer("/exceptionDetails/executionContextId"),
             _ => None,
         };
-        context
-            .and_then(Value::as_i64)
-            .is_some_and(|id| self.isolated.contains(&(event.session_id.clone(), id)))
+        context.and_then(Value::as_i64).is_some_and(|id| self.isolated.contains(&(event.session_id.clone(), id)))
     }
 }
 
@@ -73,13 +66,7 @@ pub(crate) async fn start(cdp: Arc<dyn Cdp>, wait_for_debugger: bool) -> DriverR
     let mut events = cdp.events();
     let mut tracker = Tracker::default();
     enable(cdp.as_ref(), None).await?;
-    let _ = cdp
-        .send(
-            "Target.setAutoAttach",
-            json!({ "autoAttach": true, "waitForDebuggerOnStart": wait_for_debugger, "flatten": true }),
-            None,
-        )
-        .await;
+    let _ = cdp.send("Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": wait_for_debugger, "flatten": true }), None).await;
     let mut children = drain_replays(&mut events, &mut tracker);
     while let Some(child) = children.pop() {
         let _ = enable(cdp.as_ref(), Some(&child)).await;
@@ -102,10 +89,7 @@ pub(crate) async fn start(cdp: Arc<dyn Cdp>, wait_for_debugger: bool) -> DriverR
             let (new_child, isolated, target) = {
                 let mut tracker = task_tracker.lock().unwrap();
                 let new_child = tracker.observe(&event);
-                let target = event
-                    .session_id
-                    .as_ref()
-                    .and_then(|session| tracker.children.get(session).cloned());
+                let target = event.session_id.as_ref().and_then(|session| tracker.children.get(session).cloned());
                 (new_child, tracker.isolated(&event), target)
             };
             if let Some(child) = new_child {
@@ -140,9 +124,7 @@ pub(crate) async fn start(cdp: Arc<dyn Cdp>, wait_for_debugger: bool) -> DriverR
 }
 
 async fn enable(cdp: &dyn Cdp, session: Option<&str>) -> DriverResult<()> {
-    cdp.send("Runtime.enable", json!({}), session)
-        .await
-        .map_err(map_cdp_error)?;
+    cdp.send("Runtime.enable", json!({}), session).await.map_err(map_cdp_error)?;
     let _ = cdp.send("Log.enable", json!({}), session).await;
     Ok(())
 }
@@ -163,14 +145,7 @@ fn close_reason(event: &CdpEvent) -> Option<CloseReason> {
         return None;
     }
     match event.method.as_str() {
-        "Inspector.detached" => Some(CloseReason::Detached(
-            event
-                .params
-                .get("reason")
-                .and_then(Value::as_str)
-                .unwrap_or("detached")
-                .to_string(),
-        )),
+        "Inspector.detached" => Some(CloseReason::Detached(event.params.get("reason").and_then(Value::as_str).unwrap_or("detached").to_string())),
         "Inspector.targetCrashed" | "Target.targetCrashed" => Some(CloseReason::Crashed),
         crate::wire::DEBUGGER_REATTACHED => Some(CloseReason::Reattached),
         _ => None,
@@ -193,20 +168,11 @@ fn describe(arg: &Value) -> String {
 }
 
 fn message_for(method: &str, params: &Value) -> Option<ConsoleEntry> {
-    let url_of = |value: Option<&Value>| {
-        value
-            .and_then(Value::as_str)
-            .filter(|u| !u.is_empty())
-            .map(str::to_string)
-    };
+    let url_of = |value: Option<&Value>| value.and_then(Value::as_str).filter(|u| !u.is_empty()).map(str::to_string);
     match method {
         "Runtime.consoleAPICalled" => {
             let kind = params.get("type").and_then(Value::as_str).unwrap_or("log").to_string();
-            let text = params
-                .get("args")
-                .and_then(Value::as_array)
-                .map(|args| args.iter().map(describe).collect::<Vec<_>>().join(" "))
-                .unwrap_or_default();
+            let text = params.get("args").and_then(Value::as_array).map(|args| args.iter().map(describe).collect::<Vec<_>>().join(" ")).unwrap_or_default();
             let frame = params.pointer("/stackTrace/callFrames/0");
             let url = url_of(frame.and_then(|f| f.get("url")));
             let line = frame.and_then(|f| f.get("lineNumber")).and_then(Value::as_i64).map(|n| n + 1);

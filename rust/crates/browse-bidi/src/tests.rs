@@ -5,8 +5,8 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use browse_core::{
-    CallOptions, CloseReason, DialogKind, DriverError, Evaluated, FrameId, LoadState, PageEvent, Realm, Returns,
-    TabDriver, TabOptions, TargetId, WindowPlacement, World,
+    CallOptions, CloseReason, DialogKind, DriverError, Evaluated, FrameId, LoadState, PageEvent, Realm, Returns, TabDriver, TabOptions, TargetId,
+    WindowPlacement, World,
 };
 use serde_json::{Value, json};
 use tokio::sync::broadcast;
@@ -119,7 +119,10 @@ async fn lifecycle_events_become_page_events() {
     assert!(matches!(next(&mut events).await, PageEvent::NavigationStarted { navigation: Some(n), .. } if n.as_str() == "n1"));
     fake.emit("browsingContext.contextDestroyed", json!({ "context": "child", "parent": "top" }));
     assert!(matches!(next(&mut events).await, PageEvent::FrameDetached(f) if f.as_str() == "child"));
-    fake.emit("browsingContext.navigationCommitted", json!({ "context": "top", "navigation": "n1", "url": "about:neterror?e=dnsNotFound&u=http%3A//c/&c=UTF-8" }));
+    fake.emit(
+        "browsingContext.navigationCommitted",
+        json!({ "context": "top", "navigation": "n1", "url": "about:neterror?e=dnsNotFound&u=http%3A//c/&c=UTF-8" }),
+    );
     let document = match next(&mut events).await {
         PageEvent::Committed { document, url, navigation, .. } => {
             assert_eq!(url, "http://c/");
@@ -224,9 +227,8 @@ async fn refs_encode_nodes_and_objects_and_go_stale_without_a_round_trip() {
     };
     let main = tab.adopt(&node, World::Main).await.unwrap();
     assert_eq!(main.world, World::Main);
-    let called = tab
-        .call(&browse_core::Receiver::Ref(main.clone()), "function () { return 1 }", &[browse_core::Arg::Ref(node.clone())], CallOptions::default())
-        .await;
+    let called =
+        tab.call(&browse_core::Receiver::Ref(main.clone()), "function () { return 1 }", &[browse_core::Arg::Ref(node.clone())], CallOptions::default()).await;
     assert!(matches!(called, Ok(Ok(Evaluated::Json(v))) if v == "ok"));
     let sent = &fake.sent("script.callFunction")[0];
     assert_eq!(sent["this"], json!({ "sharedId": "s1" }));
@@ -288,7 +290,6 @@ async fn a_closed_connection_closes_the_tab() {
     fake.close();
     assert!(matches!(next(&mut events).await, PageEvent::Closed(CloseReason::BrowserDisconnected)));
 }
-
 
 #[tokio::test]
 async fn a_javascript_url_is_refused_without_asking_the_browser() {
@@ -369,8 +370,8 @@ async fn open_placed_beside_missing_reference_maps_to_stale() {
 
 #[tokio::test]
 async fn target_windows_reports_and_filters_client_windows() {
-    use std::collections::HashMap;
     use browse_core::BrowserDriver;
+    use std::collections::HashMap;
     let fake = Fake::new(|_, _| Some(Ok(json!({}))));
     fake.set_tree(json!([
         { "context": "tab-a", "url": "about:blank", "clientWindow": "win-1" },
@@ -381,12 +382,8 @@ async fn target_windows_reports_and_filters_client_windows() {
     let driver = crate::BiDiBrowserDriver::new(driver_info(), fake.clone()).await.unwrap();
 
     let all = driver.target_windows(&[]).await.unwrap();
-    let expected: HashMap<TargetId, String> = [
-        (TargetId::from("tab-a"), "win-1".to_string()),
-        (TargetId::from("tab-b"), "win-2".to_string()),
-    ]
-    .into_iter()
-    .collect();
+    let expected: HashMap<TargetId, String> =
+        [(TargetId::from("tab-a"), "win-1".to_string()), (TargetId::from("tab-b"), "win-2".to_string())].into_iter().collect();
     assert_eq!(all, expected);
     assert_eq!(fake.sent("browsingContext.getTree")[0]["maxDepth"], 0);
 
@@ -409,9 +406,7 @@ fn driver_info() -> browse_core::DriverInfo {
 #[tokio::test]
 async fn watchdog_ignores_transient_about_blank_during_non_blank_navigation() {
     let fake = Fake::new(|method, params| {
-        if method == "script.evaluate"
-            && params["expression"].as_str().is_some_and(|expr| expr.contains("__browseDocument"))
-        {
+        if method == "script.evaluate" && params["expression"].as_str().is_some_and(|expr| expr.contains("__browseDocument")) {
             return Some(Ok(json!({
                 "type": "success",
                 "result": {
@@ -434,14 +429,8 @@ async fn watchdog_ignores_transient_about_blank_during_non_blank_navigation() {
 
     // Let the bfcache watchdog fire at least once while the document swap transiently reports about:blank.
     tokio::time::sleep(Duration::from_millis(350)).await;
-    assert!(
-        !fake.sent("script.evaluate").is_empty(),
-        "watchdog should have probed the pending navigation"
-    );
-    assert!(
-        matches!(events.try_recv(), Err(broadcast::error::TryRecvError::Empty)),
-        "transient about:blank must not synthesize a commit"
-    );
+    assert!(!fake.sent("script.evaluate").is_empty(), "watchdog should have probed the pending navigation");
+    assert!(matches!(events.try_recv(), Err(broadcast::error::TryRecvError::Empty)), "transient about:blank must not synthesize a commit");
 
     // The real navigationCommitted must still be honored (not suppressed as synthesized).
     fake.emit("browsingContext.navigationCommitted", json!({ "context": "top", "navigation": "n-gate", "url": "http://c/gate" }));

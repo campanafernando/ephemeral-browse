@@ -39,8 +39,8 @@ mod watchdog;
 
 pub use browser::RelayBrowser;
 pub use relay::{AutoUpdateStatus, InstalledBrowsers, Relay};
-pub use serve::{RelayHandle, ServeOptions, call_tool, clear_secret_resolver, serve, serve_until, set_secret_resolver, start};
 pub use rowse::{rowse_enabled, rowse_tools};
+pub use serve::{RelayHandle, ServeOptions, call_tool, clear_secret_resolver, serve, serve_until, set_secret_resolver, start};
 pub use tools::tools;
 
 #[cfg(test)]

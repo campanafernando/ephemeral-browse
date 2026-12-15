@@ -87,9 +87,7 @@ impl ExtensionTab {
     }
 
     pub fn cdp(&mut self, relay: &Arc<Relay>, tab: i64) -> Arc<crate::cdp::TabCdp> {
-        self.cdp
-            .get_or_insert_with(|| Arc::new(crate::cdp::TabCdp { relay: relay.clone(), tab, events: self.events.downgrade() }))
-            .clone()
+        self.cdp.get_or_insert_with(|| Arc::new(crate::cdp::TabCdp { relay: relay.clone(), tab, events: self.events.downgrade() })).clone()
     }
 }
 
@@ -140,8 +138,15 @@ pub struct DriverEntry {
 }
 
 impl DriverEntry {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(key: String, id: String, name: String, version: Option<String>, endpoint: Option<String>, local: bool, driver: Arc<dyn browse_core::BrowserDriver>) -> Self {
+    pub fn new(
+        key: String,
+        id: String,
+        name: String,
+        version: Option<String>,
+        endpoint: Option<String>,
+        local: bool,
+        driver: Arc<dyn browse_core::BrowserDriver>,
+    ) -> Self {
         let info = driver.info();
         Self {
             key,
@@ -524,20 +529,19 @@ impl Leases {
 
     fn snapshot(&self, tab: i64) -> LeaseView {
         match self.active.get(&tab) {
-            Some(lease) => LeaseView {
-                tab,
-                owner: Some(lease.owner.clone()),
-                fencing: Some(lease.fencing),
-                ttl: Some(lease.ttl),
-                expires_at: Some(lease.expires_at),
-            },
+            Some(lease) => {
+                LeaseView { tab, owner: Some(lease.owner.clone()), fencing: Some(lease.fencing), ttl: Some(lease.ttl), expires_at: Some(lease.expires_at) }
+            }
             None => LeaseView { tab, owner: None, fencing: self.seq.get(&tab).copied(), ttl: None, expires_at: None },
         }
     }
 
     fn held_by_other(tab: i64, holder: &Lease, now: Instant) -> String {
         let ms = holder.expires_at.saturating_duration_since(now).as_millis();
-        format!("Tab {tab} is leased by {} (fencing {}, expires in {ms} ms). Wait for expiry or release, or check with lease status.", holder.owner, holder.fencing)
+        format!(
+            "Tab {tab} is leased by {} (fencing {}, expires in {ms} ms). Wait for expiry or release, or check with lease status.",
+            holder.owner, holder.fencing
+        )
     }
 
     /// Grants `tab` to `owner`. A live lease held by `owner` is renewed (fencing unchanged); held by another
@@ -745,9 +749,7 @@ impl State {
         self.restorable.retain(|_, held| held.browser_key != browser_key || keep_tabs.contains(&held.tab));
         let tabs = &self.tabs;
         let reconnect_owners = &self.reconnect_owners;
-        self.ids.drop_stale_seeded(browser_key, |tab| {
-            tabs.contains_key(&tab) || keep_tabs.contains(&tab) || reconnect_owners.values().any(|k| k.tab == tab)
-        });
+        self.ids.drop_stale_seeded(browser_key, |tab| tabs.contains_key(&tab) || keep_tabs.contains(&tab) || reconnect_owners.values().any(|k| k.tab == tab));
     }
 
     /// Releases a single pre-seeded id mapping (and any `restorable` entry) for a tab that failed inventory setup.
@@ -1122,9 +1124,10 @@ impl Relay {
         params["tabId"] = local.into();
         let result = self.ext_link_raw(&link, method, params, None).await;
         if let Err(RpcError::Remote(message)) = &result
-            && missing_tab(message) {
-                self.me().forget_missing_tab(tab, method);
-            }
+            && missing_tab(message)
+        {
+            self.me().forget_missing_tab(tab, method);
+        }
         result
     }
 
@@ -1178,9 +1181,10 @@ impl Relay {
             Err(RpcError::Remote(message)) if message.starts_with(NAVIGATE_DETACHED) => {
                 let url = message[NAVIGATE_DETACHED.len()..].to_string();
                 if !url.is_empty()
-                    && let Some(entry) = self.st().tabs.get_mut(&tab) {
-                        entry.url = url.clone();
-                    }
+                    && let Some(entry) = self.st().tabs.get_mut(&tab)
+                {
+                    entry.url = url.clone();
+                }
                 return Err(RpcError::Remote(navigate_detached_message(&url)));
             }
             Err(RpcError::Remote(message))

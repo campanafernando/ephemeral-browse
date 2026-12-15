@@ -28,7 +28,18 @@ impl Browser for FakeBrowser {
         anyhow::bail!("no tabs here")
     }
     async fn tabs(&self) -> anyhow::Result<Vec<TabInfo>> {
-        Ok(vec![TabInfo { tab: 7, url: "https://example.com/".into(), title: "Example".into(), lent: false, opener: None, chosen: None, last_used: None, busy: false, handoff: None, options: TabOptions::default() }])
+        Ok(vec![TabInfo {
+            tab: 7,
+            url: "https://example.com/".into(),
+            title: "Example".into(),
+            lent: false,
+            opener: None,
+            chosen: None,
+            last_used: None,
+            busy: false,
+            handoff: None,
+            options: TabOptions::default(),
+        }])
     }
     async fn close_tab(&self, _: TabId) -> anyhow::Result<()> {
         Ok(())
@@ -68,12 +79,21 @@ impl Tool for Fake {
         Ok(match self.0 {
             "echo" => ToolOutput::text(args.to_string()),
             "fail" => ToolOutput::error(args["message"].as_str().unwrap_or("failed").to_string()),
-            "picture" => ToolOutput { content: vec![Content::Image { data: "iVBORw0KGgo=".into(), mime_type: "image/png".into() }], is_error: false, structured_content: None },
+            "picture" => ToolOutput {
+                content: vec![Content::Image { data: "iVBORw0KGgo=".into(), mime_type: "image/png".into() }],
+                is_error: false,
+                structured_content: None,
+            },
             // Without a tab, navigate opens tab 7.
-            "navigate" => ToolOutput::text(json!({ "tab": args.get("tab").cloned().unwrap_or(json!(7)), "url": args["url"], "title": "T", "status": 200, "navigated": true }).to_string()),
+            "navigate" => ToolOutput::text(
+                json!({ "tab": args.get("tab").cloned().unwrap_or(json!(7)), "url": args["url"], "title": "T", "status": 200, "navigated": true }).to_string(),
+            ),
             // Echo the upload args so a test can see what setInputFiles hands the tool.
             "upload" | "pdf" => ToolOutput::text(args.to_string()),
-            "cut" => ToolOutput { structured_content: Some(json!({ "value": null, "truncated": "the result is 300002 characters" })), ..ToolOutput::text("\"xxxx\n… [truncated: the result is 300002 characters]") },
+            "cut" => ToolOutput {
+                structured_content: Some(json!({ "value": null, "truncated": "the result is 300002 characters" })),
+                ..ToolOutput::text("\"xxxx\n… [truncated: the result is 300002 characters]")
+            },
             "handoff" => {
                 tokio::time::sleep(Duration::from_millis(args["ms"].as_u64().unwrap_or(0))).await;
                 ToolOutput::text(json!({ "outcome": "continued" }).to_string())
@@ -100,7 +120,8 @@ fn front_context() -> (ToolContext, Arc<Front>) {
 }
 
 fn execute() -> Arc<dyn Tool> {
-    let fakes: Vec<Arc<dyn Tool>> = ["echo", "fail", "picture", "navigate", "handoff", "upload", "cut", "pdf"].into_iter().map(|n| Arc::new(Fake(n)) as Arc<dyn Tool>).collect();
+    let fakes: Vec<Arc<dyn Tool>> =
+        ["echo", "fail", "picture", "navigate", "handoff", "upload", "cut", "pdf"].into_iter().map(|n| Arc::new(Fake(n)) as Arc<dyn Tool>).collect();
     crate::tools(&fakes).remove(0)
 }
 
@@ -177,7 +198,11 @@ async fn handled_rejections_do_not_warn() {
 
 #[tokio::test]
 async fn navigation_and_images() {
-    let (text, output) = run_in(&context(), json!({ "code": "const r = await page.goto('https://example.com/a'); return { status: r.status(), ok: r.ok(), shot: await browse.picture() }" })).await;
+    let (text, output) = run_in(
+        &context(),
+        json!({ "code": "const r = await page.goto('https://example.com/a'); return { status: r.status(), ok: r.ok(), shot: await browse.picture() }" }),
+    )
+    .await;
     assert!(!output.is_error, "{text}");
     assert!(text.starts_with("tab: 7\n"), "the result names the tab page.goto opened: {text}");
     assert!(text.contains(r#""status":200"#) && text.contains(r#""shot":{"type":"image","mimeType":"image/png""#), "{text}");
@@ -254,18 +279,26 @@ async fn set_input_files_sends_paths_and_inline_bytes() {
     let last_modified: u64 = last_modified.lines().last().unwrap().parse().unwrap();
     assert!(last_modified > 1_704_067_200_000, "{last_modified}");
 
-    let (message, output) = run_in(&context(), json!({ "code": "try { await page.setInputFiles('#file', { name: 'x.txt' }) } catch (e) { return e.message }", "tab": 7 })).await;
+    let (message, output) =
+        run_in(&context(), json!({ "code": "try { await page.setInputFiles('#file', { name: 'x.txt' }) } catch (e) { return e.message }", "tab": 7 })).await;
     assert!(!output.is_error, "{message}");
     assert!(message.contains("Uint8Array") && message.contains("base64"), "{message}");
     // A string buffer is mistake-prone text, not the bytes base64 decoding would produce.
-    let (message, output) = run_in(&context(), json!({ "code": "try { await page.setInputFiles('#file', { name: 'x.bin', buffer: 'AAEC' }) } catch (e) { return e.message }", "tab": 7 })).await;
+    let (message, output) = run_in(
+        &context(),
+        json!({ "code": "try { await page.setInputFiles('#file', { name: 'x.bin', buffer: 'AAEC' }) } catch (e) { return e.message }", "tab": 7 }),
+    )
+    .await;
     assert!(!output.is_error, "{message}");
     assert!(message.contains("pass base64 as data"), "{message}");
 }
 
 #[tokio::test]
 async fn timers_state_and_limits() {
-    assert_eq!(ok("let n = 0; const t = setInterval(() => n++, 10); await new Promise((r) => setTimeout(r, 120)); clearInterval(t); return n > 3").await, "true");
+    assert_eq!(
+        ok("let n = 0; const t = setInterval(() => n++, 10); await new Promise((r) => setTimeout(r, 120)); clearInterval(t); return n > 3").await,
+        "true"
+    );
     let never = err("await new Promise(() => {})").await;
     assert!(never.contains("nothing will ever settle"), "{never}");
 
@@ -320,7 +353,9 @@ async fn bring_to_front_calls_the_browser_and_reports_refusal_as_a_warning() {
     assert!(!output.is_error, "a refusal is a warning, not a script error: {text}");
     assert!(text.contains("completed"), "{text}");
     assert!(
-        text.contains("Warnings:") && text.contains("page.bringToFront(): browse blocked Page.bringToFront") && text.contains("OPENCODE_BROWSER_ALLOW_FOREGROUND=1"),
+        text.contains("Warnings:")
+            && text.contains("page.bringToFront(): browse blocked Page.bringToFront")
+            && text.contains("OPENCODE_BROWSER_ALLOW_FOREGROUND=1"),
         "{text}"
     );
     assert_eq!(front.tabs.lock().unwrap().len(), 2, "the refused call was still attempted");
@@ -415,7 +450,11 @@ async fn new_page_keeps_the_options_of_its_tab() {
 
     let (text, failed, calls) = run(json!({ "code": "await browser.newPage({ group: 'other', keepOpen: false })", "tab": 7 })).await;
     assert!(!failed, "{text}");
-    assert_eq!(calls, vec![json!({ "action": "new", "group": "other", "allowedOrigins": ["example.com"], "keepOpen": false, "browser": "chrome-mac" })], "options given replace the inherited ones");
+    assert_eq!(
+        calls,
+        vec![json!({ "action": "new", "group": "other", "allowedOrigins": ["example.com"], "keepOpen": false, "browser": "chrome-mac" })],
+        "options given replace the inherited ones"
+    );
 
     let (text, failed, calls) = run(json!({ "code": "await context.newPage()" })).await;
     assert!(!failed, "{text}");
@@ -426,7 +465,11 @@ async fn new_page_keeps_the_options_of_its_tab() {
     assert!(!failed && text.contains("Page(no tab yet) Page(tab 10)"), "{text}");
     assert_eq!(calls.len(), 1, "{calls:?}");
     let navigate = &calls[0]["navigate"];
-    assert_eq!((navigate["url"].as_str(), navigate["readOnly"].as_bool(), navigate["allowedOrigins"].clone()), (Some("https://example.com/b"), Some(true), json!(["example.com"])), "{navigate}");
+    assert_eq!(
+        (navigate["url"].as_str(), navigate["readOnly"].as_bool(), navigate["allowedOrigins"].clone()),
+        (Some("https://example.com/b"), Some(true), json!(["example.com"])),
+        "{navigate}"
+    );
     assert!(navigate.get("tab").is_none(), "{navigate}");
 
     // After page.close() (the tab leaves the list) a new page still keeps the closed tab's options.

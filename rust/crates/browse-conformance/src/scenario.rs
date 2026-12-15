@@ -151,10 +151,7 @@ fn schema_checked(output: ToolOutput, schema: Option<Value>) -> ToolOutput {
 }
 
 pub fn ref_of(snapshot: &str, needle: &str) -> anyhow::Result<String> {
-    let line = snapshot
-        .lines()
-        .find(|l| l.contains(needle))
-        .ok_or_else(|| anyhow!("no snapshot line with {needle:?} in:\n{snapshot}"))?;
+    let line = snapshot.lines().find(|l| l.contains(needle)).ok_or_else(|| anyhow!("no snapshot line with {needle:?} in:\n{snapshot}"))?;
     let start = line.find("[ref=").ok_or_else(|| anyhow!("no ref on {line:?}"))? + 5;
     Ok(line[start..].split([']', ' ']).next().unwrap_or_default().to_string())
 }
@@ -257,14 +254,7 @@ impl Run<'_> {
     }
 
     /// Polls a tool (every 100 ms, for at most `within`) until `done` holds for its result, and records the last call.
-    pub async fn eventually(
-        &mut self,
-        step: &str,
-        tool: &str,
-        args: Value,
-        within: Duration,
-        done: impl Fn(&Value) -> bool,
-    ) -> anyhow::Result<(bool, Value)> {
+    pub async fn eventually(&mut self, step: &str, tool: &str, args: Value, within: Duration, done: impl Fn(&Value) -> bool) -> anyhow::Result<(bool, Value)> {
         let started = Instant::now();
         loop {
             let output = self.quiet(tool, args.clone()).await?;
@@ -296,12 +286,7 @@ impl Run<'_> {
 
     pub async fn viewport(&mut self, step: &str, tab: TabId) -> anyhow::Result<()> {
         let (width, height) = VIEWPORT;
-        self.ok(
-            step,
-            "emulate",
-            json!({ "tab": tab, "viewport": { "width": width, "height": height, "deviceScaleFactor": 1 } }),
-        )
-        .await?;
+        self.ok(step, "emulate", json!({ "tab": tab, "viewport": { "width": width, "height": height, "deviceScaleFactor": 1 } })).await?;
         Ok(())
     }
 
@@ -421,11 +406,11 @@ async fn spa(r: &mut Run<'_>) -> anyhow::Result<()> {
     r.ok("reload", "navigate", json!({ "tab": tab, "action": "reload" })).await?;
     r.ok("redirects", "navigate", json!({ "tab": tab, "url": r.url("/redirect/3") })).await?;
     r.ok("not-found", "navigate", json!({ "tab": tab, "url": r.url("/missing") })).await?;
-    r.eval("not-found-timing", tab, "(() => { const e = performance.getEntriesByType('navigation')[0]; return [e.responseStatus, e.name, document.title] })()").await?;
+    r.eval("not-found-timing", tab, "(() => { const e = performance.getEntriesByType('navigation')[0]; return [e.responseStatus, e.name, document.title] })()")
+        .await?;
     r.ok("server-error", "navigate", json!({ "tab": tab, "url": r.url("/status/500") })).await?;
     r.ok("spa-again", "navigate", json!({ "tab": tab, "url": r.url("/spa") })).await?;
-    let home_downloads = browse_core::files::home_dir()
-        .map(|h| h.join("Downloads").join("conformance.bin"));
+    let home_downloads = browse_core::files::home_dir().map(|h| h.join("Downloads").join("conformance.bin"));
     let existed = home_downloads.as_ref().is_some_and(|p| p.exists());
     r.ok("download-link", "click", json!({ "tab": tab, "selector": "text=Download file" })).await?;
     let target = r.downloads().join("conformance.bin");
@@ -462,7 +447,14 @@ async fn frames(r: &mut Run<'_>) -> anyhow::Result<()> {
     )
     .await?;
     r.text("snapshot-after", "snapshot", json!({ "tab": tab, "diff": true })).await?;
-    r.call("click-sandboxed", "click", json!({ "tab": tab, "selector": "iframe[title=\"Sandboxed\"] >> frame >> role=button", "timeout": 2000 }), Expect::Ok, &[]).await?;
+    r.call(
+        "click-sandboxed",
+        "click",
+        json!({ "tab": tab, "selector": "iframe[title=\"Sandboxed\"] >> frame >> role=button", "timeout": 2000 }),
+        Expect::Ok,
+        &[],
+    )
+    .await?;
     r.ok("cross-alert", "click", json!({ "tab": tab, "selector": "iframe[title=\"Cross origin\"] >> frame >> #calert" })).await?;
     r.ok("answer-cross-alert", "dialog", json!({ "tab": tab, "action": "accept" })).await?;
     r.ok("remove-frame", "click", json!({ "tab": tab, "selector": "#remove" })).await?;
@@ -491,11 +483,15 @@ async fn dialogs(r: &mut Run<'_>) -> anyhow::Result<()> {
     r.eval("after-sequence", tab, "document.getElementById('out').textContent").await?;
     r.ok("auto-accept", "dialog", json!({ "tab": tab, "auto": "accept" })).await?;
     r.ok("auto-confirm", "click", json!({ "tab": tab, "selector": "#confirm" })).await?;
-    r.eventually("after-auto", "eval", json!({ "tab": tab, "expression": "document.getElementById('out').textContent" }), Duration::from_secs(5), |v| v == "confirm true").await?;
+    r.eventually("after-auto", "eval", json!({ "tab": tab, "expression": "document.getElementById('out').textContent" }), Duration::from_secs(5), |v| {
+        v == "confirm true"
+    })
+    .await?;
     r.ok("auto-off", "dialog", json!({ "tab": tab, "auto": "off" })).await?;
     r.ok("frame-confirm", "click", json!({ "tab": tab, "selector": "iframe[title=\"Dialog frame\"] >> frame >> #fa" })).await?;
     r.ok("accept-frame-confirm", "dialog", json!({ "tab": tab, "action": "accept" })).await?;
-    r.ok("frame-result", "eval", json!({ "tab": tab, "frame": "iframe[title=\"Dialog frame\"]", "expression": "document.getElementById('fr').textContent" })).await?;
+    r.ok("frame-result", "eval", json!({ "tab": tab, "frame": "iframe[title=\"Dialog frame\"]", "expression": "document.getElementById('fr').textContent" }))
+        .await?;
     r.ok("guard-unload", "click", json!({ "tab": tab, "selector": "#guard" })).await?;
     r.ok("leave-guarded", "navigate", json!({ "tab": tab, "url": r.url("/spa") })).await?;
     r.ok("alert-on-load", "navigate", json!({ "tab": tab, "url": r.url("/dialogs/onload") })).await?;
@@ -510,12 +506,21 @@ async fn upload(r: &mut Run<'_>) -> anyhow::Result<()> {
     let c = r.write_file("charlie.txt", "charlie")?;
     let tab = r.open("/upload").await?;
     r.ok("single", "upload", json!({ "tab": tab, "selector": "#single", "files": [a] })).await?;
-    r.eventually("single-shown", "eval", json!({ "tab": tab, "expression": "document.getElementById('out').textContent" }), Duration::from_secs(5), |v| v != "none").await?;
+    r.eventually("single-shown", "eval", json!({ "tab": tab, "expression": "document.getElementById('out').textContent" }), Duration::from_secs(5), |v| {
+        v != "none"
+    })
+    .await?;
     r.ok("hidden-multiple", "upload", json!({ "tab": tab, "selector": "#picker", "files": [b, c] })).await?;
-    r.eventually("multiple-shown", "eval", json!({ "tab": tab, "expression": "document.getElementById('out').textContent" }), Duration::from_secs(5), |v| v.as_str().is_some_and(|t| t.starts_with("hidden"))).await?;
+    r.eventually("multiple-shown", "eval", json!({ "tab": tab, "expression": "document.getElementById('out').textContent" }), Duration::from_secs(5), |v| {
+        v.as_str().is_some_and(|t| t.starts_with("hidden"))
+    })
+    .await?;
     let data = base64::engine::general_purpose::STANDARD.encode("delta");
     r.ok("inline", "upload", json!({ "tab": tab, "selector": "#single", "files": { "name": "delta.txt", "data": data } })).await?;
-    r.eventually("inline-shown", "eval", json!({ "tab": tab, "expression": "document.getElementById('out').textContent" }), Duration::from_secs(5), |v| v.as_str().is_some_and(|t| t.contains("delta"))).await?;
+    r.eventually("inline-shown", "eval", json!({ "tab": tab, "expression": "document.getElementById('out').textContent" }), Duration::from_secs(5), |v| {
+        v.as_str().is_some_and(|t| t.contains("delta"))
+    })
+    .await?;
     r.err("not-multiple", "upload", json!({ "tab": tab, "selector": "#single", "files": [a.clone(), a] })).await?;
     r.err("outside-roots", "upload", json!({ "tab": tab, "selector": "#single", "files": ["/etc/hosts"] })).await?;
     Ok(())
@@ -523,13 +528,22 @@ async fn upload(r: &mut Run<'_>) -> anyhow::Result<()> {
 
 async fn drag(r: &mut Run<'_>) -> anyhow::Result<()> {
     let tab = r.open("/drag").await?;
-    let track = r.eval("track-rect", tab, "(() => { const b = document.getElementById('track').getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height } })()").await?;
+    let track = r
+        .eval(
+            "track-rect",
+            tab,
+            "(() => { const b = document.getElementById('track').getBoundingClientRect(); return { x: b.x, y: b.y, width: b.width, height: b.height } })()",
+        )
+        .await?;
     let x = track["x"].as_f64().unwrap_or(0.0);
     let y = track["y"].as_f64().unwrap_or(0.0) + 10.0;
     r.ok("slide", "drag", json!({ "tab": tab, "from": { "x": x + 10.0, "y": y }, "to": { "x": x + 300.0, "y": y } })).await?;
     r.eval("slider-value", tab, "document.getElementById('value').textContent").await?;
     r.ok("html5", "drag", json!({ "tab": tab, "from": "#src", "to": "#drop" })).await?;
-    r.eventually("dropped", "eval", json!({ "tab": tab, "expression": "document.getElementById('dnd').textContent" }), Duration::from_secs(5), |v| v != "no drop").await?;
+    r.eventually("dropped", "eval", json!({ "tab": tab, "expression": "document.getElementById('dnd').textContent" }), Duration::from_secs(5), |v| {
+        v != "no drop"
+    })
+    .await?;
     r.ok("drag-events", "eval", json!({ "tab": tab, "world": "main", "expression": "window.__drag" })).await?;
     Ok(())
 }
@@ -556,8 +570,8 @@ async fn network(r: &mut Run<'_>) -> anyhow::Result<()> {
     // Chromium can hold a finished request briefly for extra header info), so status can be short by one or more
     // exchanges. Wait for every request the fixture served before recording the counters.
     let expected = r.sites().requests("/api/").len() as u64;
-    let (settled, status) =
-        r.eventually("status", "network", json!({ "tab": tab, "action": "status" }), Duration::from_secs(5), |status| {
+    let (settled, status) = r
+        .eventually("status", "network", json!({ "tab": tab, "action": "status" }), Duration::from_secs(5), |status| {
             status["entryCount"].as_u64() == Some(expected)
         })
         .await?;
@@ -615,7 +629,10 @@ async fn visual(r: &mut Run<'_>) -> anyhow::Result<()> {
     r.image("jpeg", "screenshot", json!({ "tab": tab, "format": "jpeg", "quality": 90 }), &[]).await?;
     r.ok("record-start", "recording", json!({ "tab": tab, "action": "start", "path": "clip.mkv", "frameRate": 10 })).await?;
     r.ok("record-flip", "click", json!({ "tab": tab, "selector": "#recolor" })).await?;
-    r.eventually("record-frames", "recording", json!({ "tab": tab, "action": "status" }), Duration::from_secs(5), |v| v["frameCount"].as_u64().is_some_and(|n| n >= 2)).await?;
+    r.eventually("record-frames", "recording", json!({ "tab": tab, "action": "status" }), Duration::from_secs(5), |v| {
+        v["frameCount"].as_u64().is_some_and(|n| n >= 2)
+    })
+    .await?;
     r.ok("record-stop", "recording", json!({ "tab": tab, "action": "stop" })).await?;
     Ok(())
 }
@@ -719,12 +736,7 @@ async fn script(r: &mut Run<'_>) -> anyhow::Result<()> {
         json!({ "tab": tab, "timeoutMs": 10000, "code": "await page.getByLabel(\"Query\").fill(\"conformance\");\nawait page.getByRole(\"button\", { name: \"Search\" }).click();\nreturn await page.locator(\"#result\").textContent();" }),
     )
     .await?;
-    r.err(
-        "execute-error",
-        "execute",
-        json!({ "tab": tab, "timeoutMs": 10000, "code": "await page.locator(\"#nope\").click({ timeout: 500 });" }),
-    )
-    .await?;
+    r.err("execute-error", "execute", json!({ "tab": tab, "timeoutMs": 10000, "code": "await page.locator(\"#nope\").click({ timeout: 500 });" })).await?;
     r.eval("result", tab, "document.getElementById('result').textContent").await?;
     Ok(())
 }

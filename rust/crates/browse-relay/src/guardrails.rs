@@ -98,10 +98,8 @@ const STORAGE_ALL_ORIGINS: &[(&str, &str)] = &[
     ("ServiceWorker.stopAllWorkers", "it stops every site's service workers"),
 ];
 const ORIGIN_PARAMS: &[&str] = &["securityOrigin", "storageKey", "origin", "ownerOrigin", "issuerOrigin", "scopeURL", "topLevelSite"];
-const RESTRICTED_SCHEMES: &[&str] = &[
-    "file", "chrome", "chrome-extension", "chrome-untrusted", "chrome-search", "devtools", "view-source", "edge", "brave", "opera", "vivaldi",
-    "filesystem",
-];
+const RESTRICTED_SCHEMES: &[&str] =
+    &["file", "chrome", "chrome-extension", "chrome-untrusted", "chrome-search", "devtools", "view-source", "edge", "brave", "opera", "vivaldi", "filesystem"];
 
 pub(crate) fn env_on(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| v == "1")
@@ -204,7 +202,11 @@ fn guard_with(method: &str, params: &Value, read_only: bool, allow_foreground: b
             }
         }
     }
-    if !COOKIE_READS.contains(&method) && method != "Storage.setCookies" && STORAGE_DOMAINS.iter().any(|d| method.starts_with(d)) && !env_on("OPENCODE_BROWSER_ALLOW_ALL_STORAGE") {
+    if !COOKIE_READS.contains(&method)
+        && method != "Storage.setCookies"
+        && STORAGE_DOMAINS.iter().any(|d| method.starts_with(d))
+        && !env_on("OPENCODE_BROWSER_ALLOW_ALL_STORAGE")
+    {
         if let Some((_, reason)) = STORAGE_ALL_ORIGINS.iter().find(|(m, _)| *m == method) {
             return Some(format!("browse blocked {method}: {reason}. Set OPENCODE_BROWSER_ALLOW_ALL_STORAGE=1 on the relay to allow it."));
         }
@@ -226,12 +228,14 @@ fn guard_with(method: &str, params: &Value, read_only: bool, allow_foreground: b
     }
     if matches!(method, "Page.navigate" | "Target.createTarget")
         && let Some(scheme) = params.get("url").and_then(Value::as_str).and_then(|u| url::Url::parse(u).ok()).map(|u| u.scheme().to_string())
-            && RESTRICTED_SCHEMES.contains(&scheme.as_str()) && !(scheme == "file" && env_on("OPENCODE_BROWSER_ALLOW_FILE_URLS")) {
-                let hint = if scheme == "file" { " Set OPENCODE_BROWSER_ALLOW_FILE_URLS=1 on the relay to allow file: URLs." } else { "" };
-                return Some(format!(
-                    "browse blocked {method} to a {scheme}: URL: agents can't open browser-internal pages, other extensions, DevTools or local files.{hint}"
-                ));
-            }
+        && RESTRICTED_SCHEMES.contains(&scheme.as_str())
+        && !(scheme == "file" && env_on("OPENCODE_BROWSER_ALLOW_FILE_URLS"))
+    {
+        let hint = if scheme == "file" { " Set OPENCODE_BROWSER_ALLOW_FILE_URLS=1 on the relay to allow file: URLs." } else { "" };
+        return Some(format!(
+            "browse blocked {method} to a {scheme}: URL: agents can't open browser-internal pages, other extensions, DevTools or local files.{hint}"
+        ));
+    }
     if matches!(method, "Page.navigate" | "Target.createTarget")
         && let Some(url) = params.get("url").and_then(Value::as_str).and_then(|u| url::Url::parse(u.trim()).ok())
         && url.scheme() == "about"

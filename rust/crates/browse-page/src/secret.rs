@@ -12,12 +12,11 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Result, anyhow, bail};
 use async_trait::async_trait;
 use browse_core::secrets::{
-    CAPABILITY_ENV, PasswordTarget, ResolvedSecret, SecretRef, SecretRegistry, SecretResolveContext, SecretResolver, SecretValue, capability_flag_on, tab_registry,
+    CAPABILITY_ENV, PasswordTarget, ResolvedSecret, SecretRef, SecretRegistry, SecretResolveContext, SecretResolver, SecretValue, capability_flag_on,
+    tab_registry,
 };
 use browse_core::{TabId, ToolContext, ToolOutput, sha256_hex};
-use rowser_vault::{
-    BlindFillTarget, CapabilityGate, FieldIdentity, FillError, FillOutcome, FillRequest, ResolvedFillSecret, SecretValue as VaultSecretValue,
-};
+use rowser_vault::{BlindFillTarget, CapabilityGate, FieldIdentity, FillError, FillOutcome, FillRequest, ResolvedFillSecret, SecretValue as VaultSecretValue};
 use serde_json::{Value, json};
 
 use crate::actions;
@@ -84,8 +83,8 @@ fn stable_field_id(raw: &str) -> String {
         }
     }
     let parts: Vec<&str> = id.split('-').collect();
-    let uuid_shape = parts.len() == 5
-        && [8usize, 4, 4, 4, 12].iter().zip(&parts).all(|(len, part)| part.len() == *len && part.chars().all(|c| c.is_ascii_hexdigit()));
+    let uuid_shape =
+        parts.len() == 5 && [8usize, 4, 4, 4, 12].iter().zip(&parts).all(|(len, part)| part.len() == *len && part.chars().all(|c| c.is_ascii_hexdigit()));
     if uuid_shape {
         return String::new();
     }
@@ -184,13 +183,10 @@ async fn fill_secret_with(ctx: ToolContext, args: Value, transform: Transform) -
     };
     // Parse first: an invalid ref or a missing target refuses before the page is touched and before any resolve.
     let (reference, spec) = parse_secret_args_for(&args, tool)?;
-    let resolver = ctx
-        .browser
-        .secret_resolver()
-        .ok_or_else(|| {
-            let cause = ctx.browser.secret_resolver_error().map(|error| format!(": {error}")).unwrap_or_default();
-            anyhow!("no secret resolver is configured{cause}, so {reference} cannot be filled; nothing was filled")
-        })?;
+    let resolver = ctx.browser.secret_resolver().ok_or_else(|| {
+        let cause = ctx.browser.secret_resolver_error().map(|error| format!(": {error}")).unwrap_or_default();
+        anyhow!("no secret resolver is configured{cause}, so {reference} cannot be filled; nothing was filled")
+    })?;
     let c = open_input(&ctx, &args, tool).await?;
     let timeout = timeout_arg(&args, crate::tools::ACTION_TIMEOUT_MS);
     let force = bool_arg(&args, "force");
@@ -428,9 +424,7 @@ pub(crate) async fn blind_fill_in_raptor(
     now_unix: u64,
 ) -> Result<FillOutcome> {
     let mut target = RaptorBlindFill { c, input, spec, timeout, force, last_element: None };
-    rowser_vault::blind_fill(&mut target, &request, gate, now_unix)
-        .await
-        .map_err(|error| anyhow!("the blind fill was refused: {error}"))
+    rowser_vault::blind_fill(&mut target, &request, gate, now_unix).await.map_err(|error| anyhow!("the blind fill was refused: {error}"))
 }
 
 struct RaptorBlindFill<'c, 'i, 'p> {
@@ -522,7 +516,8 @@ pub(crate) async fn scrub_text(ctx: &ToolContext, tab: TabId, text: &str) -> Str
 /// Scrubs this tab's filled secrets from a structured result (eval output), at any length and encoding.
 pub(crate) async fn scrub_value(ctx: &ToolContext, tab: TabId, value: &mut Value) {
     if let Ok(registry) = tab_registry(ctx, tab).await
-        && !registry.is_empty() {
+        && !registry.is_empty()
+    {
         registry.redact_value(value);
     }
 }
@@ -559,7 +554,8 @@ pub(crate) async fn refuse_if_password_revealed(ctx: &ToolContext, page: &Arc<Ta
                 // cannot be the one that was filled any more. A timeout or any other live-read error proves
                 // nothing about the field, so the guard stays and the call fails closed (same generic refusal
                 // as the inputState branch below) instead of silently forgetting it.
-                let frame_gone = error.downcast_ref::<crate::target::TargetGone>().is_some_and(|gone| matches!(gone, crate::target::TargetGone::DetachedFrame(_)));
+                let frame_gone =
+                    error.downcast_ref::<crate::target::TargetGone>().is_some_and(|gone| matches!(gone, crate::target::TargetGone::DetachedFrame(_)));
                 let document_changed = page.frame(&target.frame).map(|frame| frame.generation) != Some(target.generation);
                 if frame_gone || document_changed {
                     registry.forget_password_target(&target);
@@ -694,7 +690,10 @@ mod tests {
 
     impl FakeResolver {
         fn value(canary: &str, origins: &[&str]) -> Arc<Self> {
-            Arc::new(Self { calls: Mutex::new(Vec::new()), mode: ResolverMode::Value { canary: canary.to_string(), origins: origins.iter().map(|o| o.to_string()).collect() } })
+            Arc::new(Self {
+                calls: Mutex::new(Vec::new()),
+                mode: ResolverMode::Value { canary: canary.to_string(), origins: origins.iter().map(|o| o.to_string()).collect() },
+            })
         }
         fn calls(&self) -> Vec<String> {
             self.calls.lock().unwrap().clone()
@@ -818,13 +817,26 @@ mod tests {
 
     impl FakeDriver {
         fn document_of(&self, frame: &str) -> DocumentId {
-            self.state.frames.lock().unwrap().iter().find(|frame_info| frame_info.id.as_str() == frame).map(|frame_info| frame_info.document).unwrap_or(DocumentId(1))
+            self.state
+                .frames
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|frame_info| frame_info.id.as_str() == frame)
+                .map(|frame_info| frame_info.document)
+                .unwrap_or(DocumentId(1))
         }
         fn element_ref(&self, frame: &str) -> RemoteRef {
             RemoteRef::new(FrameId::from(frame), World::Isolated, self.document_of(frame), "element")
         }
         fn parent_of(&self, frame: &str) -> Option<String> {
-            self.state.frames.lock().unwrap().iter().find(|info| info.id.as_str() == frame).and_then(|info| info.parent.as_ref().map(|parent| parent.as_str().to_string()))
+            self.state
+                .frames
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|info| info.id.as_str() == frame)
+                .and_then(|info| info.parent.as_ref().map(|parent| parent.as_str().to_string()))
         }
     }
 
@@ -870,12 +882,7 @@ mod tests {
             if !function.starts_with("function (spec") {
                 return eval_ok(Evaluated::Json(json!(true)));
             }
-            let method = function
-                .split("this.")
-                .nth(1)
-                .and_then(|rest| rest.split('(').next())
-                .unwrap_or("")
-                .to_string();
+            let method = function.split("this.").nth(1).and_then(|rest| rest.split('(').next()).unwrap_or("").to_string();
             let spec_values: Vec<Value> = match args.first() {
                 Some(DriverArg::Json(Value::String(text))) => serde_json::from_str(text).unwrap_or_default(),
                 _ => Vec::new(),
@@ -905,11 +912,7 @@ mod tests {
                 "isFocused" => eval_ok(Evaluated::Json(json!(true))),
                 "inputState" => {
                     let live = self.state.live_type.lock().unwrap().clone();
-                    let ty = if live.is_empty() {
-                        if self.state.kind == "password" { "password".to_string() } else { self.state.kind.clone() }
-                    } else {
-                        live
-                    };
+                    let ty = if live.is_empty() { if self.state.kind == "password" { "password".to_string() } else { self.state.kind.clone() } } else { live };
                     eval_ok(Evaluated::Json(json!({
                         "type": ty,
                         "visible": *self.state.live_visible.lock().unwrap(),
@@ -1083,7 +1086,13 @@ mod tests {
     ) -> Harness {
         let mut frames = vec![Frame { id: FrameId::from("main"), parent: None, url: main_url.to_string(), name: String::new(), document: DocumentId(1) }];
         if let Some(url) = child_url {
-            frames.push(Frame { id: FrameId::from("child"), parent: Some(FrameId::from("main")), url: url.to_string(), name: String::new(), document: DocumentId(1) });
+            frames.push(Frame {
+                id: FrameId::from("child"),
+                parent: Some(FrameId::from("main")),
+                url: url.to_string(),
+                name: String::new(),
+                document: DocumentId(1),
+            });
         }
         let driver_state = Arc::new(FakeState_ {
             frames: Mutex::new(frames),
@@ -1300,7 +1309,17 @@ mod tests {
     async fn refuses_a_frame_outside_the_tab_allowlist_before_resolving() {
         // T-RES-02 (mirror): main frame allowed, element frame evil -> refused, resolver never called.
         let resolver = FakeResolver::value(CANARY, &["https://app.example", "https://evil.example"]);
-        let harness = setup("https://app.example/", Some("https://evil.example/login"), &["https://app.example"], Some(resolver.clone()), "password", "ok", false, None, false);
+        let harness = setup(
+            "https://app.example/",
+            Some("https://evil.example/login"),
+            &["https://app.example"],
+            Some(resolver.clone()),
+            "password",
+            "ok",
+            false,
+            None,
+            false,
+        );
         let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#payframe >> frame >> text=Password" })).await;
         assert!(output.is_error, "{}", output_text(&output));
         assert!(resolver.calls().is_empty(), "a refused frame must not dispense the secret");
@@ -1314,7 +1333,17 @@ mod tests {
     async fn refuses_a_ref_bound_to_another_origin() {
         // T-RES-12/F8: both origins are tab-allowed, but this ref is bound to app.example only.
         let resolver = FakeResolver::value(CANARY, &["https://app.example"]);
-        let harness = setup("https://forms.example/", None, &["https://app.example", "https://forms.example"], Some(resolver.clone()), "password", "ok", false, None, false);
+        let harness = setup(
+            "https://forms.example/",
+            None,
+            &["https://app.example", "https://forms.example"],
+            Some(resolver.clone()),
+            "password",
+            "ok",
+            false,
+            None,
+            false,
+        );
         let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
         assert!(output.is_error, "{}", output_text(&output));
         assert!(output_text(&output).contains("bound to"), "{}", output_text(&output));
@@ -1600,7 +1629,11 @@ mod tests {
         *harness.browser.resolver_error.lock().unwrap() = Some("OPENCODE_BROWSER_CAPABILITY is on but the capability mint URL is not configured".to_string());
         let output = call_fill_secret(&harness, json!({ "tab": 1, "secret_ref": REF, "selector": "#pw" })).await;
         let text = output_text(&output);
-        assert!(output.is_error && text.contains("no secret resolver is configured: OPENCODE_BROWSER_CAPABILITY is on but the capability mint URL is not configured"), "{text}");
+        assert!(
+            output.is_error
+                && text.contains("no secret resolver is configured: OPENCODE_BROWSER_CAPABILITY is on but the capability mint URL is not configured"),
+            "{text}"
+        );
     }
 
     #[tokio::test]
@@ -1646,7 +1679,17 @@ mod tests {
         }
         assert_eq!(harness.driver_state.eval_calls.load(Ordering::SeqCst), evals_before, "no refused script ever ran");
 
-        let unfilled = setup("https://app.example/", None, &["https://app.example"], Some(FakeResolver::value(CANARY, &["https://app.example"])), "password", "ok", false, None, false);
+        let unfilled = setup(
+            "https://app.example/",
+            None,
+            &["https://app.example"],
+            Some(FakeResolver::value(CANARY, &["https://app.example"])),
+            "password",
+            "ok",
+            false,
+            None,
+            false,
+        );
         for world in ["main", "isolated"] {
             let unfilled_eval = call_tool(&unfilled, "eval", json!({ "tab": 1, "expression": "1", "world": world })).await;
             assert!(!output_text(&unfilled_eval).contains("eval is refused"), "an unfilled tab keeps {world} eval: {}", output_text(&unfilled_eval));
@@ -1697,7 +1740,11 @@ mod tests {
         assert_eq!(dropped, "f76cdd78636e2352", "a digit-run generated id drops to empty");
         assert_eq!(dropped, field_hash("input", "password", "pw", "", "current-password", origin));
         assert_eq!(field_hash("input", "password", "pw", ":r0:", "current-password", origin), dropped, "a React-style id drops too");
-        assert_eq!(field_hash("input", "password", "pw", "3f2a9c1e-8b4d-4e5f-a6b7-c8d9e0f1a2b3", "current-password", origin), dropped, "a UUID-shaped id drops too");
+        assert_eq!(
+            field_hash("input", "password", "pw", "3f2a9c1e-8b4d-4e5f-a6b7-c8d9e0f1a2b3", "current-password", origin),
+            dropped,
+            "a UUID-shaped id drops too"
+        );
         // A stable short id is kept (it is part of the pinned hash above).
         assert_ne!(stable_field_id("pw"), "");
         assert_eq!(stable_field_id("login2fa"), "login2fa", "a short digit run stays");
@@ -1723,7 +1770,8 @@ mod tests {
         let without_autocomplete = json!({ "type": "password", "visible": true, "tag": "input", "name": "pw", "id": "pw", "autocomplete": "" });
         assert_eq!(field_hash_from_input_state(&without_autocomplete, origin).as_deref(), Some("ba0a19f2bd5c44d9"));
         for generated_id in ["pw-48291", ":r0:", "3f2a9c1e-8b4d-4e5f-a6b7-c8d9e0f1a2b3"] {
-            let generated = json!({ "type": "password", "visible": true, "tag": "input", "name": "pw", "id": generated_id, "autocomplete": "current-password" });
+            let generated =
+                json!({ "type": "password", "visible": true, "tag": "input", "name": "pw", "id": generated_id, "autocomplete": "current-password" });
             assert_eq!(field_hash_from_input_state(&generated, origin).as_deref(), Some("f76cdd78636e2352"), "generated id {generated_id:?} drops");
         }
         let textarea = json!({ "type": "", "visible": true, "tag": "textarea", "name": "bio", "id": "bio", "autocomplete": "" });

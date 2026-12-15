@@ -122,7 +122,34 @@ async fn compiles(page: &Arc<TabPage>, frame: &Option<String>, body: &str) -> Op
     page.call_value(frame, "parses", vec![crate::page::v(body)], false).await.ok()?.as_bool()
 }
 
-const STATEMENT_KEYWORDS: &[&str] = &["return", "throw", "if", "else", "for", "while", "do", "switch", "try", "catch", "finally", "const", "let", "var", "function", "class", "async function", "import", "export", "break", "continue", "debugger", "case", "default", "}", "{"];
+const STATEMENT_KEYWORDS: &[&str] = &[
+    "return",
+    "throw",
+    "if",
+    "else",
+    "for",
+    "while",
+    "do",
+    "switch",
+    "try",
+    "catch",
+    "finally",
+    "const",
+    "let",
+    "var",
+    "function",
+    "class",
+    "async function",
+    "import",
+    "export",
+    "break",
+    "continue",
+    "debugger",
+    "case",
+    "default",
+    "}",
+    "{",
+];
 
 /// REPL-like statements: when the last statement is an expression, the body that returns its value. Split points
 /// are the `;` and line breaks near the end; Chrome's parser confirms that the tail is a whole expression and the
@@ -136,9 +163,9 @@ async fn last_expression_body(page: &Arc<TabPage>, context: &Option<String>, cod
         if trimmed.is_empty() {
             continue;
         }
-        let starts_with_keyword = STATEMENT_KEYWORDS.iter().any(|k| {
-            trimmed.starts_with(k) && trimmed[k.len()..].chars().next().map(|c| !(c.is_alphanumeric() || c == '_' || c == '$')).unwrap_or(true)
-        });
+        let starts_with_keyword = STATEMENT_KEYWORDS
+            .iter()
+            .any(|k| trimmed.starts_with(k) && trimmed[k.len()..].chars().next().map(|c| !(c.is_alphanumeric() || c == '_' || c == '$')).unwrap_or(true));
         let head_word = head.trim_end().trim_end_matches(';').rsplit(|c: char| !(c.is_alphanumeric() || c == '_' || c == '$')).next().unwrap_or("");
         if starts_with_keyword || matches!(head_word, "return" | "throw" | "else" | "do") {
             continue;
@@ -223,14 +250,7 @@ pub async fn run(page: &Arc<TabPage>, target: &Target, compile: Option<String>, 
     let receiver = target.receiver();
     let args = target.args(arg);
     loop {
-        let outcome = page
-            .call_driver(
-                &receiver,
-                &declaration(&body, callable, expression),
-                &args,
-                call_options(),
-            )
-            .await?;
+        let outcome = page.call_driver(&receiver, &declaration(&body, callable, expression), &args, call_options()).await?;
         let value = match outcome {
             Err(details) => {
                 if known.is_none() && details.is_compile_syntax_error && !block {
@@ -250,10 +270,15 @@ pub async fn run(page: &Arc<TabPage>, target: &Target, compile: Option<String>, 
             Ok(_) => Value::Null,
         };
         if value["function"] == true {
-            bail!("The expression evaluated to a function it doesn't define, which browse never calls on its own; call it yourself: (fn)(), or pass arg (or a ref/selector) to call it with them");
+            bail!(
+                "The expression evaluated to a function it doesn't define, which browse never calls on its own; call it yourself: (fn)(), or pass arg (or a ref/selector) to call it with them"
+            );
         }
         if value["notFunction"] == true {
-            bail!("With {}, expression must be a function, called as (element, arg) => …; e.g. \"(el) => el.textContent\"", if element { "ref or selector" } else { "arg" });
+            bail!(
+                "With {}, expression must be a function, called as (element, arg) => …; e.g. \"(el) => el.textContent\"",
+                if element { "ref or selector" } else { "arg" }
+            );
         }
         if value["undefined"] == true {
             return Ok(Outcome::Undefined { block: block && !body.contains("return (") });
@@ -282,7 +307,8 @@ pub fn exception_text(details: &JsError, expression: &str) -> String {
     };
     let lines = expression.lines().count() as i64;
     if let Some((line, column)) = position
-        && line >= 1 && line <= lines
+        && line >= 1
+        && line <= lines
     {
         message = format!("{message} (at line {line}:{column} of the eval code)");
     }

@@ -59,10 +59,8 @@ async fn serve_fixture(title: &'static str) -> String {
                 let mut request = [0u8; 4096];
                 let _ = socket.read(&mut request).await;
                 let page = format!("<!doctype html><html><head><title>{title}</title></head><body><p>flank fixture</p></body></html>");
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
-                    page.len()
-                );
+                let response =
+                    format!("HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}", page.len());
                 let _ = socket.write_all(response.as_bytes()).await;
                 let _ = socket.shutdown().await;
             });
@@ -273,9 +271,5 @@ async fn launch_without_a_usable_chromium_reports_isolated_context_not_available
 fn own_profiles() -> std::collections::BTreeSet<PathBuf> {
     let prefix = format!("rowse-raptor-{}-", std::process::id());
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else { return Default::default() };
-    entries
-        .flatten()
-        .filter(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with(&prefix)))
-        .map(|entry| entry.path())
-        .collect()
+    entries.flatten().filter(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with(&prefix))).map(|entry| entry.path()).collect()
 }

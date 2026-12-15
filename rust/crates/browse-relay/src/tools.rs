@@ -56,8 +56,14 @@ impl Tool for TabsTool {
         properties.insert("action".into(), json!({ "type": "string", "enum": ["list", "new", "close"], "description": "What to do. Defaults to list." }));
         properties.insert("id".into(), json!({ "type": "string", "description": "new: an id you choose for the tab, like `work-mail` (lowercase letters, digits and dashes). Every tool takes it as `tab`. Opening with an id that already exists returns that tab without navigating it; the tab keeps the id while it stays open (a relay restart or extension reload keeps it, a browser restart loses it and the next open is a fresh tab). It closes when idle like every other agent tab unless opened with keepOpen." }));
         properties.insert("url".into(), json!({ "type": "string", "description": "new: the URL to open (else about:blank)." }));
-        properties.insert("tab".into(), json!({ "type": ["integer", "string"], "description": "close: the tab to close: its numeric id, or a chosen id like `work-mail`." }));
-        properties.insert("tabs".into(), json!({ "type": "array", "items": { "type": ["integer", "string"] }, "description": "close: several tabs to close, by numeric or chosen id." }));
+        properties.insert(
+            "tab".into(),
+            json!({ "type": ["integer", "string"], "description": "close: the tab to close: its numeric id, or a chosen id like `work-mail`." }),
+        );
+        properties.insert(
+            "tabs".into(),
+            json!({ "type": "array", "items": { "type": ["integer", "string"] }, "description": "close: several tabs to close, by numeric or chosen id." }),
+        );
         properties.insert("group".into(), json!({ "type": "string", "description": "new: the new tab's group label; it opens in the window where that group's tabs are, also after the user moves them. list: only that group's tabs. close: close every tab opened with that group (and their popups)." }));
         properties.insert("idleMinutes".into(), json!({ "type": "number", "minimum": 0, "description": "close: only tabs no call used for this long. It narrows tab, tabs or group; it doesn't pick tabs on its own." }));
         ToolSpec {
@@ -114,7 +120,9 @@ impl Tool for TabsTool {
                         return Ok(json_output(value));
                     }
                     if relay.st().away_tab_by_chosen(id).is_some() {
-                        bail!("`{id}` is in a browser that isn't connected right now. Open that browser and try again; browse gives the tab back when it reconnects.");
+                        bail!(
+                            "`{id}` is in a browser that isn't connected right now. Open that browser and try again; browse gives the tab back when it reconnects."
+                        );
                     }
                     if !relay.st().reserve_chosen(id) {
                         bail!("{id} is being opened by another call. Try again in a moment.");
@@ -156,7 +164,8 @@ impl Tool for TabsTool {
 async fn refresh_titles(relay: &Arc<Relay>) {
     crate::drivers::refresh_direct_titles(relay).await;
     let tabs: Vec<i64> = relay.st().tabs.values().filter(|t| !t.is_direct()).map(|t| t.id).collect();
-    let lookups = tabs.into_iter().map(|tab| async move { (tab, relay.debugger(tab, None, "Target.getTargetInfo", json!({}), Some(Duration::from_secs(2))).await) });
+    let lookups =
+        tabs.into_iter().map(|tab| async move { (tab, relay.debugger(tab, None, "Target.getTargetInfo", json!({}), Some(Duration::from_secs(2))).await) });
     let mut unanswered = Vec::new();
     for (tab, result) in futures_util::future::join_all(lookups).await {
         let Ok(result) = result else {
@@ -211,7 +220,12 @@ async fn close_tabs(relay: &Arc<Relay>, args: &Value) -> anyhow::Result<ToolOutp
     let group = string(args, "group");
     let idle = match args.get("idleMinutes") {
         None | Some(Value::Null) => None,
-        Some(value) => Some(value.as_f64().filter(|m| m.is_finite() && *m >= 0.0).with_context(|| format!("idleMinutes must be a number of minutes, 0 or more; got {value}"))?),
+        Some(value) => Some(
+            value
+                .as_f64()
+                .filter(|m| m.is_finite() && *m >= 0.0)
+                .with_context(|| format!("idleMinutes must be a number of minutes, 0 or more; got {value}"))?,
+        ),
     };
     if picked.is_empty() && group.is_none() {
         bail!("Say which tabs to close: tab, tabs or group (idleMinutes only narrows the set).");
@@ -246,7 +260,9 @@ async fn close_tabs(relay: &Arc<Relay>, args: &Value) -> anyhow::Result<ToolOutp
         if let Some(minutes) = idle {
             let limit = Duration::from_secs_f64(minutes * 60.0);
             picked.retain(|tab| {
-                st.tabs.get(tab).is_some_and(|t| !t.options.keep_open && t.last_used.elapsed() >= limit) && st.handoff_for_tab(*tab).is_none() && !st.tab_work_busy(*tab)
+                st.tabs.get(tab).is_some_and(|t| !t.options.keep_open && t.last_used.elapsed() >= limit)
+                    && st.handoff_for_tab(*tab).is_none()
+                    && !st.tab_work_busy(*tab)
             });
         }
     }
@@ -369,7 +385,8 @@ tokio::task_local! {
 /// past this dispatch check, so leaving it ungated would bypass the gate entirely), plus `hitl`, whose
 /// agent-driven actions (start/click/…) interact with the page and are one-writer by design — every action
 /// is gated, whatever the tool's own per-tab session says.
-pub(crate) const LEASE_WRITE_TOOLS: &[&str] = &["fill", "fill_secret", "click", "type", "press", "select", "upload", "eval", "execute", "hitl", "act", "vault_fill", "vault_totp"];
+pub(crate) const LEASE_WRITE_TOOLS: &[&str] =
+    &["fill", "fill_secret", "click", "type", "press", "select", "upload", "eval", "execute", "hitl", "act", "vault_fill", "vault_totp"];
 
 /// The further tools only `all` mode gates.
 pub(crate) const LEASE_ALL_EXTRA_TOOLS: &[&str] = &["navigate", "hover", "drag", "scroll", "dialog", "emulate", "webmcp"];
@@ -393,7 +410,7 @@ pub(crate) fn lease_enforced(mode: LeaseEnforce, tool: &str) -> bool {
 /// naming either session. `leases.status` purges an expired lease first, so an expired holder reads as no
 /// live lease. The message is for the caller (like a lease acquire refusal, it may name the holder); the
 /// dispatch logs it only as the generic `lease refused`.
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "refusal payload fields are all rendered")]
 pub(crate) fn lease_write_refusal(
     mode: LeaseEnforce,
     tool: &str,
@@ -557,7 +574,9 @@ impl Tool for LeaseTool {
         let result = {
             let mut st = relay.st();
             if !st.tabs.get(&tab).is_some_and(|t| !t.closing) {
-                Err(format!("Tab {tab} isn't a browse tab: browse didn't open it and the user didn't lend it. Open one with navigate (without tab), or list the tabs you can use with tabs."))
+                Err(format!(
+                    "Tab {tab} isn't a browse tab: browse didn't open it and the user didn't lend it. Open one with navigate (without tab), or list the tabs you can use with tabs."
+                ))
             } else {
                 match action.as_str() {
                     "acquire" => st.leases.acquire(tab, owner.as_deref().unwrap_or_default(), ttl.unwrap_or(Duration::from_secs(60)), now),
@@ -676,7 +695,10 @@ impl Tool for SettingsTool {
                 "Read or change the user's browse settings from the extension's options page: where agent tabs open (window), how they're grouped (grouping), whether browse collapses their groups by itself (groupCollapse), when untouched agent tabs close (idleMinutes), human-like input (humanInput), muting agent tabs (muteTabs) and handoff notifications (handoffNotifications). Use it only when the user asks to change how browse behaves. Without `set` it returns each setting's stored value, the value in effect and the relay environment variable that overrides it, if any. With `set` it validates every value, applies the change at once and returns what changed: tell the user what you changed. Security switches ({}) are environment-only and can't be read or changed here.",
                 crate::settings::SECURITY_VARIABLES.join(", ")
             ),
-            input_schema: object(json!({ "set": { "type": "object", "description": "Settings to change; omit to only read them.", "properties": properties, "additionalProperties": false } }), &[]),
+            input_schema: object(
+                json!({ "set": { "type": "object", "description": "Settings to change; omit to only read them.", "properties": properties, "additionalProperties": false } }),
+                &[],
+            ),
             output_schema: Some(browse_core::output_schema(json!({ "settings": { "type": "object" } }), &["settings"])),
         }
     }
@@ -696,7 +718,9 @@ impl Tool for SettingsTool {
         })?;
         let read = |answer: Result<Value, crate::link::RpcError>| -> anyhow::Result<Vec<(String, String)>> {
             let answer = answer.map_err(|error| match error.to_string() {
-                text if text.contains("Invalid extension command") => anyhow!("The connected browse extension is too old to read or change settings from here. Update it, or change them on its options page."),
+                text if text.contains("Invalid extension command") => {
+                    anyhow!("The connected browse extension is too old to read or change settings from here. Update it, or change them on its options page.")
+                }
                 text => anyhow!(text),
             })?;
             crate::settings::from_extension(&answer).map_err(|e| anyhow!(e))
@@ -726,14 +750,8 @@ impl Tool for SettingsTool {
 /// The Rowser tools join only when `OPENCODE_BROWSER_ROWSER_TOOLS`/`ROWSER_TOOLS` is truthy (default off, so
 /// this stays exactly the six tools above); `browse_relay::rowse_tools()` registers them explicitly.
 pub fn tools() -> Vec<Arc<dyn Tool>> {
-    let mut tools: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(StatusTool),
-        Arc::new(TabsTool),
-        Arc::new(HandoffTool),
-        Arc::new(DemonstrateTool),
-        Arc::new(SettingsTool),
-        Arc::new(LeaseTool),
-    ];
+    let mut tools: Vec<Arc<dyn Tool>> =
+        vec![Arc::new(StatusTool), Arc::new(TabsTool), Arc::new(HandoffTool), Arc::new(DemonstrateTool), Arc::new(SettingsTool), Arc::new(LeaseTool)];
     if crate::rowse::rowse_enabled() {
         tools.extend(crate::rowse::rowse_tools());
     }

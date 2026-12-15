@@ -10,14 +10,15 @@ use serde_json::{Value, json};
 
 use crate::browsers::{self, Browser};
 use crate::relay_api::{self, bin_root};
-use browse_relay::pairing;
 use crate::{VERSION, jsonc, relay, session, update};
+use browse_relay::pairing;
 
 const MCP_NAME: &str = "browse";
 const LEGACY_MCP_NAME: &str = "opencode-browser";
 const OPENCODE_CONFIG_NAMES: &[&str] = &["opencode.json", "opencode.jsonc", ".opencode/opencode.json", ".opencode/opencode.jsonc"];
 const CONNECTED: &str = "✓ Connected to your browser. Ask your agent to open a page.";
-const PAIRED_OFFLINE: &str = "! Not connected yet. Open the browser profile already paired with Rowser and make sure the extension is enabled. It reconnects automatically.";
+const PAIRED_OFFLINE: &str =
+    "! Not connected yet. Open the browser profile already paired with Rowser and make sure the extension is enabled. It reconnects automatically.";
 
 pub fn home() -> PathBuf {
     browse_core::files::home_dir().unwrap_or_default()
@@ -76,7 +77,20 @@ fn owned(server: &Value, entry: &Path) -> bool {
     }
     let target = program[program.len() - 1].as_str();
     let name = Path::new(target).file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    Path::new(target) == entry || ["rowser", "rowser.exe", "rowser.cmd", "ephemeral-browse", "ephemeral-browse.exe", "browse", "browse.exe", "browse.cmd", "cli.mjs", "opencode-browser.mjs"].contains(&name)
+    Path::new(target) == entry
+        || [
+            "rowser",
+            "rowser.exe",
+            "rowser.cmd",
+            "ephemeral-browse",
+            "ephemeral-browse.exe",
+            "browse",
+            "browse.exe",
+            "browse.cmd",
+            "cli.mjs",
+            "opencode-browser.mjs",
+        ]
+        .contains(&name)
 }
 
 /// Removes the browse server (and the legacy opencode-browser one) an install wrote from an OpenCode config.
@@ -253,12 +267,7 @@ fn append_path_line(file: &Path, line: &str) -> bool {
     if std::fs::create_dir_all(parent).is_err() {
         return false;
     }
-    std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(file)
-        .and_then(|mut out| out.write_all(format!("{sep}\n# browse\n{line}\n").as_bytes()))
-        .is_ok()
+    std::fs::OpenOptions::new().create(true).append(true).open(file).and_then(|mut out| out.write_all(format!("{sep}\n# browse\n{line}\n").as_bytes())).is_ok()
 }
 
 pub fn settings_path() -> PathBuf {
@@ -354,7 +363,10 @@ pub fn connect_extension(open: bool, wait: bool, timeout: Duration) -> anyhow::R
         println!("Add the Rowser extension (legacy name: browse) to your browser from the Chrome Web Store{}: {url}", if opened { " (opened)" } else { "" });
     }
     if !std::io::stdout().is_terminal() {
-        println!("Agent: ask the user to {}. Then call the rowser status tool to check the connection.", if offered { "finish connecting Rowser in their browser" } else { "add Rowser from the Chrome Web Store" });
+        println!(
+            "Agent: ask the user to {}. Then call the rowser status tool to check the connection.",
+            if offered { "finish connecting Rowser in their browser" } else { "add Rowser from the Chrome Web Store" }
+        );
     }
     if !wait || ssh || !display {
         return Ok(0);
@@ -407,12 +419,21 @@ pub fn pair(args: &[String]) -> anyhow::Result<i32> {
                 println!("  last seen  {}", date(browser.last_seen));
             }
             if pairing::legacy_pairing_code(&paths).is_some() {
-                println!("\nThe shared pairing code of an earlier version is still accepted. Once every browser shows up above, `rowser pair --revoke legacy` retires it.");
+                println!(
+                    "\nThe shared pairing code of an earlier version is still accepted. Once every browser shows up above, `rowser pair --revoke legacy` retires it."
+                );
             }
             return Ok(0);
         }
         Some("--revoke") if args.get(1).is_some_and(|t| t == "legacy") => {
-            println!("{}", if pairing::remove_legacy_pairing_code(&paths) { "✓ The old shared pairing code is no longer accepted" } else { "The old shared pairing code was already gone." });
+            println!(
+                "{}",
+                if pairing::remove_legacy_pairing_code(&paths) {
+                    "✓ The old shared pairing code is no longer accepted"
+                } else {
+                    "The old shared pairing code was already gone."
+                }
+            );
             return Ok(0);
         }
         Some("--revoke") => {
@@ -421,9 +442,9 @@ pub fn pair(args: &[String]) -> anyhow::Result<i32> {
                 return Ok(2);
             };
             let wanted = target.trim().to_lowercase();
-            let found = pairing::read_browser_pairings(&paths).into_iter().find(|(key, b)| {
-                key == target || b.id.as_deref() == Some(&wanted) || b.name.as_deref().is_some_and(|n| n.to_lowercase() == wanted)
-            });
+            let found = pairing::read_browser_pairings(&paths)
+                .into_iter()
+                .find(|(key, b)| key == target || b.id.as_deref() == Some(&wanted) || b.name.as_deref().is_some_and(|n| n.to_lowercase() == wanted));
             return Ok(match found {
                 Some((key, browser)) if pairing::revoke_browser_token(&paths, &key)? => {
                     relay::drop_browser(&key);
@@ -475,7 +496,13 @@ fn configured_agents() -> Vec<(&'static str, PathBuf)> {
     let opencode = opencode_config();
     crate::agents::locations(&opencode, None)
         .into_iter()
-        .filter(|location| if location.name == "opencode" { installed_server().is_some_and(|s| owned(&s, Path::new(""))) } else { crate::agents::current(location).is_some_and(|s| crate::agents::owned(&s)) })
+        .filter(|location| {
+            if location.name == "opencode" {
+                installed_server().is_some_and(|s| owned(&s, Path::new("")))
+            } else {
+                crate::agents::current(location).is_some_and(|s| crate::agents::owned(&s))
+            }
+        })
         .map(|location| (location.name, location.file))
         .collect()
 }
@@ -521,7 +548,15 @@ pub fn status(args: &[String]) -> anyhow::Result<i32> {
     let running = relay::extension_status(false);
     println!("Setup:     {}", if entry.is_some() { "installed" } else { "not installed. Run `rowser install`." });
     println!("Version:   {VERSION} ({})", relay::current_exe()?.display());
-    println!("opencode:  {}", settings.get("opencode").and_then(Value::as_str).map(PathBuf::from).or_else(|| browsers::on_path("opencode")).map_or("not found".into(), |p| p.display().to_string()));
+    println!(
+        "opencode:  {}",
+        settings
+            .get("opencode")
+            .and_then(Value::as_str)
+            .map(PathBuf::from)
+            .or_else(|| browsers::on_path("opencode"))
+            .map_or("not found".into(), |p| p.display().to_string())
+    );
     let configured = configured_agents();
     println!(
         "Agents:    {}",
@@ -591,7 +626,11 @@ pub fn status(args: &[String]) -> anyhow::Result<i32> {
 fn direct_line(browser: &Value) -> String {
     let text = |k: &str| browser.get(k).and_then(Value::as_str).unwrap_or("?").to_owned();
     let major = browser.get("version").and_then(Value::as_str).and_then(|v| v.split('.').next()).map(|v| format!(" {v}")).unwrap_or_default();
-    let endpoint = browser.get("endpoint").and_then(Value::as_str).map(|e| e.trim_start_matches("ws://").split('/').next().unwrap_or(e).to_owned()).unwrap_or_else(|| "?".into());
+    let endpoint = browser
+        .get("endpoint")
+        .and_then(Value::as_str)
+        .map(|e| e.trim_start_matches("ws://").split('/').next().unwrap_or(e).to_owned())
+        .unwrap_or_else(|| "?".into());
     let tabs = browser.get("tabs").and_then(Value::as_u64).unwrap_or(0);
     let mark = if browser["connected"] == true { "✓" } else { "!" };
     format!("{mark} {}{major} ({}) · {} · {endpoint} · {tabs} tab{}", text("name"), text("id"), text("protocol"), if tabs == 1 { "" } else { "s" })

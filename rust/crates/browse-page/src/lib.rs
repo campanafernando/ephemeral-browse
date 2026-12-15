@@ -38,7 +38,13 @@ use browse_core::{TabId, ToolContext};
 
 /// For other crates (screenshots with ref labels, element screenshots): the tab page and an element for a snapshot
 /// ref (of the tab's latest snapshot) or selector, resolved exactly as the page tools resolve it.
-pub async fn resolve_element(ctx: &ToolContext, tab: TabId, reference: Option<&str>, selector: Option<&str>, timeout: Duration) -> anyhow::Result<(Arc<TabPage>, Element, String)> {
+pub async fn resolve_element(
+    ctx: &ToolContext,
+    tab: TabId,
+    reference: Option<&str>,
+    selector: Option<&str>,
+    timeout: Duration,
+) -> anyhow::Result<(Arc<TabPage>, Element, String)> {
     let tab_state = state::tab(ctx, tab).await?;
     let page = tab_state.page(ctx).await?;
     let spec = match (reference, selector) {

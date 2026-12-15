@@ -8,10 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use browse_cdp::browser::{FlankConfig, launch_raptor};
-use browse_core::{
-    BrowserDriver, BrowserEvent, CallOptions, CloseReason, Evaluated, FrameId, PageEvent, Realm, TabDriver, TabOptions,
-    TargetId, World,
-};
+use browse_core::{BrowserDriver, BrowserEvent, CallOptions, CloseReason, Evaluated, FrameId, PageEvent, Realm, TabDriver, TabOptions, TargetId, World};
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -60,10 +57,8 @@ async fn serve_fixture(title: &'static str, body: &'static str) -> String {
                 let mut request = [0u8; 4096];
                 let _ = socket.read(&mut request).await;
                 let page = format!("<!doctype html><html><head><title>{title}</title></head><body>{body}</body></html>");
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
-                    page.len()
-                );
+                let response =
+                    format!("HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}", page.len());
                 let _ = socket.write_all(response.as_bytes()).await;
                 let _ = socket.shutdown().await;
             });
@@ -90,10 +85,7 @@ async fn fake_proxy() -> (String, Arc<Mutex<Vec<String>>>) {
                     recorder.lock().unwrap().push(line.to_string());
                 }
                 let page = "<!doctype html><html><head><title>Proxied Raptor</title></head><body><p>through the proxy</p></body></html>";
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}",
-                    page.len()
-                );
+                let response = format!("HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{page}", page.len());
                 let _ = socket.write_all(response.as_bytes()).await;
                 let _ = socket.shutdown().await;
             });
@@ -212,10 +204,7 @@ async fn two_raptors_do_not_share_cookies_or_storage() {
         .await
         .expect("writing A's cookie and localStorage");
     assert_eq!(eval(tab_a.as_ref(), &main_a, "localStorage.getItem('raptor')").await, json!("a"));
-    assert!(
-        eval(tab_a.as_ref(), &main_a, "document.cookie").await.as_str().unwrap_or_default().contains("raptor_a=1"),
-        "A sees its own cookie"
-    );
+    assert!(eval(tab_a.as_ref(), &main_a, "document.cookie").await.as_str().unwrap_or_default().contains("raptor_a=1"), "A sees its own cookie");
     let cookies_a = tab_a.protocol_send("Network.getAllCookies", json!({})).await.expect("A's cookies");
     assert!(cookies_a["cookies"].to_string().contains("raptor_a"), "A has the cookie: {cookies_a}");
 
@@ -225,10 +214,7 @@ async fn two_raptors_do_not_share_cookies_or_storage() {
     assert!(!cookies_b["cookies"].to_string().contains("raptor_a"), "B has no cookie from A: {cookies_b}");
 
     tab_b
-        .protocol_send(
-            "Storage.setCookies",
-            json!({ "cookies": [{ "name": "raptor_b", "value": "2", "domain": "127.0.0.1", "path": "/" }] }),
-        )
+        .protocol_send("Storage.setCookies", json!({ "cookies": [{ "name": "raptor_b", "value": "2", "domain": "127.0.0.1", "path": "/" }] }))
         .await
         .expect("setting a cookie in B");
     let cookies_b = tab_b.protocol_send("Network.getAllCookies", json!({})).await.expect("B's cookies");
@@ -255,10 +241,7 @@ async fn flank_applies_timezone_locale_user_agent_and_viewport() {
     let (_, tab) = open_tab(driver.as_ref(), &url).await;
     let main = wait_for_load(tab.as_ref(), &url).await;
 
-    assert_eq!(
-        eval(tab.as_ref(), &main, "Intl.DateTimeFormat().resolvedOptions().timeZone").await,
-        json!("Asia/Tokyo")
-    );
+    assert_eq!(eval(tab.as_ref(), &main, "Intl.DateTimeFormat().resolvedOptions().timeZone").await, json!("Asia/Tokyo"));
     assert_eq!(eval(tab.as_ref(), &main, "navigator.language").await, json!("pt-BR"));
     assert_eq!(eval(tab.as_ref(), &main, "Intl.NumberFormat().resolvedOptions().locale").await, json!("pt-BR"));
     assert_eq!(eval(tab.as_ref(), &main, "navigator.userAgent").await, json!("RowserRaptor/1.0"));
@@ -365,9 +348,6 @@ async fn flank_proxy_carries_the_traffic() {
 
     assert_eq!(eval(tab.as_ref(), &main, "document.title").await, json!("Proxied Raptor"));
     let requests = seen.lock().unwrap().clone();
-    assert!(
-        requests.iter().any(|line| line.contains("rowser-proxy.test")),
-        "the navigation went through the proxy: {requests:?}"
-    );
+    assert!(requests.iter().any(|line| line.contains("rowser-proxy.test")), "the navigation went through the proxy: {requests:?}");
     driver.shutdown().await;
 }

@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
@@ -250,7 +250,13 @@ pub async fn start(options: ServeOptions, tools: Vec<Arc<dyn Tool>>) -> anyhow::
         profile_names: options.profile_names.clone(),
     })?;
     *relay.tools.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = tools;
-    let state = RelayState { port: addr.port(), configured_port: configured, pid: std::process::id(), instance_id: relay.instance_id.clone(), started_at: relay.started_at.clone() };
+    let state = RelayState {
+        port: addr.port(),
+        configured_port: configured,
+        pid: std::process::id(),
+        instance_id: relay.instance_id.clone(),
+        started_at: relay.started_at.clone(),
+    };
     if let Err(error) = port::write_relay_state(&paths, &state) {
         rlog!("relay.state.write_failed", error = error.to_string());
         if addr.port() != configured {
@@ -264,12 +270,7 @@ pub async fn start(options: ServeOptions, tools: Vec<Arc<dyn Tool>>) -> anyhow::
     // Secret fills resolve through the env-named HTTP sidecar when one is configured; unset stays fail-closed.
     crate::http_resolver::HttpSecretResolver::install_from_env();
     relay.ready.store(true, Ordering::SeqCst);
-    rlog!(
-        "relay.ready",
-        url = format!("http://127.0.0.1:{}", addr.port()),
-        version = relay.version.clone(),
-        pid = std::process::id(),
-    );
+    rlog!("relay.ready", url = format!("http://127.0.0.1:{}", addr.port()), version = relay.version.clone(), pid = std::process::id(),);
     crate::watchdog::spawn(&relay);
     let task = tokio::spawn(run(relay.clone(), listener));
     // The Firefox profiles `browse firefox` connected come back by themselves while they listen.
@@ -440,11 +441,7 @@ async fn route(relay: Arc<Relay>, peer: SocketAddr, mut request: Request<Incomin
     if expects_continue(&request) {
         return close(response);
     }
-    if discard_body(request.into_body()).await {
-        response
-    } else {
-        close(response)
-    }
+    if discard_body(request.into_body()).await { response } else { close(response) }
 }
 
 async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incoming>) -> Answer {
@@ -457,15 +454,15 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
     if !relay.ready.load(Ordering::SeqCst) {
         return untouched(json_response(StatusCode::SERVICE_UNAVAILABLE, &json!({ "error": "browse relay is starting", "code": "relay-starting" })));
     }
-    if local
-        && let Err(error) = crate::origins::validate_host_header(header(request, "host"), &relay.host, relay.port) {
-            return untouched(json_response(StatusCode::FORBIDDEN, &json!({ "error": error })));
-        }
+    if local && let Err(error) = crate::origins::validate_host_header(header(request, "host"), &relay.host, relay.port) {
+        return untouched(json_response(StatusCode::FORBIDDEN, &json!({ "error": error })));
+    }
     if path == "/extension" {
         return untouched(upgrade_extension(relay, peer, request));
     }
     let probing = header(request, "x-browse-install") == Some("probe") && relay.st().install_waiting_until.is_some_and(|until| Instant::now() < until);
-    let compatibility = json!({ "extensionProtocol": { "min": MIN_EXTENSION_PROTOCOL_VERSION, "version": EXTENSION_PROTOCOL_VERSION }, "pairing": PAIRING_SCHEME });
+    let compatibility =
+        json!({ "extensionProtocol": { "min": MIN_EXTENSION_PROTOCOL_VERSION, "version": EXTENSION_PROTOCOL_VERSION }, "pairing": PAIRING_SCHEME });
     if let Err(error) = crate::origins::validate_fetch_site(header(request, "sec-fetch-site")) {
         let mut body = json!({ "error": error });
         if request.method() == hyper::Method::GET && path == "/version" {
@@ -499,11 +496,15 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
     // A relay that is stopping for an update must not start new work: answer before the tool would wait on a browser
     // that is already going away. The client retries this (the request never ran) once a restarted relay answers.
     if relay.is_stopping() {
-        return untouched(json_response(StatusCode::SERVICE_UNAVAILABLE, &json!({ "error": "browse relay is restarting; try again in a moment", "code": "relay-restarting" })));
+        return untouched(json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({ "error": "browse relay is restarting; try again in a moment", "code": "relay-restarting" }),
+        ));
     }
     // Header bearer only: the legacy /devtools/?opencodeBrowserToken= query fallback is removed, so a token in
     // a URL query never authorizes (query strings land in logs and proxies).
-    let authorized = header(request, "authorization").and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer "))).map(str::trim).map(str::to_string);
+    let authorized =
+        header(request, "authorization").and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer "))).map(str::trim).map(str::to_string);
     if !secrets_equal(&relay.token, authorized.as_deref()) {
         return untouched(json_response(StatusCode::UNAUTHORIZED, &json!({ "error": "Missing or invalid browse relay token", "code": "unauthorized" })));
     }
@@ -539,25 +540,27 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
         if body.is_empty() {
             return Ok(json!({}));
         }
-        serde_json::from_slice(&body).map_err(|_| Box::new(json_response(StatusCode::BAD_REQUEST, &json!({ "error": "Invalid JSON body", "code": "invalid-request" }))))
+        serde_json::from_slice(&body)
+            .map_err(|_| Box::new(json_response(StatusCode::BAD_REQUEST, &json!({ "error": "Invalid JSON body", "code": "invalid-request" }))))
     };
     finish(match (method.as_str(), path.as_str()) {
         ("GET", "/tools") => {
-            let specs: Vec<_> = relay
-                .tools
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .iter()
-                .map(|t| t.spec())
-                .collect();
+            let specs: Vec<_> = relay.tools.read().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().map(|t| t.spec()).collect();
             let specs = crate::surface::labs(crate::surface::tools(client.as_deref(), requested.as_deref(), specs), |lab| relay.lab_on_anywhere(lab));
             json_response(StatusCode::OK, &serde_json::to_value(specs).unwrap_or_default())
         }
-        ("GET", "/instructions") => json_response(StatusCode::OK, &json!({ "instructions": crate::surface::instructions(client.as_deref().unwrap_or_default(), requested.as_deref()) })),
+        ("GET", "/instructions") => {
+            json_response(StatusCode::OK, &json!({ "instructions": crate::surface::instructions(client.as_deref().unwrap_or_default(), requested.as_deref()) }))
+        }
         ("POST", "/tools/call") => {
             let request: ToolCallRequest = match parsed().map(serde_json::from_value) {
                 Ok(Ok(request)) => request,
-                Ok(Err(error)) => return finish(json_response(StatusCode::BAD_REQUEST, &json!({ "error": format!("Invalid tool call: {error}"), "code": "invalid-request" }))),
+                Ok(Err(error)) => {
+                    return finish(json_response(
+                        StatusCode::BAD_REQUEST,
+                        &json!({ "error": format!("Invalid tool call: {error}"), "code": "invalid-request" }),
+                    ));
+                }
                 Err(response) => return finish(*response),
             };
             match call_tool_with_session(&relay, request, client_pid, call_key, session).await {
@@ -586,7 +589,9 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
         }
         ("POST", "/extension/revoke") => {
             let Ok(body) = parsed() else { return finish(json_response(StatusCode::BAD_REQUEST, &json!({ "error": "Invalid JSON body" }))) };
-            let Some(key) = body["key"].as_str() else { return finish(json_response(StatusCode::BAD_REQUEST, &json!({ "error": "key is required", "code": "invalid-request" }))) };
+            let Some(key) = body["key"].as_str() else {
+                return finish(json_response(StatusCode::BAD_REQUEST, &json!({ "error": "key is required", "code": "invalid-request" })));
+            };
             let links: Vec<_> = relay.st().links.iter().filter(|l| l.key == key).cloned().collect();
             for link in &links {
                 link.close(4006, "Pairing revoked: run `pair` and enter the code to pair again");
@@ -631,7 +636,9 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
                     Ok(tab) => Some(tab),
                     Err(error) => return finish(json_response(StatusCode::NOT_FOUND, &json!({ "error": format!("{error:#}") }))),
                 },
-                Some(Err(error)) => return finish(json_response(StatusCode::BAD_REQUEST, &json!({ "error": format!("{error:#}"), "code": "invalid-request" }))),
+                Some(Err(error)) => {
+                    return finish(json_response(StatusCode::BAD_REQUEST, &json!({ "error": format!("{error:#}"), "code": "invalid-request" })));
+                }
             };
             match relay.show_handoff_tab(tab).await {
                 Ok(shown) => json_response(StatusCode::OK, &shown),
@@ -783,14 +790,25 @@ fn resolve_tab_arguments(relay: &Arc<Relay>, arguments: &mut Value) -> Result<Op
 }
 
 /// [call_tool], with the caller's key for the call (CALL_HEADER) so POST /tools/cancel can stop it.
-pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, client_pid: Option<u32>, key: Option<String>) -> Result<ToolOutput, (StatusCode, String)> {
+pub async fn call_tool_keyed(
+    relay: &Arc<Relay>,
+    request: ToolCallRequest,
+    client_pid: Option<u32>,
+    key: Option<String>,
+) -> Result<ToolOutput, (StatusCode, String)> {
     call_tool_with_session(relay, request, client_pid, key, SessionClaim::Absent).await
 }
 
 /// [call_tool_keyed], with the caller's OpenCode session claim (SESSION_HEADER; see the `SESSION` task-local and
 /// `SessionClaim`). `Absent` is truly no session header (the CLI, `call_tool_keyed`); `Invalid` is a present but
 /// unreadable/invalid header, which lease mutations refuse instead of falling back to an explicit `owner`.
-pub async fn call_tool_with_session(relay: &Arc<Relay>, request: ToolCallRequest, client_pid: Option<u32>, key: Option<String>, session: SessionClaim) -> Result<ToolOutput, (StatusCode, String)> {
+pub async fn call_tool_with_session(
+    relay: &Arc<Relay>,
+    request: ToolCallRequest,
+    client_pid: Option<u32>,
+    key: Option<String>,
+    session: SessionClaim,
+) -> Result<ToolOutput, (StatusCode, String)> {
     let logged_session = session.clone();
     let tool = relay.tools.read().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().find(|t| t.spec().name == request.name).cloned();
     let Some(tool) = tool else { return Err((StatusCode::NOT_FOUND, format!("Unknown tool: {}", request.name))) };
@@ -807,12 +825,7 @@ pub async fn call_tool_with_session(relay: &Arc<Relay>, request: ToolCallRequest
     // caller does not lease is refused here, before the call is marked busy or any page work starts. The
     // refusal may name the holder to the caller (as a lease acquire refusal does); the log line stays generic.
     if let Some(tab_id) = arguments.get("tab").and_then(Value::as_i64) {
-        let explicit_owner = arguments
-            .get("owner")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|owner| !owner.is_empty())
-            .map(str::to_string);
+        let explicit_owner = arguments.get("owner").and_then(Value::as_str).map(str::trim).filter(|owner| !owner.is_empty()).map(str::to_string);
         if let Some(message) = crate::tools::lease_call_refusal(relay, &request.name, tab_id, &session, explicit_owner) {
             rlog!("tool.error", tool = request.name.clone(), tabId = tab_id, ms = 0, error = "lease refused");
             return Ok(ToolOutput::error(message));
@@ -840,10 +853,22 @@ pub async fn call_tool_with_session(relay: &Arc<Relay>, request: ToolCallRequest
     relay.inflight.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, InFlight { tool: name.clone(), tab, since: started });
     let declares_output = tool.spec().output_schema.is_some();
     let (start_tx, start_rx) = tokio::sync::oneshot::channel::<()>();
-    let task = tokio::spawn(RELAY.scope(relay.clone(), CALL.scope(id, TOOL.scope(name.clone(), CLIENT.scope(client_pid, SESSION.scope(session, async move {
-        let Ok(()) = start_rx.await else { anyhow::bail!("call cancelled before start") };
-        tool.call(context, arguments).await
-    }))))));
+    let task = tokio::spawn(RELAY.scope(
+        relay.clone(),
+        CALL.scope(
+            id,
+            TOOL.scope(
+                name.clone(),
+                CLIENT.scope(
+                    client_pid,
+                    SESSION.scope(session, async move {
+                        let Ok(()) = start_rx.await else { anyhow::bail!("call cancelled before start") };
+                        tool.call(context, arguments).await
+                    }),
+                ),
+            ),
+        ),
+    ));
     let abort = task.abort_handle();
     relay.call_started(id, abort.clone(), client_pid, key);
     let _ = start_tx.send(());
@@ -922,7 +947,8 @@ pub async fn call_tool_with_session(relay: &Arc<Relay>, request: ToolCallRequest
         }
     }
     if output.is_error {
-        let text: String = output.content.iter().filter_map(|c| if let Content::Text { text } = c { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join(" ");
+        let text: String =
+            output.content.iter().filter_map(|c| if let Content::Text { text } = c { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join(" ");
         // A handoff the user didn't finish (timeout, closed, cancelled) is an outcome, not a failure.
         let outcome = matches!(name.as_str(), "handoff" | "demonstrate")
             .then(|| serde_json::from_str::<Value>(&text).ok())
@@ -934,7 +960,13 @@ pub async fn call_tool_with_session(relay: &Arc<Relay>, request: ToolCallRequest
             // holder may be a session id, and either session's id stays out of loggable text. Other tools' errors
             // are logged with the calling session scrubbed.
             None if name == "lease" => rlog!("tool.error", tool = name.clone(), tabId = tab, ms = ms, error = "lease refused"),
-            None => rlog!("tool.error", tool = name.clone(), tabId = tab, ms = ms, error = scrub_session(&text, &logged_session).chars().take(500).collect::<String>()),
+            None => rlog!(
+                "tool.error",
+                tool = name.clone(),
+                tabId = tab,
+                ms = ms,
+                error = scrub_session(&text, &logged_session).chars().take(500).collect::<String>()
+            ),
         }
     } else if ms >= 20_000 {
         rlog!("tool.slow", tool = name.clone(), tabId = tab, ms = ms);
@@ -1023,7 +1055,8 @@ pub(crate) async fn sweep_clients(relay: &Arc<Relay>) {
         let mut st = relay.st();
         let mut alive = HashMap::new();
         let mut alive = |pid: u32| *alive.entry(pid).or_insert_with(|| browse_core::sys::process_alive(pid));
-        let mut dead: Vec<u32> = st.calls.running.values().filter_map(|c| c.pid).chain(st.handoffs.values().filter_map(|h| h.pid)).filter(|pid| !alive(*pid)).collect();
+        let mut dead: Vec<u32> =
+            st.calls.running.values().filter_map(|c| c.pid).chain(st.handoffs.values().filter_map(|h| h.pid)).filter(|pid| !alive(*pid)).collect();
         dead.sort();
         dead.dedup();
         st.calls.clients.retain(|pid| alive(*pid));
@@ -1168,14 +1201,8 @@ mod warning_tests {
     #[test]
     fn session_header_presence_survives_unreadable_values() {
         assert_eq!(SessionClaim::from_header_value(None), SessionClaim::Absent);
-        assert_eq!(
-            SessionClaim::from_header_value(Some(&HeaderValue::from_static("ses_alpha"))),
-            SessionClaim::Valid("ses_alpha".to_string())
-        );
-        assert_eq!(
-            SessionClaim::from_header_value(Some(&HeaderValue::from_static("bad session"))),
-            SessionClaim::Invalid
-        );
+        assert_eq!(SessionClaim::from_header_value(Some(&HeaderValue::from_static("ses_alpha"))), SessionClaim::Valid("ses_alpha".to_string()));
+        assert_eq!(SessionClaim::from_header_value(Some(&HeaderValue::from_static("bad session"))), SessionClaim::Invalid);
         // Hyper can carry obs-text header bytes, but `HeaderValue::to_str` cannot read them as the session id.
         // Presence must still win over the legacy absent path.
         let unreadable = HeaderValue::from_bytes(&[0xff, 0xfe]).expect("obs-text is a legal header value");

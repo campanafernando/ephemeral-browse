@@ -136,11 +136,7 @@ fn describe_tree() -> String {
                 .unwrap_or(0);
             let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
             let text = String::from_utf8_lossy(&cmdline).replace('\0', " ");
-            let kind = text
-                .split_whitespace()
-                .find_map(|arg| arg.strip_prefix("--type="))
-                .unwrap_or("main")
-                .to_string();
+            let kind = text.split_whitespace().find_map(|arg| arg.strip_prefix("--type=")).unwrap_or("main").to_string();
             format!("{pid}:{kind}:{pss}KB")
         })
         .collect::<Vec<_>>()
@@ -273,14 +269,11 @@ async fn stress_slop_no_linear_growth() {
     for pair in samples.windows(2) {
         let (a, b) = (&pair[0], &pair[1]);
         let span = (b.cycle - a.cycle) as f64;
-        windows.push((
-            (b.test_cpu_s - a.test_cpu_s) / span,
-            (b.chrome_cpu_s - a.chrome_cpu_s) / span,
-            (b.elapsed_s - a.elapsed_s) / span,
-            span,
-        ));
+        windows.push(((b.test_cpu_s - a.test_cpu_s) / span, (b.chrome_cpu_s - a.chrome_cpu_s) / span, (b.elapsed_s - a.elapsed_s) / span, span));
     }
-    eprintln!("stress table: cycle | test_rss_kb | test_cpu_s | chrome_pss_kb | chrome_cpu_s | chrome_procs | elapsed_s | test_rss_delta_kb | chrome_pss_delta_kb");
+    eprintln!(
+        "stress table: cycle | test_rss_kb | test_cpu_s | chrome_pss_kb | chrome_cpu_s | chrome_procs | elapsed_s | test_rss_delta_kb | chrome_pss_delta_kb"
+    );
     for s in &samples {
         eprintln!(
             "cycle={} test_rss_kb={} test_cpu_s={:.2} chrome_pss_kb={} chrome_cpu_s={:.2} chrome_procs={} elapsed_s={:.1} test_rss_delta_kb={} chrome_pss_delta_kb={}",
@@ -316,7 +309,11 @@ async fn stress_slop_no_linear_growth() {
     // so its ceiling is looser than the test process's, but it must still not grow linearly.
     assert!(test_delta_kb <= 15 * 1024, "test RSS grew {test_delta_kb}KB over {cycles} cycles (>15MB ceiling)");
     assert!(test_slope_kb_100 <= 2.0 * 1024.0, "test RSS slope {test_slope_kb_100:.1}KB/100 cycles (>2MB/100 ceiling): linear growth");
-    assert!(chrome_delta_kb <= 40 * 1024, "Chrome tree RSS grew {chrome_delta_kb}KB over {cycles} cycles (>40MB ceiling; summed RSS over {} procs)", samples.last().unwrap().chrome_procs);
+    assert!(
+        chrome_delta_kb <= 40 * 1024,
+        "Chrome tree RSS grew {chrome_delta_kb}KB over {cycles} cycles (>40MB ceiling; summed RSS over {} procs)",
+        samples.last().unwrap().chrome_procs
+    );
     assert!(chrome_slope_kb_100 <= 8.0 * 1024.0, "Chrome RSS slope {chrome_slope_kb_100:.1}KB/100 cycles (>8MB/100 ceiling): linear growth");
 
     // CPU per cycle must not degrade >50% from the first measured window to the last (small absolute epsilon for jitter).

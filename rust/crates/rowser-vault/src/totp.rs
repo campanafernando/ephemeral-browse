@@ -78,13 +78,7 @@ pub enum TotpError {
 /// RFC 6238 TOTP for raw secret bytes at an injected Unix time.
 ///
 /// Returns the zero-padded decimal code.
-pub fn totp(
-    secret: &[u8],
-    time_unix: i64,
-    step: u64,
-    digits: u32,
-    algorithm: Algorithm,
-) -> Result<String, TotpError> {
+pub fn totp(secret: &[u8], time_unix: i64, step: u64, digits: u32, algorithm: Algorithm) -> Result<String, TotpError> {
     let counter = validate(secret, time_unix, step, digits, None)?;
     let code = hotp(secret, counter, digits, algorithm)?;
     Ok(render(code, digits))
@@ -93,15 +87,7 @@ pub fn totp(
 /// RFC 6238 verification of `code` at an injected Unix time.
 ///
 /// Accepts the current step and `skew_steps` steps before/after it.
-pub fn verify(
-    secret: &[u8],
-    code: &str,
-    time_unix: i64,
-    step: u64,
-    digits: u32,
-    skew_steps: u32,
-    algorithm: Algorithm,
-) -> Result<bool, TotpError> {
+pub fn verify(secret: &[u8], code: &str, time_unix: i64, step: u64, digits: u32, skew_steps: u32, algorithm: Algorithm) -> Result<bool, TotpError> {
     Ok(find_step(secret, code, time_unix, step, digits, skew_steps, algorithm)?.is_some())
 }
 
@@ -119,12 +105,7 @@ pub struct Totp {
 impl Totp {
     /// Builds a SHA-1, 30 s, 6-digit TOTP from a secret.
     pub fn new(secret: SecretValue) -> Self {
-        Self {
-            secret,
-            step: DEFAULT_STEP,
-            digits: DEFAULT_DIGITS,
-            algorithm: Algorithm::Sha1,
-        }
+        Self { secret, step: DEFAULT_STEP, digits: DEFAULT_DIGITS, algorithm: Algorithm::Sha1 }
     }
 
     /// Overrides the time step, digit count and hash.
@@ -146,15 +127,7 @@ impl Totp {
     }
 
     fn find_step(&self, code: &str, time_unix: i64, skew_steps: u32) -> Result<Option<u64>, TotpError> {
-        find_step(
-            self.secret.expose_secret(),
-            code,
-            time_unix,
-            self.step,
-            self.digits,
-            skew_steps,
-            self.algorithm,
-        )
+        find_step(self.secret.expose_secret(), code, time_unix, self.step, self.digits, skew_steps, self.algorithm)
     }
 }
 
@@ -195,21 +168,12 @@ impl ReplayCache {
     }
 }
 
-fn validate(
-    secret: &[u8],
-    time_unix: i64,
-    step: u64,
-    digits: u32,
-    skew_steps: Option<u32>,
-) -> Result<u64, TotpError> {
+fn validate(secret: &[u8], time_unix: i64, step: u64, digits: u32, skew_steps: Option<u32>) -> Result<u64, TotpError> {
     if secret.is_empty() {
         return Err(TotpError::EmptySecret);
     }
     if secret.len() < MIN_SECRET_LEN {
-        return Err(TotpError::SecretTooShort {
-            len: secret.len(),
-            min: MIN_SECRET_LEN,
-        });
+        return Err(TotpError::SecretTooShort { len: secret.len(), min: MIN_SECRET_LEN });
     }
     if step == 0 {
         return Err(TotpError::InvalidStep);
@@ -226,15 +190,7 @@ fn validate(
     Ok(time_unix as u64 / step)
 }
 
-fn find_step(
-    secret: &[u8],
-    code: &str,
-    time_unix: i64,
-    step: u64,
-    digits: u32,
-    skew_steps: u32,
-    algorithm: Algorithm,
-) -> Result<Option<u64>, TotpError> {
+fn find_step(secret: &[u8], code: &str, time_unix: i64, step: u64, digits: u32, skew_steps: u32, algorithm: Algorithm) -> Result<Option<u64>, TotpError> {
     let counter = validate(secret, time_unix, step, digits, Some(skew_steps))?;
     if code.len() != digits as usize || !code.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(TotpError::InvalidCode { digits });
@@ -256,20 +212,13 @@ fn hotp(secret: &[u8], counter: u64, digits: u32, algorithm: Algorithm) -> Resul
     let mut digest = [0u8; HMAC_MAX_LEN];
     let len = hmac_into(algorithm, secret, &message, &mut digest)?;
     let offset = usize::from(digest[len - 1] & 0x0f);
-    let binary = (u32::from(digest[offset] & 0x7f) << 24)
-        | (u32::from(digest[offset + 1]) << 16)
-        | (u32::from(digest[offset + 2]) << 8)
-        | u32::from(digest[offset + 3]);
+    let binary =
+        (u32::from(digest[offset] & 0x7f) << 24) | (u32::from(digest[offset + 1]) << 16) | (u32::from(digest[offset + 2]) << 8) | u32::from(digest[offset + 3]);
     digest.zeroize();
     Ok(binary % 10u32.pow(digits))
 }
 
-fn hmac_into(
-    algorithm: Algorithm,
-    key: &[u8],
-    message: &[u8],
-    out: &mut [u8; HMAC_MAX_LEN],
-) -> Result<usize, TotpError> {
+fn hmac_into(algorithm: Algorithm, key: &[u8], message: &[u8], out: &mut [u8; HMAC_MAX_LEN]) -> Result<usize, TotpError> {
     match algorithm {
         Algorithm::Sha1 => {
             let mut mac = Hmac::<Sha1>::new_from_slice(key).map_err(|_| TotpError::Hmac)?;
@@ -316,9 +265,7 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        Algorithm, DEFAULT_DIGITS, DEFAULT_STEP, MAX_SKEW_STEPS, MIN_SECRET_LEN, ReplayCache, Totp, TotpError, totp, verify,
-    };
+    use super::{Algorithm, DEFAULT_DIGITS, DEFAULT_STEP, MAX_SKEW_STEPS, MIN_SECRET_LEN, ReplayCache, Totp, TotpError, totp, verify};
     use crate::base32::decode_base32;
     use crate::secret::SecretValue;
 
@@ -357,46 +304,16 @@ mod tests {
 
     #[test]
     fn rejects_bad_inputs() {
-        assert_eq!(
-            totp(b"", 59, 30, 6, Algorithm::Sha1).unwrap_err(),
-            TotpError::EmptySecret
-        );
+        assert_eq!(totp(b"", 59, 30, 6, Algorithm::Sha1).unwrap_err(), TotpError::EmptySecret);
         let short = [0u8; MIN_SECRET_LEN - 1];
-        assert_eq!(
-            totp(&short, 59, 30, 6, Algorithm::Sha1).unwrap_err(),
-            TotpError::SecretTooShort {
-                len: MIN_SECRET_LEN - 1,
-                min: MIN_SECRET_LEN
-            }
-        );
-        assert_eq!(
-            totp(SEED_SHA1, -1, 30, 6, Algorithm::Sha1).unwrap_err(),
-            TotpError::InvalidTime
-        );
-        assert_eq!(
-            totp(SEED_SHA1, 59, 0, 6, Algorithm::Sha1).unwrap_err(),
-            TotpError::InvalidStep
-        );
-        assert_eq!(
-            totp(SEED_SHA1, 59, 30, 5, Algorithm::Sha1).unwrap_err(),
-            TotpError::InvalidDigits
-        );
-        assert_eq!(
-            totp(SEED_SHA1, 59, 30, 9, Algorithm::Sha1).unwrap_err(),
-            TotpError::InvalidDigits
-        );
-        assert_eq!(
-            verify(SEED_SHA1, "1234567", 59, 30, 8, 0, Algorithm::Sha1).unwrap_err(),
-            TotpError::InvalidCode { digits: 8 }
-        );
-        assert_eq!(
-            verify(SEED_SHA1, "abcdef", 59, 30, 6, 0, Algorithm::Sha1).unwrap_err(),
-            TotpError::InvalidCode { digits: 6 }
-        );
-        assert_eq!(
-            verify(SEED_SHA1, "287082", 59, 30, 6, MAX_SKEW_STEPS + 1, Algorithm::Sha1).unwrap_err(),
-            TotpError::InvalidSkew
-        );
+        assert_eq!(totp(&short, 59, 30, 6, Algorithm::Sha1).unwrap_err(), TotpError::SecretTooShort { len: MIN_SECRET_LEN - 1, min: MIN_SECRET_LEN });
+        assert_eq!(totp(SEED_SHA1, -1, 30, 6, Algorithm::Sha1).unwrap_err(), TotpError::InvalidTime);
+        assert_eq!(totp(SEED_SHA1, 59, 0, 6, Algorithm::Sha1).unwrap_err(), TotpError::InvalidStep);
+        assert_eq!(totp(SEED_SHA1, 59, 30, 5, Algorithm::Sha1).unwrap_err(), TotpError::InvalidDigits);
+        assert_eq!(totp(SEED_SHA1, 59, 30, 9, Algorithm::Sha1).unwrap_err(), TotpError::InvalidDigits);
+        assert_eq!(verify(SEED_SHA1, "1234567", 59, 30, 8, 0, Algorithm::Sha1).unwrap_err(), TotpError::InvalidCode { digits: 8 });
+        assert_eq!(verify(SEED_SHA1, "abcdef", 59, 30, 6, 0, Algorithm::Sha1).unwrap_err(), TotpError::InvalidCode { digits: 6 });
+        assert_eq!(verify(SEED_SHA1, "287082", 59, 30, 6, MAX_SKEW_STEPS + 1, Algorithm::Sha1).unwrap_err(), TotpError::InvalidSkew);
     }
 
     #[test]

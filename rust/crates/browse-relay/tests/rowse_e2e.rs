@@ -75,10 +75,8 @@ fn fixture() -> Fixture {
                     "/second" => ("200 OK", FIXTURE_SECOND),
                     _ => ("404 Not Found", FIXTURE_MISSING),
                 };
-                let response = format!(
-                    "HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
-                );
+                let response =
+                    format!("HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
                 let _ = stream.write_all(response.as_bytes());
                 let _ = stream.flush();
             });
@@ -162,25 +160,9 @@ fn record(spawned: &Mutex<Vec<i64>>, tab: i64) {
 
 async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, bugs: &mut Vec<String>) -> anyhow::Result<()> {
     // 1. The relay registers the Rowser tools explicitly (independent of the env flag), next to the page tools.
-    let names: Vec<String> = relay
-        .tools
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .iter()
-        .map(|tool| tool.spec().name)
-        .collect();
-    for wanted in [
-        "tabs",
-        "navigate",
-        "eval",
-        "spawn_raptor",
-        "destroy_raptor",
-        "ax_snapshot",
-        "imprint_save",
-        "imprint_clone",
-        "request_flare",
-        "vault_fill",
-    ] {
+    let names: Vec<String> = relay.tools.read().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().map(|tool| tool.spec().name).collect();
+    for wanted in ["tabs", "navigate", "eval", "spawn_raptor", "destroy_raptor", "ax_snapshot", "imprint_save", "imprint_clone", "request_flare", "vault_fill"]
+    {
         ensure!(names.iter().any(|name| name == wanted), "the relay must register {wanted}: {names:?}");
     }
     let baseline = call_json(relay, "tabs", json!({})).await?;
@@ -209,10 +191,7 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
     ensure!(spawn["status"] == "ready", "{spawn}");
     ensure!(spawn["url"] == format!("{origin}/"), "the first tab opened at the fixture: {spawn}");
     ensure!(spawn["title"] == "Rowser Fixture", "the first tab loaded the fixture: {spawn}");
-    ensure!(
-        spawn["flank"]["timezone"] == "America/Sao_Paulo" && spawn["flank"]["locale"] == "pt-BR",
-        "the flank is reported without secrets: {spawn}"
-    );
+    ensure!(spawn["flank"]["timezone"] == "America/Sao_Paulo" && spawn["flank"]["locale"] == "pt-BR", "the flank is reported without secrets: {spawn}");
     ensure!(spawn["flank"]["viewport"]["width"] == 900 && spawn["flank"]["viewport"]["height"] == 600, "{spawn}");
     ensure!(
         spawn["flank"]["geolocation"]["latitude"] == -23.55052 && spawn["flank"]["geolocation"]["accuracy"] == 30.0,
@@ -288,10 +267,7 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
     let nodes = ax["nodes"].as_array().context("ax snapshot nodes")?;
     let total = nodes.len();
     ensure!(total >= 8, "the fixture has a tree: {ax}");
-    let save = nodes
-        .iter()
-        .find(|node| node["role"] == "button" && node["name"] == "Save")
-        .context("the Save button in the AX tree")?;
+    let save = nodes.iter().find(|node| node["role"] == "button" && node["name"] == "Save").context("the Save button in the AX tree")?;
     ensure!(save["state"] == json!(["disabled"]), "the disabled state is reported: {save}");
     ensure!(save["backend_node_id"].as_i64().is_some(), "a DOM-backed node carries backend_node_id: {save}");
     ensure!(save["bounds"]["width"].as_f64().is_some_and(|width| width > 0.0), "a visible node carries bounds: {save}");
@@ -314,7 +290,10 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
     ensure!(budget["count"].as_u64().unwrap_or(0) < total as u64, "maxTokens cut the list: {budget}");
     let found = call_json(relay, "ax_snapshot", json!({ "tab": tab, "mode": "ax", "find": "save", "includeBounds": false })).await?;
     let found_nodes = found["nodes"].as_array().context("find nodes")?;
-    ensure!(!found_nodes.is_empty() && found_nodes.iter().any(|node| node["role"] == "button" && node["name"] == "Save"), "find keeps the Save button: {found}");
+    ensure!(
+        !found_nodes.is_empty() && found_nodes.iter().any(|node| node["role"] == "button" && node["name"] == "Save"),
+        "find keeps the Save button: {found}"
+    );
     for node in found_nodes {
         let role = node["role"].as_str().unwrap_or_default().to_ascii_lowercase();
         let name = node["name"].as_str().unwrap_or_default().to_ascii_lowercase();
@@ -367,18 +346,10 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
     );
     ensure!(imprint["persisted"].is_boolean(), "imprint_save reports whether it persisted: {imprint}");
     let shown = imprint.to_string();
-    ensure!(
-        !shown.contains("v-cookie") && !shown.contains("v-local"),
-        "imprint_save must never show session values: {shown}"
-    );
+    ensure!(!shown.contains("v-cookie") && !shown.contains("v-local"), "imprint_save must never show session values: {shown}");
 
     // 7. imprint_clone: two isolated Raptors with the cookie and localStorage restored.
-    let cloned = call_json(
-        relay,
-        "imprint_clone",
-        json!({ "imprint_id": imprint_id, "count": 2, "url": format!("{origin}/") }),
-    )
-    .await?;
+    let cloned = call_json(relay, "imprint_clone", json!({ "imprint_id": imprint_id, "count": 2, "url": format!("{origin}/") })).await?;
     let clone_ids = cloned["raptor_ids"].as_array().context("imprint_clone returns raptor_ids")?;
     let clone_tab_values = cloned["tabs"].as_array().context("imprint_clone returns tabs")?;
     ensure!(clone_ids.len() == 2 && clone_tab_values.len() == 2, "{cloned}");
@@ -412,9 +383,7 @@ async fn scenario(relay: &Arc<Relay>, origin: &str, spawned: &Mutex<Vec<i64>>, b
 
     // 8. request_flare waits on the human only in its own tab: a sibling Raptor keeps answering while it waits.
     let flare_relay = relay.clone();
-    let flare = tokio::spawn(async move {
-        call_json(&flare_relay, "request_flare", json!({ "tab": tab, "message": "E2E flare", "timeoutSeconds": 5 })).await
-    });
+    let flare = tokio::spawn(async move { call_json(&flare_relay, "request_flare", json!({ "tab": tab, "message": "E2E flare", "timeoutSeconds": 5 })).await });
     tokio::time::sleep(Duration::from_millis(400)).await;
     let listed = call_json(relay, "tabs", json!({})).await?;
     let source = tab_entry(&listed, tab)?;

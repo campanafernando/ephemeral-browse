@@ -13,12 +13,12 @@ use tokio::sync::broadcast;
 
 use crate::domain;
 use crate::drivers::DirectPlacement;
-use crate::observe::{rules, url_allowed};
 use crate::link::{Link, RpcError};
+use crate::observe::{rules, url_allowed};
+use crate::protocol::short_url;
 use crate::protocol::{CAPABILITY_TAB_PAGES, CAPABILITY_TAB_RELEASE, CAPABILITY_TAB_WINDOWS};
 use crate::relay::{KnownOwner, Owner, Relay, Tab};
 use crate::rlog;
-use crate::protocol::short_url;
 
 const ATTACH_TIMEOUT: Duration = Duration::from_secs(10);
 const INVENTORY_TIMEOUT: Duration = Duration::from_secs(5);
@@ -54,12 +54,7 @@ impl PriorTab {
 #[derive(Clone)]
 enum AttachKind {
     /// A new agent tab or popup opened by browse or a page.
-    Fresh {
-        options: TabOptions,
-        opener: Option<i64>,
-        chosen: Option<String>,
-        fresh_popup: bool,
-    },
+    Fresh { options: TabOptions, opener: Option<i64>, chosen: Option<String>, fresh_popup: bool },
     /// A tab the user just lent via the toolbar button (never restores prior ownership).
     UserLend,
     /// An already-attached tab announced by a reconnecting extension's inventory.
@@ -68,11 +63,7 @@ enum AttachKind {
         reclaim_held: bool,
     },
     /// Reattaching a known tab (after reconnect or debugger detach) with its prior identity.
-    Reattach {
-        prior: PriorTab,
-        fresh_popup: bool,
-        expect_target: Option<String>,
-    },
+    Reattach { prior: PriorTab, fresh_popup: bool, expect_target: Option<String> },
 }
 
 #[derive(Clone)]
@@ -217,9 +208,9 @@ impl Relay {
             bail!("Tab {tab} shows another page now");
         }
         let (reclaimed, prior) = match attach.kind {
-            AttachKind::Inventory { reclaim_held } => self
-                .restored_owner(&link, &target_id, reclaim_held)
-                .map_or_else(|| (false, PriorTab::new(Owner::User)), |prior| (true, prior)),
+            AttachKind::Inventory { reclaim_held } => {
+                self.restored_owner(&link, &target_id, reclaim_held).map_or_else(|| (false, PriorTab::new(Owner::User)), |prior| (true, prior))
+            }
             AttachKind::Fresh { options, opener, chosen, .. } => (false, PriorTab { options, opener, chosen, ..PriorTab::new(Owner::Relay) }),
             AttachKind::UserLend => (false, PriorTab::new(Owner::User)),
             AttachKind::Reattach { prior, .. } => (false, prior),
@@ -413,9 +404,7 @@ impl Relay {
         let asks = by_entry.into_values().map(|(entry, tabs)| async move {
             let targets: Vec<TargetId> = tabs.iter().map(|(_, target)| target.clone()).collect();
             let found = crate::drivers::direct_target_windows(&entry, &targets).await.unwrap_or_default();
-            tabs.into_iter()
-                .filter_map(|(tab, target)| found.get(&target).map(|window| (tab, entry.window_id(window))))
-                .collect::<Vec<_>>()
+            tabs.into_iter().filter_map(|(tab, target)| found.get(&target).map(|window| (tab, entry.window_id(window)))).collect::<Vec<_>>()
         });
         windows.extend(futures_util::future::join_all(asks).await.into_iter().flatten());
         windows
@@ -457,9 +446,7 @@ impl Relay {
                 Ok(Ok(answer)) => answer.get(field).cloned().unwrap_or_default(),
                 _ => Value::Null,
             };
-            tabs.into_iter()
-                .filter_map(|(tab, local)| found.get(local.to_string()).cloned().map(|value| (tab, value)))
-                .collect::<Vec<_>>()
+            tabs.into_iter().filter_map(|(tab, local)| found.get(local.to_string()).cloned().map(|value| (tab, value))).collect::<Vec<_>>()
         });
         futures_util::future::join_all(asks).await.into_iter().flatten().collect()
     }
@@ -525,9 +512,7 @@ impl Relay {
             } else {
                 DirectPlacement::Auto
             };
-            return self
-                .create_tab_direct_placed(entry, Some(url), &options, opener, chosen, placement, crate::settings::agent_window_override())
-                .await;
+            return self.create_tab_direct_placed(entry, Some(url), &options, opener, chosen, placement, crate::settings::agent_window_override()).await;
         }
         // windowOf naming a direct tab goes in that tab's browser, beside it.
         if let Some((named, tab)) = &named_tab {
@@ -539,7 +524,15 @@ impl Relay {
                         bail!("windowOf: tab {named} is in another browser than {wanted}.");
                     }
                     return self
-                        .create_tab_direct_placed(entry, Some(url), &options, opener, chosen, DirectPlacement::Beside(TargetId::from(target)), crate::settings::agent_window_override())
+                        .create_tab_direct_placed(
+                            entry,
+                            Some(url),
+                            &options,
+                            opener,
+                            chosen,
+                            DirectPlacement::Beside(TargetId::from(target)),
+                            crate::settings::agent_window_override(),
+                        )
                         .await;
                 }
                 None if *tab >= crate::relay::DIRECT_TAB_BASE => bail!("The tab named for the window is gone or in a window tabs can't open in"),
@@ -579,7 +572,10 @@ impl Relay {
         options.browser = None;
         let windows = link.supports(CAPABILITY_TAB_WINDOWS);
         if placed && !windows {
-            bail!("The browse extension in {} is too old to choose a tab's window (newWindow, windowOf). Update it (chrome://extensions, Update), then try again; or open the tab without them.", link.name);
+            bail!(
+                "The browse extension in {} is too old to choose a tab's window (newWindow, windowOf). Update it (chrome://extensions, Update), then try again; or open the tab without them.",
+                link.name
+            );
         }
         let mut params = json!({ "url": "about:blank", "active": false });
         if options.keep_open && link.keeps_open() {
@@ -587,7 +583,8 @@ impl Relay {
         }
         let override_window = crate::settings::agent_window_override();
         // The label's tabs, for the new one to follow; not looked up when nothing would use them.
-        let follow = if new_window || beside.is_some() || !windows || override_window.is_some() { Vec::new() } else { self.label_tabs(&link, options.group.as_deref()) };
+        let follow =
+            if new_window || beside.is_some() || !windows || override_window.is_some() { Vec::new() } else { self.label_tabs(&link, options.group.as_deref()) };
         place(&mut params, new_window, beside.map(|(_, local)| local), follow, override_window);
         let created = self.ext_link(&link, "tabs.create", params).await?;
         let tab = created.get("tabId").and_then(Value::as_i64).context("tabs.create did not return a tabId")?;
@@ -599,7 +596,13 @@ impl Relay {
             self.remove_tab(tab, Release { gone: true, ..Release::default() }, "attach-failed");
             return Err(error);
         }
-        rlog!("tab.created", tabId = tab, group = options.group.clone(), window = created.get("windowId").and_then(Value::as_i64), rule = created.get("rule").and_then(Value::as_str).map(str::to_string));
+        rlog!(
+            "tab.created",
+            tabId = tab,
+            group = options.group.clone(),
+            window = created.get("windowId").and_then(Value::as_i64),
+            rule = created.get("rule").and_then(Value::as_str).map(str::to_string)
+        );
         if let (Some(group), Some(Value::Array(split))) = (options.group.as_deref(), created.get("windows"))
             && split.len() > 1
         {
@@ -864,12 +867,10 @@ impl Relay {
             let mine: Vec<&Tab> = st.tabs.values().filter(|t| t.link_key == link.key).collect();
             let failed: Vec<i64> = announced.iter().copied().filter(|id| !st.tabs.contains_key(id) && !still_pending.contains(id)).collect();
             let missing: Vec<i64> = mine.iter().filter(|t| !announced.contains(&t.id)).map(|t| t.id).collect();
-            let tombstoned: Vec<i64> = mine.iter().filter(|t| st.tombstones.get(&t.target_id).is_some_and(|k| k == &link.key || k.is_empty())).map(|t| t.id).collect();
-            let orphaned: Vec<i64> = mine
-                .iter()
-                .filter(|t| agent.contains(&t.id) && t.owner == Owner::User && !tombstoned.contains(&t.id))
-                .map(|t| t.id)
-                .collect();
+            let tombstoned: Vec<i64> =
+                mine.iter().filter(|t| st.tombstones.get(&t.target_id).is_some_and(|k| k == &link.key || k.is_empty())).map(|t| t.id).collect();
+            let orphaned: Vec<i64> =
+                mine.iter().filter(|t| agent.contains(&t.id) && t.owner == Owner::User && !tombstoned.contains(&t.id)).map(|t| t.id).collect();
             let own: Vec<i64> = mine.iter().map(|t| t.id).collect();
             (failed, missing, tombstoned, orphaned, own)
         };
@@ -1052,7 +1053,10 @@ impl Relay {
                 self.reattach(attach).await;
             }
             "canceled_by_user" => {
-                self.stop_calls(tab, "The user dismissed the browser's debugging bar, which detached browse from their tabs, so this was stopped. Ask the user how to continue.");
+                self.stop_calls(
+                    tab,
+                    "The user dismissed the browser's debugging bar, which detached browse from their tabs, so this was stopped. Ask the user how to continue.",
+                );
                 self.remove_tab(tab, Release { update_extension: true, released_by_user: true, ..Release::default() }, "released-by-user");
             }
             _ => self.remove_tab(tab, Release { update_extension: true, gone: true, ..Release::default() }, "debugger-detached"),

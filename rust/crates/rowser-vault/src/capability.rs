@@ -609,16 +609,10 @@ mod tests {
         assert!(verifier.verify_at(write_cap.token(), &expect(ORIGIN, REF, Operation::Write), 101).is_ok());
 
         let read_on_write = issuer.mint_at(&expect(ORIGIN, REF, Operation::Read), write_lease.id(), 100).unwrap();
-        assert_eq!(
-            verifier.verify_at(read_on_write.token(), &expect(ORIGIN, REF, Operation::Read), 101).unwrap_err(),
-            CapabilityError::LeaseScopeDenied
-        );
+        assert_eq!(verifier.verify_at(read_on_write.token(), &expect(ORIGIN, REF, Operation::Read), 101).unwrap_err(), CapabilityError::LeaseScopeDenied);
 
         let write_on_read = issuer.mint_at(&expect(ORIGIN, REF, Operation::Write), read_lease.id(), 100).unwrap();
-        assert_eq!(
-            verifier.verify_at(write_on_read.token(), &expect(ORIGIN, REF, Operation::Write), 101).unwrap_err(),
-            CapabilityError::LeaseScopeDenied
-        );
+        assert_eq!(verifier.verify_at(write_on_read.token(), &expect(ORIGIN, REF, Operation::Write), 101).unwrap_err(), CapabilityError::LeaseScopeDenied);
 
         for operation in [Operation::Read, Operation::Write] {
             let cap = issuer.mint_at(&expect(ORIGIN, REF, operation), all_lease.id(), 100).unwrap();
@@ -655,14 +649,8 @@ mod tests {
             verifier.verify_at(&tampered, &expect(ORIGIN, REF, Operation::Read), 101).unwrap_err(),
             CapabilityError::BadSignature | CapabilityError::Malformed(_)
         ));
-        assert!(matches!(
-            verifier.verify_at("cap1.not-base64.zzz", &expect(ORIGIN, REF, Operation::Read), 101).unwrap_err(),
-            CapabilityError::Malformed(_)
-        ));
-        assert!(matches!(
-            verifier.verify_at("v1.a.b", &expect(ORIGIN, REF, Operation::Read), 101).unwrap_err(),
-            CapabilityError::Malformed(_)
-        ));
+        assert!(matches!(verifier.verify_at("cap1.not-base64.zzz", &expect(ORIGIN, REF, Operation::Read), 101).unwrap_err(), CapabilityError::Malformed(_)));
+        assert!(matches!(verifier.verify_at("v1.a.b", &expect(ORIGIN, REF, Operation::Read), 101).unwrap_err(), CapabilityError::Malformed(_)));
     }
 
     #[test]

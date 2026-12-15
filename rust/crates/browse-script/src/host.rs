@@ -102,7 +102,15 @@ impl Host {
     pub async fn run(&self, job: Job) -> Outcome {
         let timeout_ms = job.timeout_ms;
         let job_tab = job.tab;
-        let mut outcome = Outcome { finished: None, timed_out: None, logs: Vec::new(), dropped_logs: 0, warnings: Vec::new(), images: ImageStore::default(), aftermath: Aftermath::default() };
+        let mut outcome = Outcome {
+            finished: None,
+            timed_out: None,
+            logs: Vec::new(),
+            dropped_logs: 0,
+            warnings: Vec::new(),
+            images: ImageStore::default(),
+            aftermath: Aftermath::default(),
+        };
         outcome.aftermath.start_url = self.current_url(job.tab).await;
         let (to_host, mut from_engine) = tokio::sync::mpsc::unbounded_channel::<ToHost>();
         let (to_engine, settles) = std::sync::mpsc::channel::<Settle>();
@@ -379,14 +387,17 @@ async fn run_async(ctx: ToolContext, tools: Arc<HashMap<String, Arc<dyn Tool>>>,
                 }
                 tool.call(ctx, args).await.map_err(|e| format!("{e:#}"))?
             };
-            let text = output.content.iter().filter_map(|c| if let Content::Text { text } = c { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join("\n");
+            let text =
+                output.content.iter().filter_map(|c| if let Content::Text { text } = c { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join("\n");
             if output.is_error {
                 return Err(if text.is_empty() { format!("{name} failed") } else { text });
             }
             // A result cut to fit the agent's context (eval over its cap) would reach the script as broken JSON text
             // with a marker inside: fail the call instead, so nothing is silently saved or used half.
             if let Some(note) = output.structured_content.as_ref().and_then(|s| s.get("truncated")).and_then(Value::as_str) {
-                return Err(format!("{name}: {note} (a script gets the whole result or this error; for a large value, slice it in the page and call once per part)"));
+                return Err(format!(
+                    "{name}: {note} (a script gets the whole result or this error; for a large value, slice it in the page and call once per part)"
+                ));
             }
             let images: Vec<Value> = output
                 .content

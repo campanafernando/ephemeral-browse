@@ -193,9 +193,11 @@ mod tests {
                                     let _ = stream.write_all(response.as_bytes());
                                 }
                                 // Holding the stream here leaves the client waiting for its read timeout.
-                                Reply::Silent => while !stopping.load(Ordering::SeqCst) {
-                                    std::thread::sleep(Duration::from_millis(10));
-                                },
+                                Reply::Silent => {
+                                    while !stopping.load(Ordering::SeqCst) {
+                                        std::thread::sleep(Duration::from_millis(10));
+                                    }
+                                }
                                 // Dropping the stream without writing closes the connection.
                                 Reply::Close => {}
                             }

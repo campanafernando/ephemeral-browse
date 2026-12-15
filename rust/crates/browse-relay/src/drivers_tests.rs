@@ -9,10 +9,10 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use browse_core::{
-    Arg, BodyKind, Browser, BrowserDriver, BrowserEvent, CallOptions, CaptureDriver, CloseReason, ConsoleEvent, DocumentId, DragOutcome,
-    DriverError, DriverInfo, DriverResult, Emulation, Eval, Evaluated, Frame, FrameId, Image, KeyEvent, LoadState, MediaOverride, Modifiers, MouseButton, NavigationId,
-    NetworkEvent, NetworkOptions, PageEvent, PointerEvent, PointerStep, Realm, Receiver, RemoteRef, RequestId, Screenshot, Subscription,
-    TabDriver, TabOptions, TargetId, Viewport, World,
+    Arg, BodyKind, Browser, BrowserDriver, BrowserEvent, CallOptions, CaptureDriver, CloseReason, ConsoleEvent, DocumentId, DragOutcome, DriverError,
+    DriverInfo, DriverResult, Emulation, Eval, Evaluated, Frame, FrameId, Image, KeyEvent, LoadState, MediaOverride, Modifiers, MouseButton, NavigationId,
+    NetworkEvent, NetworkOptions, PageEvent, PointerEvent, PointerStep, Realm, Receiver, RemoteRef, RequestId, Screenshot, Subscription, TabDriver, TabOptions,
+    TargetId, Viewport, World,
 };
 use futures_util::{SinkExt, StreamExt};
 use serde_json::{Value, json};
@@ -75,7 +75,8 @@ impl FakeTab {
         let frame = FrameId::from(self.target.as_str());
         *self.url.lock().unwrap() = url.to_string();
         let _ = self.events.send(PageEvent::NavigationStarted { frame: frame.clone(), navigation: None, url: url.into() });
-        let _ = self.events.send(PageEvent::Committed { frame: frame.clone(), document: DocumentId(1), navigation: None, url: url.into(), name: String::new() });
+        let _ =
+            self.events.send(PageEvent::Committed { frame: frame.clone(), document: DocumentId(1), navigation: None, url: url.into(), name: String::new() });
         let _ = self.events.send(PageEvent::Loaded { frame, document: DocumentId(1), state: LoadState::Load });
     }
 
@@ -105,7 +106,13 @@ impl TabDriver for FakeTab {
     }
     async fn frames(&self) -> DriverResult<Vec<Frame>> {
         self.gone()?;
-        Ok(vec![Frame { id: FrameId::from(self.target.as_str()), parent: None, url: self.url.lock().unwrap().clone(), name: String::new(), document: DocumentId(1) }])
+        Ok(vec![Frame {
+            id: FrameId::from(self.target.as_str()),
+            parent: None,
+            url: self.url.lock().unwrap().clone(),
+            name: String::new(),
+            document: DocumentId(1),
+        }])
     }
     async fn navigate(&self, url: &str, _referrer: Option<&str>) -> DriverResult<Option<NavigationId>> {
         self.gone()?;
@@ -208,7 +215,13 @@ pub(super) struct FakeBrowser {
 impl FakeBrowser {
     pub(super) fn new() -> Arc<Self> {
         Arc::new(Self {
-            info: DriverInfo { id: "bidi+ws".into(), name: "WebDriver BiDi".into(), protocol: "webdriver-bidi".into(), transport: "ws".into(), browser: "firefox 159.0".into() },
+            info: DriverInfo {
+                id: "bidi+ws".into(),
+                name: "WebDriver BiDi".into(),
+                protocol: "webdriver-bidi".into(),
+                transport: "ws".into(),
+                browser: "firefox 159.0".into(),
+            },
             events: broadcast::channel(256).0,
             tabs: Mutex::default(),
             windows: Mutex::default(),
@@ -403,7 +416,8 @@ async fn a_direct_browser_without_window_placement_refuses_it_and_never_keeps_it
     let refused = browser.open_tab(None, &beside).await.err().unwrap().to_string();
     assert!(refused.contains("directly driven"), "{refused}");
     assert_eq!(fake.opened().len(), 1);
-    let kept = relay.create_tab_direct(entry, None, &TabOptions { new_window: true, window_of: Some("x".into()), ..TabOptions::default() }, None, None).await.unwrap();
+    let kept =
+        relay.create_tab_direct(entry, None, &TabOptions { new_window: true, window_of: Some("x".into()), ..TabOptions::default() }, None, None).await.unwrap();
     let options = relay.st().tabs[&kept].options.clone();
     assert!(!options.new_window && options.window_of.is_none(), "{options:?}");
 }
@@ -430,9 +444,13 @@ async fn a_window_capable_direct_browser_opens_windows_and_follows_the_label() {
     let fourth = browser.open_tab(None, &jobs()).await.unwrap().tab;
     assert_eq!(fake.window_of(&target_of(fourth)), "w2", "it goes where the label was used last");
     let (w2, w1) = (entry.window_id("w2"), entry.window_id("w1"));
-    let expected = format!("Tabs labelled `jobs` are in several windows ({w2}, {w1}); this one opened in window {w2}, where the user used one last. If that may be wrong, ask the user which window to use, then open with windowOf set to a tab in it.");
+    let expected = format!(
+        "Tabs labelled `jobs` are in several windows ({w2}, {w1}); this one opened in window {w2}, where the user used one last. If that may be wrong, ask the user which window to use, then open with windowOf set to a tab in it."
+    );
     assert!(relay.st().tabs[&fourth].warnings.contains(&expected));
-    for tab in [first, second, third, fourth] { browser.close_tab(tab).await.unwrap(); }
+    for tab in [first, second, third, fourth] {
+        browser.close_tab(tab).await.unwrap();
+    }
 }
 
 /// windowOf opens beside a named direct tab (numeric or chosen id), in that tab's window; a gone tab, another
@@ -457,8 +475,24 @@ async fn window_of_opens_beside_a_direct_tab() {
     assert_eq!(fake.window_of(&target_of(joined)), fake.window_of(&target_of(own)));
     browser.close_tab(own).await.unwrap();
     assert!(browser.open_tab(None, &join).await.err().unwrap().to_string().contains("gone or in a window tabs can't open in"));
-    assert!(browser.open_tab(None, &TabOptions { window_of: Some(anchor.to_string()), new_window: true, ..TabOptions::default() }).await.err().unwrap().to_string().contains("not both"));
-    assert!(browser.open_tab(None, &TabOptions { window_of: Some(anchor.to_string()), browser: Some("chrome".into()), ..TabOptions::default() }).await.err().unwrap().to_string().contains("another browser"));
+    assert!(
+        browser
+            .open_tab(None, &TabOptions { window_of: Some(anchor.to_string()), new_window: true, ..TabOptions::default() })
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("not both")
+    );
+    assert!(
+        browser
+            .open_tab(None, &TabOptions { window_of: Some(anchor.to_string()), browser: Some("chrome".into()), ..TabOptions::default() })
+            .await
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("another browser")
+    );
 }
 
 /// OPENCODE_BROWSER_AGENT_WINDOW=separate (the override argument here) puts agent tabs in one window of their own,
@@ -515,7 +549,9 @@ async fn a_read_only_direct_tab_refuses_emulation_except_media() {
     let browser = h.handle.browser();
     let info = browser.open_tab(None, &TabOptions { read_only: true, ..TabOptions::default() }).await.unwrap();
     let driver = browser.tab_driver(info.tab).await.unwrap();
-    for change in [Emulation::Viewport(None), Emulation::UserAgent(Some("x".into())), Emulation::Geolocation(None), Emulation::Touch(Some(5)), Emulation::Offline(true)] {
+    for change in
+        [Emulation::Viewport(None), Emulation::UserAgent(Some("x".into())), Emulation::Geolocation(None), Emulation::Touch(Some(5)), Emulation::Offline(true)]
+    {
         assert!(matches!(driver.emulate(change).await, Err(DriverError::Refused(_))));
     }
     let media = Emulation::Media(MediaOverride { media: String::new(), features: Vec::new() });
@@ -776,7 +812,8 @@ async fn connects_a_loopback_bidi_endpoint_once() {
     assert_eq!(keyed["browser"]["id"], "firefox-2");
     assert_eq!(relay.st().drivers.len(), 2);
 
-    let (_, done) = http(h.handle.port(), "POST", "/drivers/disconnect", Some(&token), Some(json!({ "browser": format!("ws://127.0.0.1:{port}/session") }))).await;
+    let (_, done) =
+        http(h.handle.port(), "POST", "/drivers/disconnect", Some(&token), Some(json!({ "browser": format!("ws://127.0.0.1:{port}/session") }))).await;
     assert_eq!(done["disconnected"], true);
     let ended = seen.clone();
     eventually("the session to end", || ended.lock().unwrap().iter().any(|m| m == "session.end")).await;
@@ -789,7 +826,10 @@ async fn a_connect_racing_relay_stop_ends_its_session() {
     let hold = Arc::new(Notify::new());
     let (port, seen) = fake_bidi(Some(hold.clone())).await;
     let connecting = relay.clone();
-    let call = tokio::spawn(async move { crate::drivers::connect(&connecting, &json!({ "protocol": "webdriver-bidi", "url": format!("ws://127.0.0.1:{port}") })).await });
+    let call =
+        tokio::spawn(
+            async move { crate::drivers::connect(&connecting, &json!({ "protocol": "webdriver-bidi", "url": format!("ws://127.0.0.1:{port}") })).await },
+        );
     let asked = seen.clone();
     eventually("session.new to be sent", || asked.lock().unwrap().iter().any(|m| m == "session.new")).await;
     assert!(relay.st().connecting.contains(&format!("driver:bidi:127.0.0.1:{port}")));
@@ -874,11 +914,16 @@ async fn drivers_connect_refuses_bad_and_remote_endpoints() {
     assert!(h.handle.relay.st().drivers.is_empty() && h.handle.relay.st().connecting.is_empty());
 }
 
-
 /// A relay that looks for Firefox-family apps where `discovery` says.
 async fn harness_with_firefox(discovery: crate::firefox::Discovery) -> super::Harness {
     let paths = crate::paths::Paths::rooted(std::env::temp_dir().join(format!("browse-relay-test-{}", browse_core::rand::random_hex(6))));
-    let options = crate::serve::ServeOptions { port: Some(0), paths: paths.clone(), version: "0.0.0-test".into(), firefox: Some(discovery), ..crate::serve::ServeOptions::default() };
+    let options = crate::serve::ServeOptions {
+        port: Some(0),
+        paths: paths.clone(),
+        version: "0.0.0-test".into(),
+        firefox: Some(discovery),
+        ..crate::serve::ServeOptions::default()
+    };
     let handle = crate::serve::start(options, crate::tools()).await.unwrap();
     super::Harness { handle, paths }
 }
@@ -930,7 +975,16 @@ async fn the_relay_attaches_a_recorded_profile_while_it_listens() {
     let server = format!("{{\"ws_host\":\"127.0.0.1\",\"ws_port\":{port}}}");
     std::fs::write(profile.join("WebDriverBiDiServer.json"), &server).unwrap();
     std::fs::write(stranger.join("WebDriverBiDiServer.json"), &server).unwrap();
-    let record = RecordedFirefox { app: "zen".into(), exe: "/x/zen".into(), profile: profile.clone(), endpoint: None, dedicated: false, headless: false, name: Some("Zen".into()), prefs_added: false };
+    let record = RecordedFirefox {
+        app: "zen".into(),
+        exe: "/x/zen".into(),
+        profile: profile.clone(),
+        endpoint: None,
+        dedicated: false,
+        headless: false,
+        name: Some("Zen".into()),
+        prefs_added: false,
+    };
     firefox::record(&h.paths, record).unwrap();
 
     // Not running: a stale server file is nothing to connect to.
@@ -981,7 +1035,20 @@ async fn a_recorded_profile_held_by_another_client_says_so_in_next_step() {
         }
     });
     std::fs::write(profile.join("WebDriverBiDiServer.json"), format!("{{\"ws_host\":\"127.0.0.1\",\"ws_port\":{port}}}")).unwrap();
-    firefox::record(&h.paths, RecordedFirefox { app: "firefox".into(), exe: "/x".into(), profile: profile.clone(), endpoint: None, dedicated: false, headless: false, name: None, prefs_added: false }).unwrap();
+    firefox::record(
+        &h.paths,
+        RecordedFirefox {
+            app: "firefox".into(),
+            exe: "/x".into(),
+            profile: profile.clone(),
+            endpoint: None,
+            dedicated: false,
+            headless: false,
+            name: None,
+            prefs_added: false,
+        },
+    )
+    .unwrap();
     let holder = firefox::tests::Holder::start(&profile);
     *relay.auto_attached.lock().unwrap() = None;
     relay.auto_attach_firefox().await;

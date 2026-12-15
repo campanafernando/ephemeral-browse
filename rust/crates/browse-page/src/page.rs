@@ -11,9 +11,8 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow, bail};
 use browse_core::{
-    Arg as DriverArg, CallOptions, Dialog, DialogKind, DocumentId, DriverError, DriverResult, Evaluated, Frame,
-    FrameId, JsError, LoadState, NavigationId, PageEvent, Realm, Receiver, RemoteRef, Returns, TabDriver, TabId,
-    World,
+    Arg as DriverArg, CallOptions, Dialog, DialogKind, DocumentId, DriverError, DriverResult, Evaluated, Frame, FrameId, JsError, LoadState, NavigationId,
+    PageEvent, Realm, Receiver, RemoteRef, Returns, TabDriver, TabId, World,
 };
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
@@ -139,18 +138,15 @@ impl Drop for TabPage {
 pub fn driver_error(error: DriverError) -> anyhow::Error {
     match error {
         DriverError::Stale => anyhow::Error::new(StaleContext),
-        DriverError::Closed(reason) => anyhow!(
-            "The tab closed, or browse lost its connection to it, while the command ran ({reason}); check the tab list and try again"
-        ),
+        DriverError::Closed(reason) => {
+            anyhow!("The tab closed, or browse lost its connection to it, while the command ran ({reason}); check the tab list and try again")
+        }
         other => anyhow!(other),
     }
 }
 
 pub fn is_stale(error: &anyhow::Error) -> bool {
-    error.downcast_ref::<StaleContext>().is_some()
-        || error
-            .downcast_ref::<DriverError>()
-            .is_some_and(|e| matches!(e, DriverError::Stale))
+    error.downcast_ref::<StaleContext>().is_some() || error.downcast_ref::<DriverError>().is_some_and(|e| matches!(e, DriverError::Stale))
 }
 
 impl TabPage {
@@ -158,13 +154,7 @@ impl TabPage {
         let events = driver.events();
         let (changed, _) = watch::channel(0u64);
         let (dialog_open, _) = watch::channel(false);
-        let shared = Arc::new(Shared {
-            tab,
-            driver: driver.clone(),
-            state: Mutex::new(TabState::default()),
-            changed,
-            dialog_open,
-        });
+        let shared = Arc::new(Shared { tab, driver: driver.clone(), state: Mutex::new(TabState::default()), changed, dialog_open });
         let pump = tokio::spawn(pump(shared.clone(), events));
         let page = Arc::new(TabPage {
             shared: shared.clone(),
@@ -214,11 +204,7 @@ impl TabPage {
 
     pub fn main_url(&self) -> String {
         let state = self.shared.state.lock().unwrap();
-        state
-            .frames
-            .get(&state.main_frame)
-            .map(|f| f.url.clone())
-            .unwrap_or_default()
+        state.frames.get(&state.main_frame).map(|f| f.url.clone()).unwrap_or_default()
     }
 
     pub fn frame_seq(&self, frame: &str) -> u32 {
@@ -240,11 +226,7 @@ impl TabPage {
         if seq == 0 {
             return Some(state.main_frame.clone());
         }
-        state
-            .frame_seq
-            .iter()
-            .find(|(_, s)| **s == seq)
-            .map(|(f, _)| f.clone())
+        state.frame_seq.iter().find(|(_, s)| **s == seq).map(|(f, _)| f.clone())
     }
 
     // Events, dialogs and waiting.
@@ -255,12 +237,7 @@ impl TabPage {
 
     pub fn events_since(&self, seq: u64) -> Vec<TabEvent> {
         let state = self.shared.state.lock().unwrap();
-        state
-            .events
-            .iter()
-            .filter(|(s, _)| *s > seq)
-            .map(|(_, e)| e.clone())
-            .collect()
+        state.events.iter().filter(|(s, _)| *s > seq).map(|(_, e)| e.clone()).collect()
     }
 
     pub fn subscribe(&self) -> watch::Receiver<u64> {
@@ -288,11 +265,7 @@ impl TabPage {
     }
 
     fn dialog_error(dialog: &Dialog) -> anyhow::Error {
-        let article = if dialog.kind.as_str().starts_with(['a', 'e', 'i', 'o', 'u']) {
-            "An"
-        } else {
-            "A"
-        };
+        let article = if dialog.kind.as_str().starts_with(['a', 'e', 'i', 'o', 'u']) { "An" } else { "A" };
         anyhow!(
             "{article} {} dialog is open: {:?}. The page is paused until it is answered: call dialog with action \"accept\" or \"dismiss\".",
             dialog.kind,
@@ -338,7 +311,11 @@ impl TabPage {
             Ok(()) => {}
             Err(DriverError::NoDialog) => {
                 self.shared.vanished(seq);
-                bail!("No dialog was left to answer: the {} dialog ({:?}) had already closed in the browser. The tab is no longer paused.", dialog.kind.as_str(), dialog.message);
+                bail!(
+                    "No dialog was left to answer: the {} dialog ({:?}) had already closed in the browser. The tab is no longer paused.",
+                    dialog.kind.as_str(),
+                    dialog.message
+                );
             }
             Err(error) => return Err(driver_error(error)),
         }
@@ -372,9 +349,7 @@ impl TabPage {
     }
 
     pub fn lifecycle_has(&self, frame: &str, state: LoadState) -> bool {
-        self.frame(frame)
-            .map(|f| f.lifecycle.contains(&state))
-            .unwrap_or(false)
+        self.frame(frame).map(|f| f.lifecycle.contains(&state)).unwrap_or(false)
     }
 
     pub fn track_transient(&self, handle: RemoteRef) {
@@ -391,9 +366,7 @@ impl TabPage {
         if let Some(cached) = self.cached_helpers(frame) {
             return Ok(cached);
         }
-        let info = self
-            .frame(frame)
-            .ok_or_else(|| anyhow!("The frame is gone (it navigated away or was removed)."))?;
+        let info = self.frame(frame).ok_or_else(|| anyhow!("The frame is gone (it navigated away or was removed)."))?;
         let realm = Realm { frame: FrameId::from(frame), world: World::Isolated };
         let eval_res = tokio::time::timeout(
             Duration::from_secs(10),
@@ -404,11 +377,7 @@ impl TabPage {
             )),
         )
         .await
-        .map_err(|_| {
-            anyhow!(
-                "The page did not answer within 10 s while browse set up its helpers (it may be busy or still navigating)"
-            )
-        })??;
+        .map_err(|_| anyhow!("The page did not answer within 10 s while browse set up its helpers (it may be busy or still navigating)"))??;
         let helpers = match eval_res {
             Err(err) => bail!("browse could not set up its page helpers: {}", err.message),
             Ok(Evaluated::Object(handle) | Evaluated::Node(handle)) => handle,
@@ -419,14 +388,7 @@ impl TabPage {
         if current != Some(info.generation) {
             return Err(anyhow::Error::new(StaleContext));
         }
-        state.worlds.insert(
-            frame.to_string(),
-            WorldCache {
-                helpers: helpers.clone(),
-                injected: false,
-                document: DocumentId(info.generation),
-            },
-        );
+        state.worlds.insert(frame.to_string(), WorldCache { helpers: helpers.clone(), injected: false, document: DocumentId(info.generation) });
         Ok(helpers)
     }
 
@@ -449,15 +411,7 @@ impl TabPage {
 
     async fn ensure_injected(&self, frame: &str) -> Result<RemoteRef> {
         let helpers = self.helpers(frame).await?;
-        let injected = self
-            .shared
-            .state
-            .lock()
-            .unwrap()
-            .worlds
-            .get(frame)
-            .map(|w| w.injected && w.document == helpers.document)
-            .unwrap_or(false);
+        let injected = self.shared.state.lock().unwrap().worlds.get(frame).map(|w| w.injected && w.document == helpers.document).unwrap_or(false);
         if injected {
             return Ok(helpers);
         }
@@ -491,22 +445,11 @@ impl TabPage {
     }
 
     /// Calls a custom function bound to the frame's helpers object (`this`), retrying on stale context.
-    pub async fn call_helpers_fn(
-        &self,
-        frame: &str,
-        declaration: &str,
-        args: &[DriverArg],
-        await_promise: bool,
-        injected: bool,
-    ) -> Result<Value> {
+    pub async fn call_helpers_fn(&self, frame: &str, declaration: &str, args: &[DriverArg], await_promise: bool, injected: bool) -> Result<Value> {
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let helpers = if injected {
-                self.ensure_injected(frame).await?
-            } else {
-                self.helpers(frame).await?
-            };
+            let helpers = if injected { self.ensure_injected(frame).await? } else { self.helpers(frame).await? };
             let result = self
                 .guard_dialog(self.shared.driver.call(
                     &Receiver::Ref(helpers.clone()),
@@ -535,27 +478,15 @@ impl TabPage {
         args: &[DriverArg],
         opts: CallOptions,
     ) -> Result<std::result::Result<Evaluated, Box<JsError>>> {
-        self.guard_dialog(self.shared.driver.call(receiver, declaration, args, opts))
-            .await
+        self.guard_dialog(self.shared.driver.call(receiver, declaration, args, opts)).await
     }
 
-    pub async fn call(
-        &self,
-        frame: &str,
-        method: &str,
-        args: Vec<Arg>,
-        by_value: bool,
-        injected: bool,
-    ) -> Result<Evaluated> {
+    pub async fn call(&self, frame: &str, method: &str, args: Vec<Arg>, by_value: bool, injected: bool) -> Result<Evaluated> {
         let has_handles = args.iter().any(|a| matches!(a, Arg::Element(_)));
         let mut attempt = 0;
         loop {
             attempt += 1;
-            let helpers = if injected {
-                self.ensure_injected(frame).await?
-            } else {
-                self.helpers(frame).await?
-            };
+            let helpers = if injected { self.ensure_injected(frame).await? } else { self.helpers(frame).await? };
             for arg in &args {
                 if let Arg::Element(element) = arg
                     && element.handle.document != helpers.document
@@ -569,11 +500,7 @@ impl TabPage {
                     &Receiver::Ref(helpers.clone()),
                     &declaration,
                     &encoded_args,
-                    CallOptions {
-                        returns: if by_value { Returns::Json } else { Returns::Ref },
-                        await_promise: true,
-                        user_activation: false,
-                    },
+                    CallOptions { returns: if by_value { Returns::Json } else { Returns::Ref }, await_promise: true, user_activation: false },
                 ))
                 .await;
             match result {
@@ -603,45 +530,25 @@ impl TabPage {
         }
     }
 
-    pub async fn call_element(
-        &self,
-        element: &Element,
-        method: &str,
-        mut args: Vec<Arg>,
-        injected: bool,
-    ) -> Result<Value> {
+    pub async fn call_element(&self, element: &Element, method: &str, mut args: Vec<Arg>, injected: bool) -> Result<Value> {
         args.insert(0, Arg::Element(element.clone()));
         self.call_value(&element.frame, method, args, injected).await
     }
 
-    pub async fn call_element_result(
-        &self,
-        frame: &str,
-        method: &str,
-        args: Vec<Arg>,
-        injected: bool,
-    ) -> Result<ElementOr> {
+    pub async fn call_element_result(&self, frame: &str, method: &str, args: Vec<Arg>, injected: bool) -> Result<ElementOr> {
         match self.call(frame, method, args, false, injected).await? {
-            Evaluated::Node(handle) => Ok(ElementOr::Element(Element {
-                frame: frame.to_string(),
-                handle,
-            })),
+            Evaluated::Node(handle) => Ok(ElementOr::Element(Element { frame: frame.to_string(), handle })),
             Evaluated::Json(Value::String(status)) => Ok(ElementOr::Status(status)),
             _ => Ok(ElementOr::Status("none".into())),
         }
     }
 
     pub async fn content_frame(&self, element: &Element, timeout: Duration) -> Result<String> {
-        let Some(frame_id) = self
-            .guard_dialog(self.shared.driver.content_frame(&element.handle))
-            .await?
-        else {
+        let Some(frame_id) = self.guard_dialog(self.shared.driver.content_frame(&element.handle)).await? else {
             bail!("The element is not an iframe, or its frame is not attached yet.");
         };
         let id = frame_id.as_str().to_string();
-        let found = self
-            .wait_until(timeout, Duration::from_millis(50), |page| page.frame(&id).is_some())
-            .await;
+        let found = self.wait_until(timeout, Duration::from_millis(50), |page| page.frame(&id).is_some()).await;
         if !found {
             bail!("The iframe's document is not available (it may still be loading, or be cross-origin and not attached).");
         }
@@ -649,19 +556,18 @@ impl TabPage {
     }
 
     pub async fn frame_owner(&self, frame: &str) -> Result<Element> {
-        let handle = self
-            .guard_dialog(self.shared.driver.frame_element(&FrameId::from(frame)))
-            .await?;
+        let handle = self.guard_dialog(self.shared.driver.frame_element(&FrameId::from(frame))).await?;
         self.track_transient(handle.clone());
-        Ok(Element {
-            frame: handle.frame.as_str().to_string(),
-            handle,
-        })
+        Ok(Element { frame: handle.frame.as_str().to_string(), handle })
     }
 
     /// Walks iframe owners between `element.frame` and the main frame, shifting `local` into main-frame viewport CSS
     /// coordinates and returning each enclosing iframe element alongside its shifted coordinate.
-    pub(crate) async fn offset_to_page(&self, element: &Element, mut point: crate::human::Point) -> Result<(crate::human::Point, Vec<(Element, crate::human::Point)>)> {
+    pub(crate) async fn offset_to_page(
+        &self,
+        element: &Element,
+        mut point: crate::human::Point,
+    ) -> Result<(crate::human::Point, Vec<(Element, crate::human::Point)>)> {
         let main = self.main_frame();
         let mut chain = Vec::new();
         let mut frame = element.frame.clone();
@@ -692,9 +598,7 @@ impl TabPage {
             let _ = self.scroll_element_into_view(element).await;
         }
         let rect = self.call_element(element, "rect", vec![], false).await?;
-        let (Some(x), Some(y), Some(width), Some(height)) =
-            (rect["x"].as_f64(), rect["y"].as_f64(), rect["width"].as_f64(), rect["height"].as_f64())
-        else {
+        let (Some(x), Some(y), Some(width), Some(height)) = (rect["x"].as_f64(), rect["y"].as_f64(), rect["width"].as_f64(), rect["height"].as_f64()) else {
             browse_core::bail_user!("the element has no box");
         };
         if width <= 0.0 || height <= 0.0 {
@@ -705,9 +609,7 @@ impl TabPage {
     }
 
     pub async fn adopt_main_world(&self, element: &Element) -> Result<RemoteRef> {
-        let handle = self
-            .guard_dialog(self.shared.driver.adopt(&element.handle, World::Main))
-            .await?;
+        let handle = self.guard_dialog(self.shared.driver.adopt(&element.handle, World::Main)).await?;
         self.track_transient(handle.clone());
         Ok(handle)
     }
@@ -728,11 +630,7 @@ impl TabPage {
 
     pub async fn probe_responsive(&self, frame_id: &str) -> bool {
         let realm = Realm { frame: FrameId::from(frame_id), world: World::Isolated };
-        self.shared
-            .driver
-            .evaluate(&realm, "0", CallOptions { returns: Returns::Json, await_promise: false, user_activation: false })
-            .await
-            .is_ok()
+        self.shared.driver.evaluate(&realm, "0", CallOptions { returns: Returns::Json, await_promise: false, user_activation: false }).await.is_ok()
     }
 
     pub async fn interrupt(&self, frame_id: Option<&str>) -> bool {
@@ -888,12 +786,7 @@ impl Shared {
     }
 
     fn remove_frame_tree(state: &mut TabState, id: &str) {
-        let children: Vec<String> = state
-            .frames
-            .values()
-            .filter(|f| f.parent.as_deref() == Some(id))
-            .map(|f| f.id.clone())
-            .collect();
+        let children: Vec<String> = state.frames.values().filter(|f| f.parent.as_deref() == Some(id)).map(|f| f.id.clone()).collect();
         for child in children {
             Self::remove_frame_tree(state, &child);
         }
@@ -1006,10 +899,7 @@ impl Shared {
                 state.dialog_seq += 1;
                 let seq = state.dialog_seq;
                 let policy = state.dialog_policy;
-                let prompt_text = state
-                    .auto_prompt_text
-                    .clone()
-                    .unwrap_or_else(|| dialog.default_prompt.clone());
+                let prompt_text = state.auto_prompt_text.clone().unwrap_or_else(|| dialog.default_prompt.clone());
                 self.push(&mut state, TabEvent::Dialog(dialog.clone()));
                 drop(state);
                 self.dialog_open.send_replace(true);
@@ -1084,10 +974,7 @@ mod tests {
 
     #[test]
     fn call_arguments_keep_nulls() {
-        let (arguments, declaration) = encode_call(
-            "refResolve",
-            &[Arg::Value(Value::Null), v(json!({ "a": null })), Arg::Undefined],
-        );
+        let (arguments, declaration) = encode_call("refResolve", &[Arg::Value(Value::Null), v(json!({ "a": null })), Arg::Undefined]);
         assert_eq!(arguments.len(), 1);
         let DriverArg::Json(Value::String(raw)) = &arguments[0] else {
             panic!("expected encoded JSON string");
@@ -1126,7 +1013,13 @@ mod tests {
             self.events.subscribe()
         }
         async fn frames(&self) -> browse_core::DriverResult<Vec<browse_core::Frame>> {
-            Ok(vec![browse_core::Frame { id: FrameId::from("top"), parent: None, url: "about:blank".into(), name: String::new(), document: browse_core::DocumentId(1) }])
+            Ok(vec![browse_core::Frame {
+                id: FrameId::from("top"),
+                parent: None,
+                url: "about:blank".into(),
+                name: String::new(),
+                document: browse_core::DocumentId(1),
+            }])
         }
         async fn navigate(&self, _: &str, _: Option<&str>) -> browse_core::DriverResult<Option<browse_core::NavigationId>> {
             Err(DriverError::Unsupported("navigate"))
@@ -1165,7 +1058,13 @@ mod tests {
         async fn insert_text(&self, _: &str) -> browse_core::DriverResult<()> {
             Ok(())
         }
-        async fn drag(&self, _: (f64, f64), _: (f64, f64), _: &[browse_core::PointerStep], _: browse_core::Modifiers) -> browse_core::DriverResult<browse_core::DragOutcome> {
+        async fn drag(
+            &self,
+            _: (f64, f64),
+            _: (f64, f64),
+            _: &[browse_core::PointerStep],
+            _: browse_core::Modifiers,
+        ) -> browse_core::DriverResult<browse_core::DragOutcome> {
             Ok(browse_core::DragOutcome::NotDraggable)
         }
         async fn answer_dialog(&self, accept: bool, _: Option<&str>) -> browse_core::DriverResult<()> {

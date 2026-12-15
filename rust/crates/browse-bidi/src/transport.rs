@@ -106,11 +106,7 @@ pub struct BiDiClient {
 pub fn session_url(url: &str) -> String {
     let trimmed = url.trim();
     let rest = trimmed.split_once("://").map(|(_, rest)| rest).unwrap_or(trimmed);
-    if rest.contains('/') && !rest.ends_with('/') {
-        trimmed.to_string()
-    } else {
-        format!("{}/session", trimmed.trim_end_matches('/'))
-    }
+    if rest.contains('/') && !rest.ends_with('/') { trimmed.to_string() } else { format!("{}/session", trimmed.trim_end_matches('/')) }
 }
 
 impl BiDiClient {
@@ -118,9 +114,7 @@ impl BiDiClient {
     /// user prompts open for browse to answer.
     pub async fn connect(url: &str) -> DriverResult<Arc<BiDiClient>> {
         let url = session_url(url);
-        let stream = tokio::time::timeout(CONNECT_TIMEOUT, open_stream(&url))
-            .await
-            .map_err(|_| DriverError::Timeout(CONNECT_TIMEOUT))??;
+        let stream = tokio::time::timeout(CONNECT_TIMEOUT, open_stream(&url)).await.map_err(|_| DriverError::Timeout(CONNECT_TIMEOUT))??;
         Self::connect_stream(&url, stream).await
     }
 
@@ -128,9 +122,7 @@ impl BiDiClient {
     /// connection, before the WebSocket handshake. Returns the client and whether its peer is loopback.
     pub async fn connect_loopback_checked(url: &str, allow_remote: bool) -> DriverResult<(Arc<BiDiClient>, bool)> {
         let url = session_url(url);
-        let stream = tokio::time::timeout(CONNECT_TIMEOUT, open_stream(&url))
-            .await
-            .map_err(|_| DriverError::Timeout(CONNECT_TIMEOUT))??;
+        let stream = tokio::time::timeout(CONNECT_TIMEOUT, open_stream(&url)).await.map_err(|_| DriverError::Timeout(CONNECT_TIMEOUT))??;
         let local = stream.peer_addr().map(|peer| peer.ip().is_loopback()).unwrap_or(false);
         if !local && !allow_remote {
             return Err(DriverError::Refused(format!("the WebDriver BiDi endpoint at {url} is not on this computer")));
@@ -142,16 +134,11 @@ impl BiDiClient {
     /// No `Origin` header is sent: Firefox refuses a WebSocket upgrade that has one.
     pub async fn connect_stream(url: &str, stream: tokio::net::TcpStream) -> DriverResult<Arc<BiDiClient>> {
         let url = session_url(url);
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_MESSAGE))
-            .max_frame_size(Some(MAX_MESSAGE));
-        let (socket, _) =
-            tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::client_async_with_config(url.as_str(), stream, Some(config)))
-                .await
-                .map_err(|_| DriverError::Timeout(CONNECT_TIMEOUT))?
-                .map_err(|error| {
-                    DriverError::Refused(format!("could not connect to the WebDriver BiDi endpoint at {url}: {error}"))
-                })?;
+        let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE));
+        let (socket, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::client_async_with_config(url.as_str(), stream, Some(config)))
+            .await
+            .map_err(|_| DriverError::Timeout(CONNECT_TIMEOUT))?
+            .map_err(|error| DriverError::Refused(format!("could not connect to the WebDriver BiDi endpoint at {url}: {error}")))?;
         let (mut sink, mut stream) = socket.split();
         let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
         let pending: PendingMap = Arc::default();
@@ -188,15 +175,7 @@ impl BiDiClient {
             reader_events.lock().unwrap().take();
         });
 
-        let mut client = BiDiClient {
-            out,
-            pending,
-            next: AtomicU64::new(1),
-            events,
-            closed,
-            ended: AtomicBool::new(true),
-            capabilities: Value::Null,
-        };
+        let mut client = BiDiClient { out, pending, next: AtomicU64::new(1), events, closed, ended: AtomicBool::new(true), capabilities: Value::Null };
         let status = client.timed("session.status", json!({})).await?;
         if status.get("ready").and_then(Value::as_bool) == Some(false) {
             let message = status.get("message").and_then(Value::as_str).unwrap_or("not ready");
@@ -325,9 +304,7 @@ pub fn map_error(error: BiDiError) -> DriverError {
         BiDiError::Command { error, message } => (error, message),
     };
     match code.as_str() {
-        "no such frame" | "no such node" | "no such handle" | "stale element reference" | "detached shadow root" => {
-            DriverError::Stale
-        }
+        "no such frame" | "no such node" | "no such handle" | "stale element reference" | "detached shadow root" => DriverError::Stale,
         "unknown command" => DriverError::Unsupported("this WebDriver BiDi command"),
         "invalid session id" => DriverError::Closed(CloseReason::BrowserDisconnected),
         "no such alert" => DriverError::NoDialog,
@@ -359,10 +336,7 @@ mod tests {
         assert!(matches!(map_error(command("no such node", "")), DriverError::Stale));
         assert!(matches!(map_error(command("no such handle", "")), DriverError::Stale));
         assert!(matches!(map_error(command("unknown command", "emulation.nope")), DriverError::Unsupported(_)));
-        assert!(matches!(
-            map_error(command("invalid session id", "")),
-            DriverError::Closed(CloseReason::BrowserDisconnected)
-        ));
+        assert!(matches!(map_error(command("invalid session id", "")), DriverError::Closed(CloseReason::BrowserDisconnected)));
         assert!(matches!(map_error(BiDiError::Closed), DriverError::Closed(CloseReason::BrowserDisconnected)));
         assert!(matches!(map_error(command("unable to set file input", "not a file input")), DriverError::Refused(m) if m == "not a file input"));
         assert!(matches!(map_error(command("no such alert", "")), DriverError::NoDialog));

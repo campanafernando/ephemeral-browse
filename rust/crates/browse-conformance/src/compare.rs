@@ -100,13 +100,7 @@ pub struct Comparison {
 
 /// Diffs `other` against `reference` step by step. Each difference must be a pinned divergence with exactly these
 /// values; each pinned divergence of a scenario that ran must occur.
-pub fn compare(
-    reference: &[StepRecord],
-    other: &[StepRecord],
-    other_name: &str,
-    known: &[KnownDivergence],
-    scenarios: &HashSet<String>,
-) -> Comparison {
+pub fn compare(reference: &[StepRecord], other: &[StepRecord], other_name: &str, known: &[KnownDivergence], scenarios: &HashSet<String>) -> Comparison {
     let mut out = Comparison::default();
     let keys_a: Vec<String> = reference.iter().map(StepRecord::key).collect();
     let keys_b: Vec<String> = other.iter().map(StepRecord::key).collect();
@@ -132,10 +126,7 @@ pub fn compare(
         let mut differences = Vec::new();
         diff(&a.normalized, &b.normalized, "", &mut differences);
         for (pointer, ref_value, other_value) in differences {
-            let pinned = known
-                .iter()
-                .enumerate()
-                .find(|(_, k)| k.scenario == a.scenario && k.step == a.step && k.pointer == pointer);
+            let pinned = known.iter().enumerate().find(|(_, k)| k.scenario == a.scenario && k.step == a.step && k.pointer == pointer);
             match pinned {
                 Some((index, k)) if k.chromium == ref_value && k.firefox == other_value => {
                     used[index] = true;
@@ -159,19 +150,11 @@ pub fn compare(
     }
     for (index, k) in known.iter().enumerate() {
         if !used[index] && scenarios.contains(k.scenario) {
-            out.failures.push(format!(
-                "pinned divergence {}/{} {} ({:?}) did not occur: remove it from divergences.rs",
-                k.scenario, k.step, k.pointer, k.kind
-            ));
+            out.failures.push(format!("pinned divergence {}/{} {} ({:?}) did not occur: remove it from divergences.rs", k.scenario, k.step, k.pointer, k.kind));
         }
     }
     if out.compared != reference.len() || out.compared != other.len() {
-        out.failures.push(format!(
-            "compared {} steps, but the reference has {} and {other_name} {}",
-            out.compared,
-            reference.len(),
-            other.len()
-        ));
+        out.failures.push(format!("compared {} steps, but the reference has {} and {other_name} {}", out.compared, reference.len(), other.len()));
     }
     out
 }

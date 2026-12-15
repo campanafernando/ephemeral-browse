@@ -9,8 +9,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use base64::Engine;
 use browse_core::{
-    BodyKind, CaptureDriver, CloseReason, ConsoleEntry, ConsoleEvent, DriverError, DriverResult, FrameId, NetworkEvent,
-    NetworkOptions, NetworkRequest, PageEvent, RequestId, ResponseHead, Screencast, Subscription,
+    BodyKind, CaptureDriver, CloseReason, ConsoleEntry, ConsoleEvent, DriverError, DriverResult, FrameId, NetworkEvent, NetworkOptions, NetworkRequest,
+    PageEvent, RequestId, ResponseHead, Screencast, Subscription,
 };
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
@@ -32,11 +32,7 @@ pub(crate) struct NetworkSubscriptions {
 }
 
 async fn unsubscribe(shared: &Shared, id: String) {
-    let _ = tokio::time::timeout(
-        CLEANUP_TIMEOUT,
-        shared.transport.send("session.unsubscribe", json!({ "subscriptions": [id] })),
-    )
-    .await;
+    let _ = tokio::time::timeout(CLEANUP_TIMEOUT, shared.transport.send("session.unsubscribe", json!({ "subscriptions": [id] }))).await;
 }
 
 async fn subscribe(shared: &Shared, events: &[&str]) -> DriverResult<Option<String>> {
@@ -71,11 +67,7 @@ fn console_entry(shared: &Shared, params: &Value) -> Option<ConsoleEntry> {
         (_, method) => method.to_string(),
     };
     let frame = params.pointer("/stackTrace/callFrames/0");
-    let text = params
-        .get("args")
-        .and_then(Value::as_array)
-        .and_then(|args| console_text(args))
-        .unwrap_or_else(|| str_of(params, "text").to_string());
+    let text = params.get("args").and_then(Value::as_array).and_then(|args| console_text(args)).unwrap_or_else(|| str_of(params, "text").to_string());
     Some(ConsoleEntry {
         kind,
         text,
@@ -185,8 +177,7 @@ fn response_head(response: &Value) -> ResponseHead {
         status: response.get("status").and_then(Value::as_i64).unwrap_or(0),
         status_text: str_of(response, "statusText").to_string(),
         headers: headers(response.get("headers")),
-        mime_type: Some(str_of(response, "mimeType").split(';').next().unwrap_or("").trim().to_string())
-            .filter(|mime| !mime.is_empty()),
+        mime_type: Some(str_of(response, "mimeType").split(';').next().unwrap_or("").trim().to_string()).filter(|mime| !mime.is_empty()),
     }
 }
 
@@ -205,11 +196,7 @@ fn network_events(shared: &Shared, event: &BiDiEvent, previous: &mut HashMap<Str
     match event.method.as_str() {
         "network.beforeRequestSent" => {
             let url = str_of(request, "url").to_string();
-            let redirect_of = if params.get("redirectCount").and_then(Value::as_u64).unwrap_or(0) > 0 {
-                previous.get(&id).cloned()
-            } else {
-                None
-            };
+            let redirect_of = if params.get("redirectCount").and_then(Value::as_u64).unwrap_or(0) > 0 { previous.get(&id).cloned() } else { None };
             if previous.len() > 5_000 {
                 previous.clear();
             }
@@ -255,11 +242,7 @@ async fn console(shared: Arc<Shared>) -> DriverResult<Subscription<ConsoleEvent>
         return Err(DriverError::Closed(reason));
     }
     // Subscribing replays the messages the browser buffered before it: only newer ones belong to this capture.
-    let since = shared
-        .sandbox_call(&shared.top, "function () { return Date.now(); }", &[])
-        .await
-        .ok()
-        .and_then(|now| now.get("value").and_then(Value::as_f64));
+    let since = shared.sandbox_call(&shared.top, "function () { return Date.now(); }", &[]).await.ok().and_then(|now| now.get("value").and_then(Value::as_f64));
     let mut raw = shared.transport.events();
     let mut page = shared.page_events();
     let subscription = subscribe(&shared, &["log.entryAdded"]).await?;
@@ -364,11 +347,7 @@ async fn network(shared: Arc<Shared>, opts: NetworkOptions) -> DriverResult<Subs
                 unsubscribe(&shared, id).await;
             }
             if let Some(collector) = collector {
-                let _ = tokio::time::timeout(
-                    CLEANUP_TIMEOUT,
-                    shared.transport.send("network.removeDataCollector", json!({ "collector": collector })),
-                )
-                .await;
+                let _ = tokio::time::timeout(CLEANUP_TIMEOUT, shared.transport.send("network.removeDataCollector", json!({ "collector": collector }))).await;
             }
         })
     });
@@ -400,12 +379,7 @@ impl CaptureDriver for BiDiTabDriver {
             BodyKind::Request => "request",
             BodyKind::Response => "response",
         };
-        match self
-            .shared
-            .transport
-            .send("network.getData", json!({ "dataType": data_type, "request": request.as_str() }))
-            .await
-        {
+        match self.shared.transport.send("network.getData", json!({ "dataType": data_type, "request": request.as_str() })).await {
             Ok(result) => Ok(result.get("bytes").and_then(decode_bytes)),
             Err(error) if error.code() == Some("no such network data") => Ok(None),
             Err(error) => Err(map_error(error)),

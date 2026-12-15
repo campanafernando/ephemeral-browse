@@ -223,9 +223,7 @@ impl Normalizer {
                 let boundary = item
                     .pointer("/request/headers")
                     .and_then(Value::as_array)
-                    .and_then(|headers| {
-                        headers.iter().find(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("content-type")))
-                    })
+                    .and_then(|headers| headers.iter().find(|h| h["name"].as_str().is_some_and(|n| n.eq_ignore_ascii_case("content-type"))))
                     .and_then(|h| h["value"].as_str())
                     .and_then(|v| v.split("boundary=").nth(1))
                     .map(|b| b.trim_matches('"').to_string());
@@ -277,11 +275,7 @@ fn image_summary(bytes: &[u8], mime: &str, probes: &[(u32, u32)], problems: &mut
             Ok(image) => {
                 for (x, y) in probes {
                     let at = ((*y as usize) * (image.width as usize) + (*x as usize)) * 4;
-                    let color = image
-                        .data
-                        .get(at..at + 4)
-                        .map(|p| format!("#{:02x}{:02x}{:02x}", p[0], p[1], p[2]))
-                        .unwrap_or_else(|| "outside".into());
+                    let color = image.data.get(at..at + 4).map(|p| format!("#{:02x}{:02x}{:02x}", p[0], p[1], p[2])).unwrap_or_else(|| "outside".into());
                     colors.insert(format!("{x},{y}"), json!(color));
                 }
             }

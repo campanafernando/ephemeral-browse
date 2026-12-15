@@ -199,7 +199,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 });
             }
             "resources/list" => {
-                let resources = if skills { json!([{ "uri": SKILL_URI, "name": "browse", "description": SKILL_DESCRIPTION, "mimeType": "text/markdown" }]) } else { json!([]) };
+                let resources = if skills {
+                    json!([{ "uri": SKILL_URI, "name": "browse", "description": SKILL_DESCRIPTION, "mimeType": "text/markdown" }])
+                } else {
+                    json!([])
+                };
                 reply(&out, id, if modern { listed(json!({ "resources": resources })) } else { json!({ "resources": resources }) });
             }
             "resources/read" => match params.get("uri").and_then(Value::as_str) {

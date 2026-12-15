@@ -135,9 +135,8 @@ pub(crate) fn key_event_params(event: &KeyEvent) -> Value {
             "location": location,
         });
     }
-    let has_shortcut_mod = event.modifiers.contains(Modifiers::CONTROL)
-        || event.modifiers.contains(Modifiers::ALT)
-        || event.modifiers.contains(Modifiers::META);
+    let has_shortcut_mod =
+        event.modifiers.contains(Modifiers::CONTROL) || event.modifiers.contains(Modifiers::ALT) || event.modifiers.contains(Modifiers::META);
     let text = if has_shortcut_mod { "" } else { event.text.as_str() };
     let mut params = json!({
         "type": if text.is_empty() { "rawKeyDown" } else { "keyDown" },
@@ -162,11 +161,7 @@ pub(crate) fn key_event_params(event: &KeyEvent) -> Value {
 
 impl crate::CdpTabDriver {
     async fn send_mouse(&self, params: Value) -> DriverResult<()> {
-        self.shared
-            .cdp
-            .send("Input.dispatchMouseEvent", params, None)
-            .await
-            .map_err(map_cdp_error)?;
+        self.shared.cdp.send("Input.dispatchMouseEvent", params, None).await.map_err(map_cdp_error)?;
         Ok(())
     }
 
@@ -233,45 +228,17 @@ impl crate::CdpTabDriver {
         self.send_mouse(params).await
     }
 
-    pub(crate) async fn dispatch_drag(
-        &self,
-        from: (f64, f64),
-        to: (f64, f64),
-        steps: &[PointerStep],
-        modifiers: Modifiers,
-    ) -> DriverResult<DragOutcome> {
+    pub(crate) async fn dispatch_drag(&self, from: (f64, f64), to: (f64, f64), steps: &[PointerStep], modifiers: Modifiers) -> DriverResult<DragOutcome> {
         self.shared.state.lock().unwrap().drag_data = None;
-        let _ = self
-            .shared
-            .cdp
-            .send("Input.setInterceptDrags", json!({ "enabled": true }), None)
-            .await;
+        let _ = self.shared.cdp.send("Input.setInterceptDrags", json!({ "enabled": true }), None).await;
         self.pointer(PointerEvent::Move { x: from.0, y: from.1, modifiers }).await?;
-        self.pointer(PointerEvent::Down {
-            x: from.0,
-            y: from.1,
-            button: MouseButton::Left,
-            click_count: 1,
-            modifiers,
-        })
-        .await?;
-        let nudge = (
-            from.0 + (to.0 - from.0).signum() * 5.0,
-            from.1 + (to.1 - from.1).signum() * 5.0,
-        );
+        self.pointer(PointerEvent::Down { x: from.0, y: from.1, button: MouseButton::Left, click_count: 1, modifiers }).await?;
+        let nudge = (from.0 + (to.0 - from.0).signum() * 5.0, from.1 + (to.1 - from.1).signum() * 5.0);
         self.pointer(PointerEvent::Move { x: nudge.0, y: nudge.1, modifiers }).await?;
 
         let mut rx = self.shared.drag_watch.subscribe();
-        let _ = tokio::time::timeout(
-            Duration::from_millis(150),
-            rx.wait_for(|_| self.shared.state.lock().unwrap().drag_data.is_some()),
-        )
-        .await;
-        let _ = self
-            .shared
-            .cdp
-            .send("Input.setInterceptDrags", json!({ "enabled": false }), None)
-            .await;
+        let _ = tokio::time::timeout(Duration::from_millis(150), rx.wait_for(|_| self.shared.state.lock().unwrap().drag_data.is_some())).await;
+        let _ = self.shared.cdp.send("Input.setInterceptDrags", json!({ "enabled": false }), None).await;
 
         let data = self.shared.state.lock().unwrap().drag_data.take();
         for step in steps {
@@ -304,14 +271,7 @@ impl crate::CdpTabDriver {
         } else {
             DragOutcome::NotDraggable
         };
-        self.pointer(PointerEvent::Up {
-            x: to.0,
-            y: to.1,
-            button: MouseButton::Left,
-            click_count: 1,
-            modifiers,
-        })
-        .await?;
+        self.pointer(PointerEvent::Up { x: to.0, y: to.1, button: MouseButton::Left, click_count: 1, modifiers }).await?;
         Ok(outcome)
     }
 }

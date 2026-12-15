@@ -147,10 +147,7 @@ pub fn image_size(bytes: &[u8]) -> Option<(u32, u32)> {
     if bytes.len() >= 30 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
         let le24 = |at: usize| u32::from(bytes[at]) | u32::from(bytes[at + 1]) << 8 | u32::from(bytes[at + 2]) << 16;
         return match &bytes[12..16] {
-            b"VP8 " => Some((
-                u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF),
-                u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF),
-            )),
+            b"VP8 " => Some((u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF), u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF))),
             b"VP8L" => {
                 let bits = u32::from_le_bytes(bytes[21..25].try_into().ok()?);
                 Some(((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1))

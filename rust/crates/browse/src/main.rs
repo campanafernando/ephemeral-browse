@@ -203,7 +203,7 @@ fn main() {
     std::process::exit(code);
 }
 
-fn write_stdout(args: std::fmt::Arguments) {
+fn write_stdout(args: std::fmt::Arguments<'_>) {
     // Unit tests keep std's printing, which the test harness captures.
     if cfg!(test) {
         return std::print!("{args}");

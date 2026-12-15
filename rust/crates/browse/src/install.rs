@@ -157,7 +157,12 @@ fn needs_node(file: &Path) -> bool {
 
 /// Whether `file` is a rowser executable: it answers `--version` with a version.
 fn is_browse(file: &Path) -> bool {
-    let output = std::process::Command::new(file).arg("--version").env("OPENCODE_BROWSER_AUTOSTART", "0").stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output();
+    let output = std::process::Command::new(file)
+        .arg("--version")
+        .env("OPENCODE_BROWSER_AUTOSTART", "0")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output();
     output.is_ok_and(|o| {
         let text = String::from_utf8_lossy(&o.stdout);
         let text = text.trim();
@@ -188,7 +193,8 @@ fn removal(file: &Path) -> String {
 fn other_browses(entry: &Path) -> Vec<(PathBuf, bool)> {
     let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
     let mine = canonical(entry);
-    let names: &[&str] = if cfg!(windows) { &["rowser.exe", "rowser.cmd", "ephemeral-browse.exe", "ephemeral-browse.cmd"] } else { &["rowser", "ephemeral-browse"] };
+    let names: &[&str] =
+        if cfg!(windows) { &["rowser.exe", "rowser.cmd", "ephemeral-browse.exe", "ephemeral-browse.cmd"] } else { &["rowser", "ephemeral-browse"] };
     let mut seen_mine = false;
     let mut found: Vec<(PathBuf, bool)> = Vec::new();
     for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
@@ -212,7 +218,11 @@ fn other_browses(entry: &Path) -> Vec<(PathBuf, bool)> {
 fn warn_other_browses(entry: &Path) {
     for (file, first) in other_browses(entry) {
         let order = if first { ", ahead of this one on PATH" } else { "" };
-        println!("! Another rowser is installed at {}{order}. Remove it ({}) so your terminal and your agents run the same rowser.", tilde(&file), removal(&file));
+        println!(
+            "! Another rowser is installed at {}{order}. Remove it ({}) so your terminal and your agents run the same rowser.",
+            tilde(&file),
+            removal(&file)
+        );
     }
 }
 
@@ -271,7 +281,9 @@ fn place(flags: &Flags) -> anyhow::Result<PathBuf> {
             if separate && is_browse(&copy) {
                 match std::fs::remove_file(&copy) {
                     Ok(()) => println!("✓ Removed the separate rowser at {}, so only the {manager} install runs and updates", tilde(&copy)),
-                    Err(error) => println!("! Couldn't remove the separate rowser at {} ({error}); delete it so only the {manager} install runs.", tilde(&copy)),
+                    Err(error) => {
+                        println!("! Couldn't remove the separate rowser at {} ({error}); delete it so only the {manager} install runs.", tilde(&copy))
+                    }
                 }
             }
             warn_other_browses(&entry);
@@ -296,7 +308,10 @@ fn restart_outdated_relay() {
         return;
     }
     let running = version.get("version").and_then(Value::as_str).unwrap_or("an older version").to_owned();
-    let busy = relay::extension_status(false).and_then(|s| s.get("targets").cloned()).and_then(|t| t.as_array().cloned()).is_some_and(|t| t.iter().any(|t| t["busy"] == true));
+    let busy = relay::extension_status(false)
+        .and_then(|s| s.get("targets").cloned())
+        .and_then(|t| t.as_array().cloned())
+        .is_some_and(|t| t.iter().any(|t| t["busy"] == true));
     if busy {
         println!("! The relay still runs rowser {running} while an agent uses the browser; it switches once you run install again when it's idle.");
         return;
@@ -329,7 +344,8 @@ pub fn install(args: &[String]) -> anyhow::Result<i32> {
     let opencode_config = setup::opencode_config();
     let locations = agents::locations(&opencode_config, opencode.as_deref());
     let mut saved = setup::settings();
-    let remembered: Option<Vec<&'static str>> = saved.get("selectedAgents").and_then(Value::as_array).map(|list| list.iter().filter_map(|v| v.as_str().and_then(agents::agent_name)).collect());
+    let remembered: Option<Vec<&'static str>> =
+        saved.get("selectedAgents").and_then(Value::as_array).map(|list| list.iter().filter_map(|v| v.as_str().and_then(agents::agent_name)).collect());
     let (ask, initial) = plan(&locations, &flags, tty, caller, remembered);
     let selected = if ask {
         println!();
@@ -394,7 +410,11 @@ pub fn install(args: &[String]) -> anyhow::Result<i32> {
         receipts.push(json!({ "name": location.name, "file": location.file, "entry": entry }));
     }
     if selected.is_empty() {
-        let intro = if flags.none || ask { "Add rowser to your agent as an MCP server (stdio):" } else { "No agent was set up: couldn't tell which agent is running this, and OpenCode isn't installed. Add rowser to your agent as an MCP server (stdio):" };
+        let intro = if flags.none || ask {
+            "Add rowser to your agent as an MCP server (stdio):"
+        } else {
+            "No agent was set up: couldn't tell which agent is running this, and OpenCode isn't installed. Add rowser to your agent as an MCP server (stdio):"
+        };
         println!("\n{intro}");
         for line in agents::manual_entry(&command, port).lines() {
             println!("  {line}");
@@ -422,7 +442,11 @@ pub fn install(args: &[String]) -> anyhow::Result<i32> {
 
     let agent = !std::io::stdout().is_terminal();
     if agent && let Some(caller) = caller {
-        println!("Agent: Rowser's tools appear in {} once it reloads its MCP servers; if they don't show up, ask the user to restart {}.", agents::label(caller), agents::label(caller));
+        println!(
+            "Agent: Rowser's tools appear in {} once it reloads its MCP servers; if they don't show up, ask the user to restart {}.",
+            agents::label(caller),
+            agents::label(caller)
+        );
     }
     if flags.remote {
         return Ok(status.max(remote::install(agent)?));
@@ -475,7 +499,8 @@ pub fn uninstall(args: &[String]) -> anyhow::Result<i32> {
     let paths = relay_api::paths();
     // Only a browser that was paired (or connected through the extension) has an extension to remove.
     let paired = !browse_relay::pairing::read_browser_pairings(&paths).is_empty()
-        || browse_relay::paths::read_json::<serde_json::Map<String, Value>>(&paths.browsers()).is_some_and(|known| known.keys().any(|key| !key.starts_with("driver:")));
+        || browse_relay::paths::read_json::<serde_json::Map<String, Value>>(&paths.browsers())
+            .is_some_and(|known| known.keys().any(|key| !key.starts_with("driver:")));
     let mut status = crate::firefox::uninstall();
     match relay::stop() {
         Ok(true) => println!("✓ Stopped the relay"),
@@ -486,7 +511,8 @@ pub fn uninstall(args: &[String]) -> anyhow::Result<i32> {
         }
     }
     let saved = setup::settings();
-    let mut opencode_files: Vec<PathBuf> = saved.get("opencodeConfigs").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(PathBuf::from)).collect();
+    let mut opencode_files: Vec<PathBuf> =
+        saved.get("opencodeConfigs").and_then(Value::as_array).into_iter().flatten().filter_map(|v| v.as_str().map(PathBuf::from)).collect();
     opencode_files.push(setup::opencode_config());
     opencode_files.dedup();
     for file in opencode_files {

@@ -105,7 +105,11 @@ fn release_service_with(tarball: Option<Vec<u8>>) -> (String, Arc<Mutex<Vec<Requ
                 r#"{{"schema":1,"app":"rowser","artifact":"cli","channel":"{}","sequence":1,"published_at":"2026-01-01T00:00:00Z","release":{{"version":"{NEXT}","rollout_percent":100,"targets":{{"linux-x64":{{"url":"/release/files/x","size":{size},"sha256":"{sha256}"}}}},"distributions":[{{"kind":"direct"}}]}}}}"#,
                 channel(),
             );
-            let _ = write!(reader.get_mut(), "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
         }
     });
     (url, requests)
@@ -399,7 +403,9 @@ fn bun_global_install() {
     let binary = scene.platform(&global.join(format!("node_modules/@ephemeral/{PLATFORM}")));
     // No bun on PATH: the bun folder's own bun.
     write_executable(&root.join("bin/bun"), &format!("#!/bin/sh\necho \"$BUN_INSTALL $*\" >> '{}'\n{}", scene.calls.display(), scene.swap(&package, &binary)));
-    scene.run("bun", &binary, &launcher, None, |registry| format!("{} add --global --no-progress @ephemeral/rowser@{NEXT} --registry={registry}", root.display()));
+    scene.run("bun", &binary, &launcher, None, |registry| {
+        format!("{} add --global --no-progress @ephemeral/rowser@{NEXT} --registry={registry}", root.display())
+    });
 }
 
 #[test]
@@ -511,7 +517,11 @@ fn a_relay_without_a_release_service_never_contacts_upstream() {
     let _ = relay.wait();
     assert!(running, "the relay exited with no client, or restarted itself");
     assert!(answered, "the relay stopped answering");
-    assert!(requests.lock().unwrap().is_empty(), "the relay contacted a release service without being configured: {:?}", requests.lock().unwrap().iter().map(|r| &r.path).collect::<Vec<_>>());
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "the relay contacted a release service without being configured: {:?}",
+        requests.lock().unwrap().iter().map(|r| &r.path).collect::<Vec<_>>()
+    );
     assert!(scene.state().get("checkedAt").is_none(), "the updater ran without a configured service: {:?}", scene.state());
     assert!(!scene.started.exists(), "a foreground relay doesn't start the new executable");
     // Keep the fake service alive for the assertion above; it is never used.
@@ -557,7 +567,13 @@ fn a_relay_updates_without_curl() {
         let found = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join(tool)).find(|f| f.is_file()).unwrap();
         symlink(found, bin.join(tool)).unwrap();
     }
-    let mut relay = scene.serve(&binary, &service, port).env("PATH", &bin).env("OPENCODE_BROWSER_MANAGED_RELAY", "1").env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0").spawn().unwrap();
+    let mut relay = scene
+        .serve(&binary, &service, port)
+        .env("PATH", &bin)
+        .env("OPENCODE_BROWSER_MANAGED_RELAY", "1")
+        .env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0")
+        .spawn()
+        .unwrap();
     wait_for("the relay to restart on the new binary", Duration::from_secs(60), || scene.started.exists() && relay.try_wait().unwrap().is_some());
     assert!(relay.wait().unwrap().success());
     assert_eq!(std::fs::read_to_string(&scene.started).unwrap().trim(), "serve");

@@ -50,8 +50,7 @@ pub const PUBLIC_STORE_ID: &str = "mfnicocicmmlkpjnaffgihfjhdgjkdjg";
 pub const DEFAULT_PORT: u16 = 19988;
 /// After 19988; not 19989, which is Browser Control's. Must match the extension's relayFallbackPorts.
 pub const FALLBACK_PORTS: [u16; 8] = [19990, 19991, 19992, 19993, 19994, 19995, 19996, 19997];
-pub const BROWSER_UNRESPONSIVE: &str =
-    "The browser isn't answering (asleep, frozen or very busy?). Wake it or wait a moment, then try again.";
+pub const BROWSER_UNRESPONSIVE: &str = "The browser isn't answering (asleep, frozen or very busy?). Wake it or wait a moment, then try again.";
 pub const BROWSER_RELOADING: &str = "browse stopped answering in this browser for over a minute, so the relay asked it to reload. Try again in a few seconds.";
 pub const UNPACKED_RELOAD_ADVICE: &str = "Reload browse on your browser's extensions page (↻).";
 pub const NOT_CONNECTED: &str = "browse extension is not connected";
@@ -128,12 +127,13 @@ pub fn advice(version: Option<i64>, distribution: Option<&str>) -> String {
     let shown = version.map(|v| v.to_string()).unwrap_or_else(|| "unknown".into());
     let versions = format!("extension protocol {shown}, this relay speaks {speaks}");
     match skew(version) {
-        Some("extension-newer") => format!(
-            "The browse extension is newer than this browse CLI ({versions}). Update the CLI: run `browse update`, then restart your agent."
-        ),
+        Some("extension-newer") => {
+            format!("The browse extension is newer than this browse CLI ({versions}). Update the CLI: run `browse update`, then restart your agent.")
+        }
         Some(_) => {
             let unpacked = UNPACKED_RELOAD_ADVICE;
-            let store = "The Chrome Web Store updates it within a few hours (to update now, open chrome://extensions, turn on Developer mode and click Update).";
+            let store =
+                "The Chrome Web Store updates it within a few hours (to update now, open chrome://extensions, turn on Developer mode and click Update).";
             let next = match distribution {
                 Some("unpacked") => unpacked.to_string(),
                 Some("store") => store.to_string(),
@@ -141,9 +141,9 @@ pub fn advice(version: Option<i64>, distribution: Option<&str>) -> String {
             };
             format!("The browse extension is older than this browse CLI ({versions}). {next}")
         }
-        None => format!(
-            "The browse extension and this browse CLI don't speak the same protocol ({versions}). Run `browse install` again and update the extension."
-        ),
+        None => {
+            format!("The browse extension and this browse CLI don't speak the same protocol ({versions}). Run `browse install` again and update the extension.")
+        }
     }
 }
 

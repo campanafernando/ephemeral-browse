@@ -34,11 +34,7 @@ async fn out_of_process_iframe_documents_complete_across_sessions() {
         json!({ "requestId": "LOADER1", "type": "Document", "request": { "url": "https://other.test/frame", "method": "GET", "headers": {} } }),
         None,
     );
-    cdp.emit(
-        "Target.attachedToTarget",
-        json!({ "sessionId": "child", "targetInfo": { "type": "iframe", "url": "https://other.test/frame" } }),
-        None,
-    );
+    cdp.emit("Target.attachedToTarget", json!({ "sessionId": "child", "targetInfo": { "type": "iframe", "url": "https://other.test/frame" } }), None);
     let html = json!({ "status": 200, "statusText": "OK", "headers": { "content-type": "text/html" }, "mimeType": "text/html" });
     cdp.emit("Network.responseReceived", json!({ "requestId": "LOADER1", "response": html }), Some("child"));
     cdp.emit("Network.dataReceived", json!({ "requestId": "LOADER1", "dataLength": 1234 }), Some("child"));
@@ -84,9 +80,7 @@ async fn iframe_documents_complete_when_their_own_events_are_lost() {
     let ctx = context(cdp.clone(), vec![]);
     let network = tool("network");
     assert!(!call(&ctx, network.as_ref(), json!({ "action": "start" })).await.0);
-    let request = |id: &str, frame: &str, url: &str| {
-        json!({ "requestId": id, "frameId": frame, "type": "Document", "request": { "url": url, "method": "GET", "headers": {} } })
-    };
+    let request = |id: &str, frame: &str, url: &str| json!({ "requestId": id, "frameId": frame, "type": "Document", "request": { "url": url, "method": "GET", "headers": {} } });
     // Seen on the parent: the request and its response, then the iframe attaches and nothing more arrives.
     cdp.emit("Network.requestWillBeSent", request("L1", "F1", "https://a.test/frame"), None);
     let html = json!({ "status": 200, "statusText": "OK", "headers": { "content-type": "text/html" }, "mimeType": "text/html" });
@@ -227,11 +221,7 @@ async fn console_reads_clear_only_what_they_return() {
     cdp.emit("Runtime.executionContextCreated", json!({ "context": { "id": 5, "auxData": { "isDefault": false, "type": "isolated" } } }), None);
     cdp.emit("Runtime.consoleAPICalled", log("browse internal", 5), None);
     cdp.emit("Runtime.consoleAPICalled", log("first", 1), None);
-    cdp.emit(
-        "Runtime.consoleAPICalled",
-        json!({ "type": "error", "args": [{ "type": "string", "value": "bad" }], "executionContextId": 1 }),
-        None,
-    );
+    cdp.emit("Runtime.consoleAPICalled", json!({ "type": "error", "args": [{ "type": "string", "value": "bad" }], "executionContextId": 1 }), None);
     cdp.emit(
         "Log.entryAdded",
         json!({ "entry": { "source": "network", "level": "error", "text": "Failed to load resource: 404", "url": "https://a.test/x.png" } }),

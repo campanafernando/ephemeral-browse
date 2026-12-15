@@ -130,10 +130,7 @@ async fn snapshot_navigation_controls_stay_visible() {
     let carol = ref_of(&snapshot, "button \"carol\"");
     assert!(carol.starts_with('e'), "carol keeps a compact ref ({carol}):\n{snapshot}");
     // A pure link list still collapses at its expanded children's heading depth, under the C nav heading.
-    assert!(
-        snapshot.lines().any(|line| line == "  - navigation \"Sections\" [3 links, collapsed]"),
-        "{snapshot}"
-    );
+    assert!(snapshot.lines().any(|line| line == "  - navigation \"Sections\" [3 links, collapsed]"), "{snapshot}");
     assert!(!snapshot.contains("link \"Alpha\""), "{snapshot}");
     // An aside with enough links still collapses; a hidden button does not keep a link nav open.
     assert!(snapshot.contains("- navigation \"Aside links\" [8 links, collapsed]"), "{snapshot}");
@@ -155,11 +152,7 @@ async fn snapshot_navigation_controls_stay_visible() {
     assert!(found_link.contains("link \"Alpha\""), "{found_link}");
     // A find snapshot must not replace the diff baseline: the page did not change since the first snapshot.
     let diff = h.ok("snapshot", json!({ "diff": true })).await;
-    assert_eq!(
-        diff,
-        format!("0 additions, 0 removals, {} unchanged", snapshot.lines().count()),
-        "{diff}"
-    );
+    assert_eq!(diff, format!("0 additions, 0 removals, {} unchanged", snapshot.lines().count()), "{diff}");
 
     // interactive asks for controls, so the summary would hide exactly what was asked for.
     let interactive = h.ok("snapshot", json!({ "interactive": true })).await;
@@ -180,12 +173,7 @@ async fn snapshot_main_scope_note() {
     );
     h.ok("navigate", json!({ "url": page })).await;
     let snapshot = h.ok("snapshot", json!({})).await;
-    assert!(
-        snapshot.starts_with(
-            "scoped to <main>; 1 landmark and 2 controls outside it are not shown (within: \"body\" to include them)\n"
-        ),
-        "{snapshot}"
-    );
+    assert!(snapshot.starts_with("scoped to <main>; 1 landmark and 2 controls outside it are not shown (within: \"body\" to include them)\n"), "{snapshot}");
     assert!(snapshot.contains("button \"Send message\""), "{snapshot}");
     assert!(!snapshot.contains("Thread one"), "{snapshot}");
     // An explicit within disables main scoping, so the nav rows are captured instead of noted.
@@ -222,10 +210,7 @@ async fn snapshot_main_scope_and_iframes_outside_it() {
     let live = h.server.page("/live-main", &format!(r#"<!doctype html><main><a href="/a">01 Blackout</a></main>{overlay}"#));
     h.ok("navigate", json!({ "url": live })).await;
     let snapshot = h.ok("snapshot", json!({})).await;
-    assert!(
-        snapshot.starts_with("scoped to <main>; 1 iframe outside it is not shown (within: \"body\" to include them)\n"),
-        "{snapshot}"
-    );
+    assert!(snapshot.starts_with("scoped to <main>; 1 iframe outside it is not shown (within: \"body\" to include them)\n"), "{snapshot}");
     let whole = h.ok("snapshot", json!({ "within": "body" })).await;
     assert!(whole.contains("button \"Shoot\""), "{whole}");
 }
@@ -233,8 +218,16 @@ async fn snapshot_main_scope_and_iframes_outside_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn table_rows_name_their_columns_once() {
     let h = harness!(false);
-    let table = |id: &str, head: &str| format!("<table id={id}><thead{head}><tr><th>Team</th><th>Wins</th></tr></thead><tbody><tr id={id}-a><td>Islanders</td><td>25</td></tr><tr><td>Rangers</td><td>36</td></tr></tbody></table>");
-    let page = format!("<!doctype html><title>Teams</title>{}{}<button id=win onclick=\"document.querySelector('#shown tr:last-child td:last-child').textContent='37'\">Win</button>", table("shown", ""), table("hidden", " style=\"display:none\""));
+    let table = |id: &str, head: &str| {
+        format!(
+            "<table id={id}><thead{head}><tr><th>Team</th><th>Wins</th></tr></thead><tbody><tr id={id}-a><td>Islanders</td><td>25</td></tr><tr><td>Rangers</td><td>36</td></tr></tbody></table>"
+        )
+    };
+    let page = format!(
+        "<!doctype html><title>Teams</title>{}{}<button id=win onclick=\"document.querySelector('#shown tr:last-child td:last-child').textContent='37'\">Win</button>",
+        table("shown", ""),
+        table("hidden", " style=\"display:none\"")
+    );
     let url = h.server.page("/teams", &page);
     h.json("navigate", json!({ "url": url })).await;
 
@@ -257,7 +250,10 @@ async fn table_rows_name_their_columns_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn elements_without_a_name_show_none() {
     let h = harness!(false);
-    let url = h.server.page("/unnamed", "<!doctype html><title>Unnamed</title><button onclick=\"this.textContent='Saved'\"></button><input name=q><ul><li>One</li><li>Two</li></ul>");
+    let url = h.server.page(
+        "/unnamed",
+        "<!doctype html><title>Unnamed</title><button onclick=\"this.textContent='Saved'\"></button><input name=q><ul><li>One</li><li>Two</li></ul>",
+    );
     h.json("navigate", json!({ "url": url })).await;
     let snapshot = h.ok("snapshot", json!({})).await;
     let button = ref_of(&snapshot, "- button [");
@@ -304,7 +300,8 @@ async fn stealth_isolated_world_and_main_world() {
     assert_eq!(isolated, "\"undefined\"");
     let main = h.ok("eval", json!({ "expression": "window.pageSecret", "world": "main" })).await;
     assert_eq!(main, "42");
-    let globals = h.ok("eval", json!({ "expression": "Object.getOwnPropertyNames(window).filter((name) => !window.baseline.has(name))", "world": "main" })).await;
+    let globals =
+        h.ok("eval", json!({ "expression": "Object.getOwnPropertyNames(window).filter((name) => !window.baseline.has(name))", "world": "main" })).await;
     assert_eq!(globals, "[]");
     let with_el = h.ok("eval", json!({ "expression": "(el, arg) => el.textContent + arg", "selector": "button", "arg": "!", "world": "main" })).await;
     assert_eq!(with_el, "\"Go!\"");
@@ -658,46 +655,14 @@ async fn upload_clicks_a_button_that_opens_a_file_chooser() {
     let file = h.files.0.join("chooser.txt");
     std::fs::write(&file, "through the chooser").unwrap();
 
-    let uploaded = h
-        .json(
-            "upload",
-            json!({ "selector": "#attach", "files": [file.display().to_string()] }),
-        )
-        .await;
+    let uploaded = h.json("upload", json!({ "selector": "#attach", "files": [file.display().to_string()] })).await;
     assert_eq!(uploaded["files"][0], "chooser.txt");
     assert_eq!(uploaded["via"], "paths", "{uploaded}");
-    assert_eq!(
-        h.ok(
-            "eval",
-            json!({ "expression": "document.getElementById('file').files[0].name" })
-        )
-        .await,
-        "\"chooser.txt\""
-    );
-    assert_eq!(
-        h.ok(
-            "eval",
-            json!({ "expression": "document.getElementById('file').files[0].text()" })
-        )
-        .await,
-        "\"through the chooser\""
-    );
-    assert_eq!(
-        h.ok("eval", json!({ "expression": "window.uploadChanges" }))
-            .await,
-        "1"
-    );
-    assert_eq!(
-        h.ok("eval", json!({ "expression": "window.uploadTrusted" }))
-            .await,
-        "true",
-        "the change event is trusted"
-    );
-    assert_eq!(
-        chooser_states(&h.tab.calls()),
-        vec![true, false],
-        "interception is enabled before the click and disabled after"
-    );
+    assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('file').files[0].name" })).await, "\"chooser.txt\"");
+    assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('file').files[0].text()" })).await, "\"through the chooser\"");
+    assert_eq!(h.ok("eval", json!({ "expression": "window.uploadChanges" })).await, "1");
+    assert_eq!(h.ok("eval", json!({ "expression": "window.uploadTrusted" })).await, "true", "the change event is trusted");
+    assert_eq!(chooser_states(&h.tab.calls()), vec![true, false], "interception is enabled before the click and disabled after");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -712,12 +677,7 @@ async fn upload_clicks_a_button_that_creates_the_input_while_clicking() {
     let file = h.files.0.join("dynamic.txt");
     std::fs::write(&file, "made while clicking").unwrap();
 
-    let uploaded = h
-        .json(
-            "upload",
-            json!({ "selector": "#attach", "files": [file.display().to_string()] }),
-        )
-        .await;
+    let uploaded = h.json("upload", json!({ "selector": "#attach", "files": [file.display().to_string()] })).await;
     assert_eq!(uploaded["files"][0], "dynamic.txt", "{uploaded}");
     assert_eq!(h.ok("eval", json!({ "expression": "document.body.dataset.name" })).await, "\"dynamic.txt\"");
     assert_eq!(h.ok("eval", json!({ "expression": "document.body.dataset.trusted" })).await, "\"true\"");
@@ -732,21 +692,9 @@ async fn upload_reports_a_button_that_opens_no_file_chooser() {
     let file = h.files.0.join("unused.txt");
     std::fs::write(&file, "never uploaded").unwrap();
 
-    let error = h
-        .err(
-            "upload",
-            json!({ "selector": "#plain", "files": [file.display().to_string()], "timeout": 1000 }),
-        )
-        .await;
-    assert!(
-        error.contains("clicked") && error.contains("it isn't a file input or its label") && error.contains("opened no file chooser"),
-        "{error}"
-    );
-    assert_eq!(
-        chooser_states(&h.tab.calls()),
-        vec![true, false],
-        "interception is disabled after the error"
-    );
+    let error = h.err("upload", json!({ "selector": "#plain", "files": [file.display().to_string()], "timeout": 1000 })).await;
+    assert!(error.contains("clicked") && error.contains("it isn't a file input or its label") && error.contains("opened no file chooser"), "{error}");
+    assert_eq!(chooser_states(&h.tab.calls()), vec![true, false], "interception is disabled after the error");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -763,12 +711,7 @@ async fn upload_by_button_respects_multiple_and_disarms_on_failure() {
     std::fs::write(&one, "one").unwrap();
     std::fs::write(&two, "two").unwrap();
 
-    let error = h
-        .err(
-            "upload",
-            json!({ "selector": "#attach", "files": [one.display().to_string(), two.display().to_string()] }),
-        )
-        .await;
+    let error = h.err("upload", json!({ "selector": "#attach", "files": [one.display().to_string(), two.display().to_string()] })).await;
     assert!(error.contains("takes a single file"), "{error}");
     assert_eq!(chooser_states(&h.tab.calls()), vec![true, false], "interception is disabled after the failure");
     assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('file').files.length" })).await, "0");
@@ -823,8 +766,7 @@ async fn upload_clicks_into_a_cross_origin_iframe() {
     );
     let url = h.server.page("/chooser-outer", &format!(r#"<!doctype html><iframe title="Cross" src="{inner}" style="width:400px;height:300px"></iframe>"#));
     h.ok("navigate", json!({ "url": url })).await;
-    h.ok("wait_for", json!({ "selector": "iframe[title=Cross]" }))
-        .await;
+    h.ok("wait_for", json!({ "selector": "iframe[title=Cross]" })).await;
     let file = h.files.0.join("frame.txt");
     std::fs::write(&file, "inside the frame").unwrap();
 
@@ -875,18 +817,19 @@ async fn upload_accepts_inline_files_and_mixes_them_with_paths() {
     let local = h.files.0.join("local.txt");
     std::fs::write(&local, "local bytes").unwrap();
     // Inline bytes always copy in, even with the browser on this machine, and a mix with paths copies those too.
-    let uploaded = h.json(
-        "upload",
-        json!({
-            "selector": "#file",
-            "files": [
-                { "name": "notes.txt", "data": "aGVsbG8gaW5saW5l", "mimeType": "text/plain", "lastModified": 1_700_000_000_000u64 },
-                { "name": "extra.json", "data": "e30=" },
-                local.display().to_string(),
-            ],
-        }),
-    )
-    .await;
+    let uploaded = h
+        .json(
+            "upload",
+            json!({
+                "selector": "#file",
+                "files": [
+                    { "name": "notes.txt", "data": "aGVsbG8gaW5saW5l", "mimeType": "text/plain", "lastModified": 1_700_000_000_000u64 },
+                    { "name": "extra.json", "data": "e30=" },
+                    local.display().to_string(),
+                ],
+            }),
+        )
+        .await;
     assert_eq!(uploaded["via"], "copy", "{uploaded}");
     assert_eq!(uploaded["files"], json!(["notes.txt", "extra.json", "local.txt"]));
     assert!(!h.tab.methods().iter().any(|m| m == "DOM.setFileInputFiles"), "{:?}", h.tab.methods());
@@ -956,7 +899,8 @@ async fn upload_falls_back_to_copy_when_the_browser_sees_other_files() {
     let h = harness!(false);
     let url = h.server.page("/upload-mismatch", r#"<!doctype html><input id="file" type="file" multiple>"#);
     h.ok("navigate", json!({ "url": url })).await;
-    h.ok("eval", json!({ "expression": "window.uploadChanges = 0; document.getElementById('file').addEventListener('change', () => window.uploadChanges++)" })).await;
+    h.ok("eval", json!({ "expression": "window.uploadChanges = 0; document.getElementById('file').addEventListener('change', () => window.uploadChanges++)" }))
+        .await;
     // A browser on another filesystem resolves the sentinel and the real paths to a missing file: the probe sees
     // different bytes and sizes, so browse copies instead.
     h.tab.rewrite_files_to(&h.files.0.join("missing.txt").display().to_string());
@@ -975,7 +919,8 @@ async fn upload_falls_back_to_copy_when_the_probe_sees_another_file() {
     let h = harness!(false);
     let url = h.server.page("/upload-other-file", r#"<!doctype html><input id="file" type="file" multiple>"#);
     h.ok("navigate", json!({ "url": url })).await;
-    h.ok("eval", json!({ "expression": "window.uploadChanges = 0; document.getElementById('file').addEventListener('change', () => window.uploadChanges++)" })).await;
+    h.ok("eval", json!({ "expression": "window.uploadChanges = 0; document.getElementById('file').addEventListener('change', () => window.uploadChanges++)" }))
+        .await;
     let real = h.files.0.join("real.txt");
     let other = h.files.0.join("other.txt");
     std::fs::write(&real, "the real bytes").unwrap();
@@ -1014,7 +959,8 @@ async fn upload_paths_refuses_two_files_without_multiple() {
     let h = harness!(false);
     let url = h.server.page("/upload-single", r#"<!doctype html><input id="file" type="file">"#);
     h.ok("navigate", json!({ "url": url })).await;
-    h.ok("eval", json!({ "expression": "window.uploadChanges = 0; document.getElementById('file').addEventListener('change', () => window.uploadChanges++)" })).await;
+    h.ok("eval", json!({ "expression": "window.uploadChanges = 0; document.getElementById('file').addEventListener('change', () => window.uploadChanges++)" }))
+        .await;
     let one = h.files.0.join("one.txt");
     let two = h.files.0.join("two.txt");
     std::fs::write(&one, "one").unwrap();
@@ -1259,9 +1205,16 @@ async fn refs_nulls_strictness_and_typing() {
 
     // A lookalike inserted before a ref's element doesn't take the ref over.
     let go = ref_of(&snapshot, "button \"Go\"");
-    h.ok("eval", json!({ "expression": "const b = document.getElementById('go'); const twin = b.cloneNode(true); twin.id = 'twin'; b.before(twin); return 1" })).await;
+    h.ok(
+        "eval",
+        json!({ "expression": "const b = document.getElementById('go'); const twin = b.cloneNode(true); twin.id = 'twin'; b.before(twin); return 1" }),
+    )
+    .await;
     h.ok("click", json!({ "ref": go })).await;
-    assert_eq!(h.ok("eval", json!({ "expression": "[document.getElementById('go').dataset.clicked, document.getElementById('twin').dataset.clicked]" })).await, "[\"yes\",null]");
+    assert_eq!(
+        h.ok("eval", json!({ "expression": "[document.getElementById('go').dataset.clicked, document.getElementById('twin').dataset.clicked]" })).await,
+        "[\"yes\",null]"
+    );
     // When the element is gone and several lookalikes remain, the ref fails instead of picking one.
     h.ok("eval", json!({ "expression": "const b = document.getElementById('go'); b.after(b.cloneNode(true)); b.remove(); return 1" })).await;
     let error = h.err("click", json!({ "ref": go })).await;
@@ -1366,7 +1319,9 @@ async fn eval_scoping_serialization_errors_and_timeouts() {
     // Media emulation settings combine; bad values change nothing.
     h.json("emulate", json!({ "colorScheme": "dark" })).await;
     h.json("emulate", json!({ "reducedMotion": "reduce" })).await;
-    let both = h.ok("eval", json!({ "expression": "matchMedia('(prefers-color-scheme: dark)').matches && matchMedia('(prefers-reduced-motion: reduce)').matches" })).await;
+    let both = h
+        .ok("eval", json!({ "expression": "matchMedia('(prefers-color-scheme: dark)').matches && matchMedia('(prefers-reduced-motion: reduce)').matches" }))
+        .await;
     assert_eq!(both, "true");
     assert!(h.err("emulate", json!({ "colorScheme": "purple" })).await.contains("colorScheme"));
     assert!(h.err("emulate", json!({ "timezone": "Europe/Paris" })).await.contains("timezone"));
@@ -1389,7 +1344,8 @@ async fn page_tools_need_a_tab() {
         if name == "fill_secret" {
             continue;
         }
-        let output = h.call(&name, json!({ "tab": null, "text": "x", "key": "x", "values": "x", "expression": "1", "files": "x", "from": "a", "to": "b" })).await;
+        let output =
+            h.call(&name, json!({ "tab": null, "text": "x", "key": "x", "values": "x", "expression": "1", "files": "x", "from": "a", "to": "b" })).await;
         assert!(output.is_error, "{name}");
         assert!(support::text_of(&output).contains("Pass `tab`"), "{name}: {}", support::text_of(&output));
     }
@@ -1561,7 +1517,11 @@ impl SecretHarness {
         if allow_child {
             allowed_origins.push(child_origin.clone());
         }
-        let resolver = std::sync::Arc::new(StaticSecretResolver { value: OOPIF_CANARY.to_string(), origins: vec![if bound == "child" { child_origin.clone() } else { main_origin.clone() }], calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)) });
+        let resolver = std::sync::Arc::new(StaticSecretResolver {
+            value: OOPIF_CANARY.to_string(),
+            origins: vec![if bound == "child" { child_origin.clone() } else { main_origin.clone() }],
+            calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
         let calls = resolver.calls.clone();
         let chrome = support::launch().await?;
         let connection = support::Connection::connect(&chrome.ws).await;
@@ -1573,15 +1533,27 @@ impl SecretHarness {
         let checks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let browser = SecretBrowser { inner, resolver: Some(resolver), allowed_origins, checks: checks.clone() };
         let ctx = browse_core::ToolContext { browser: std::sync::Arc::new(browser), file_roots: vec![files.0.clone()] };
-        Some(SecretHarness { _chrome: chrome, _connection: connection, _tab: tab, ctx, tools: browse_page::tools(), server, child_origin, calls, checks, _files: files })
+        Some(SecretHarness {
+            _chrome: chrome,
+            _connection: connection,
+            _tab: tab,
+            ctx,
+            tools: browse_page::tools(),
+            server,
+            child_origin,
+            calls,
+            checks,
+            _files: files,
+        })
     }
 
     async fn call(&self, name: &str, mut args: Value) -> browse_core::ToolOutput {
         let tool = self.tools.iter().find(|t| t.spec().name == name).unwrap_or_else(|| panic!("no tool {name}"));
         if let Some(map) = args.as_object_mut()
-            && !map.contains_key("tab") {
-                map.insert("tab".into(), json!(1));
-            }
+            && !map.contains_key("tab")
+        {
+            map.insert("tab".into(), json!(1));
+        }
         tool.call(self.ctx.clone(), args).await.unwrap()
     }
 
@@ -1596,7 +1568,8 @@ impl SecretHarness {
     /// `--site-per-process`, so the child is a real OOPIF) and returns the main URL.
     fn oopif_page(&self) -> String {
         let child = self.server.other_origin("/oopif-child");
-        self.server.page("/oopif-main", &format!("<!doctype html><h1>Outer</h1><iframe title=\"Cross\" src=\"{child}\" style=\"width:300px;height:120px\"></iframe>"))
+        self.server
+            .page("/oopif-main", &format!("<!doctype html><h1>Outer</h1><iframe title=\"Cross\" src=\"{child}\" style=\"width:300px;height:120px\"></iframe>"))
     }
 
     /// The child field's value through the eval tool: the plain `""` when nothing was filled (eval on a
@@ -1784,11 +1757,7 @@ async fn filled_canary_is_scrubbed_from_every_snapshot_mode() {
     assert!(!output.is_error, "{}", support::text_of(&output));
     assert_eq!(h.resolver_calls(), 1);
 
-    for (label, args) in [
-        ("compact", json!({})),
-        ("frames", json!({ "frames": true })),
-        ("within", json!({ "within": "#scope" })),
-    ] {
+    for (label, args) in [("compact", json!({})), ("frames", json!({ "frames": true })), ("within", json!({ "within": "#scope" }))] {
         let snapshot = h.ok("snapshot", args).await;
         assert!(!snapshot.contains(OOPIF_CANARY), "T-LEAK-03: {label} snapshot leaked the canary:\n{snapshot}");
         assert!(snapshot.contains("[redacted]"), "T-LEAK-03: {label} snapshot should show the redaction:\n{snapshot}");
@@ -1856,7 +1825,10 @@ async fn fill_secret_checks_the_committed_url_after_a_redirect() {
     assert!(!text.contains(OOPIF_CANARY), "{text}");
     assert_eq!(h.resolver_calls(), 0, "the committed frame refused pre-resolve");
     let checks = h.checks.lock().unwrap().clone();
-    assert!(!checks.is_empty() && checks.iter().all(|(url, _)| url.starts_with(&format!("{}/", h.child_origin))), "the check used the committed evil URL: {checks:?}");
+    assert!(
+        !checks.is_empty() && checks.iter().all(|(url, _)| url.starts_with(&format!("{}/", h.child_origin))),
+        "the check used the committed evil URL: {checks:?}"
+    );
     assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('pw').value" })).await, "\"\"", "nothing was filled on the evil page");
 }
 
@@ -2025,9 +1997,19 @@ impl TwoTabHarness {
         drivers.insert(2, driver_b);
         let files = support::TempDir::new("secret-files");
         let checks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let browser = TwoTabBrowser { drivers, states: std::sync::Mutex::new(std::collections::HashMap::new()), resolver, allowed_origins: vec![main_origin], checks };
+        let browser =
+            TwoTabBrowser { drivers, states: std::sync::Mutex::new(std::collections::HashMap::new()), resolver, allowed_origins: vec![main_origin], checks };
         let ctx = browse_core::ToolContext { browser: std::sync::Arc::new(browser), file_roots: vec![files.0.clone()] };
-        Some(TwoTabHarness { _chrome: chrome, _connection: connection, _tabs: vec![tab_a, tab_b], ctx, tools: browse_page::tools(), server, calls, _files: files })
+        Some(TwoTabHarness {
+            _chrome: chrome,
+            _connection: connection,
+            _tabs: vec![tab_a, tab_b],
+            ctx,
+            tools: browse_page::tools(),
+            server,
+            calls,
+            _files: files,
+        })
     }
 
     async fn call(&self, name: &str, args: Value) -> browse_core::ToolOutput {
@@ -2053,7 +2035,9 @@ async fn a_filled_canary_scrubs_its_own_tab_and_not_another_tab() {
         eprintln!("no Chromium found; skipping");
         return;
     };
-    let page_a = h.server.page("/cross-a", &format!("<!doctype html><h1>A</h1><p id=\"out\">{OOPIF_CANARY}</p><label>Password <input id=\"pw\" type=\"password\"></label>"));
+    let page_a = h
+        .server
+        .page("/cross-a", &format!("<!doctype html><h1>A</h1><p id=\"out\">{OOPIF_CANARY}</p><label>Password <input id=\"pw\" type=\"password\"></label>"));
     let page_b = h.server.page("/cross-b", &format!("<!doctype html><h1>B</h1><p id=\"out\">{OOPIF_CANARY}</p><p>unrelated</p>"));
     h.ok("navigate", json!({ "tab": 1, "url": page_a, "waitUntil": "settle" })).await;
     h.ok("navigate", json!({ "tab": 2, "url": page_b, "waitUntil": "settle" })).await;

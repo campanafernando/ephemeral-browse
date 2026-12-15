@@ -160,7 +160,6 @@ async fn live_capture_tools() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-
 /// Screenshots that fit the viewport must not resize the page (Chrome resizes it for captureBeyondViewport), which a
 /// page would see as resize events and which closes menus and tooltips.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -243,9 +242,7 @@ async fn full_page_screenshots_keep_the_viewport() {
     }
     let viewport = text(&call(&ctx, "screenshot", json!({})).await);
     assert_eq!(viewport["width"], before[0]);
-    cdp.send("Emulation.setDeviceMetricsOverride", json!({ "width": 600, "height": 400, "deviceScaleFactor": 1, "mobile": false }), None)
-        .await
-        .unwrap();
+    cdp.send("Emulation.setDeviceMetricsOverride", json!({ "width": 600, "height": 400, "deviceScaleFactor": 1, "mobile": false }), None).await.unwrap();
     let emulated = size().await;
     assert_eq!(emulated, json!([600, 400, 1]));
     for _ in 0..3 {

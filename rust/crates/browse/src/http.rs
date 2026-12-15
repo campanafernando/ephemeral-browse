@@ -31,8 +31,16 @@ impl std::fmt::Display for Error {
 /// request head. Call sites already validate (session allowlist, client-name tokens), but the writer
 /// refuses any control character itself, before connecting, and never echoes the offending text.
 fn validate_no_smuggled_head(method: &str, path: &str, authority: &str, headers: &[(&str, &str)]) -> Result<(), Error> {
-    let refuse = |what: &str| Error::Io(io::Error::new(io::ErrorKind::InvalidInput, format!("refusing to send an HTTP request with CR/LF or a control character in {what}")));
-    let head_token = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~'));
+    let refuse = |what: &str| {
+        Error::Io(io::Error::new(io::ErrorKind::InvalidInput, format!("refusing to send an HTTP request with CR/LF or a control character in {what}")))
+    };
+    let head_token = |text: &str| {
+        !text.is_empty()
+            && text.bytes().all(|b| {
+                b.is_ascii_alphanumeric()
+                    || matches!(b, b'!' | b'#' | b'$' | b'%' | b'&' | b'\'' | b'*' | b'+' | b'-' | b'.' | b'^' | b'_' | b'`' | b'|' | b'~')
+            })
+    };
     if !head_token(method) {
         return Err(refuse("the method"));
     }
@@ -54,21 +62,10 @@ fn validate_no_smuggled_head(method: &str, path: &str, authority: &str, headers:
     Ok(())
 }
 
-pub fn request(
-    endpoint: &str,
-    method: &str,
-    path: &str,
-    headers: &[(&str, &str)],
-    body: Option<&[u8]>,
-    timeout: Option<Duration>,
-) -> Result<Response, Error> {
+pub fn request(endpoint: &str, method: &str, path: &str, headers: &[(&str, &str)], body: Option<&[u8]>, timeout: Option<Duration>) -> Result<Response, Error> {
     let authority = endpoint.trim_start_matches("http://").trim_end_matches('/');
     validate_no_smuggled_head(method, path, authority, headers)?;
-    let addr = authority
-        .to_socket_addrs()
-        .map_err(Error::Unreachable)?
-        .next()
-        .ok_or_else(|| Error::Unreachable(io::Error::other("no address")))?;
+    let addr = authority.to_socket_addrs().map_err(Error::Unreachable)?.next().ok_or_else(|| Error::Unreachable(io::Error::other("no address")))?;
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2)).map_err(Error::Unreachable)?;
     stream.set_read_timeout(timeout).map_err(Error::Io)?;
     stream.set_nodelay(true).ok();
@@ -92,11 +89,8 @@ fn read_response(stream: TcpStream) -> io::Result<Response> {
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
     reader.read_line(&mut line)?;
-    let status = line
-        .split_whitespace()
-        .nth(1)
-        .and_then(|code| code.parse().ok())
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not an HTTP response"))?;
+    let status =
+        line.split_whitespace().nth(1).and_then(|code| code.parse().ok()).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "not an HTTP response"))?;
     let (mut length, mut chunked) = (None, false);
     loop {
         line.clear();
@@ -116,8 +110,8 @@ fn read_response(stream: TcpStream) -> io::Result<Response> {
         loop {
             line.clear();
             reader.read_line(&mut line)?;
-            let size = usize::from_str_radix(line.trim().split(';').next().unwrap_or(""), 16)
-                .map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk"))?;
+            let size =
+                usize::from_str_radix(line.trim().split(';').next().unwrap_or(""), 16).map_err(|_| io::Error::new(io::ErrorKind::InvalidData, "bad chunk"))?;
             if size == 0 {
                 break;
             }
@@ -181,7 +175,15 @@ mod tests {
     #[test]
     fn a_clean_request_reaches_the_wire_verbatim() {
         let (endpoint, seen) = spy();
-        let response = request(&endpoint, "POST", "/tools/call", &[("Authorization", "Bearer t"), ("OpenCode-Browser-Session", "ses_alpha-1")], Some(b"ok-body"), Some(Duration::from_secs(5))).unwrap();
+        let response = request(
+            &endpoint,
+            "POST",
+            "/tools/call",
+            &[("Authorization", "Bearer t"), ("OpenCode-Browser-Session", "ses_alpha-1")],
+            Some(b"ok-body"),
+            Some(Duration::from_secs(5)),
+        )
+        .unwrap();
         assert_eq!(response.status, 200);
         let head = seen.recv_timeout(Duration::from_secs(5)).unwrap();
         assert!(head.starts_with("POST /tools/call HTTP/1.1\r\n"), "{head:?}");
@@ -195,7 +197,7 @@ mod tests {
         // T-SESS-01 (writer level): the session value classic `a\r\nX-Injected: 1\r\nOpenCode-Browser-Session:
         // ses_victim` must never reach the wire, whatever the call site that built it believed.
         type HeadCase<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)]);
-        let cases: Vec<HeadCase> = vec![
+        let cases: Vec<HeadCase<'_>> = vec![
             ("POST", "/tools/call", &[("OpenCode-Browser-Session", "a\r\nX-Injected: 1\r\nOpenCode-Browser-Session: ses_victim")]),
             ("POST", "/tools/call", &[("OpenCode-Browser-Session", "a\nX-Injected: 1")]),
             ("POST", "/tools/call", &[("X-Bad\r\nInjected", "v")]),

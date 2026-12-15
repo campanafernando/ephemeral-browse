@@ -66,7 +66,11 @@ pub fn browsers() -> Vec<Browser> {
         return vec![
             Browser { name: "Google Chrome", user_data: local.join("Google/Chrome/User Data"), launch: installs("Google\\Chrome\\Application\\chrome.exe") },
             Browser { name: "Microsoft Edge", user_data: local.join("Microsoft/Edge/User Data"), launch: installs("Microsoft\\Edge\\Application\\msedge.exe") },
-            Browser { name: "Brave", user_data: local.join("BraveSoftware/Brave-Browser/User Data"), launch: installs("BraveSoftware\\Brave-Browser\\Application\\brave.exe") },
+            Browser {
+                name: "Brave",
+                user_data: local.join("BraveSoftware/Brave-Browser/User Data"),
+                launch: installs("BraveSoftware\\Brave-Browser\\Application\\brave.exe"),
+            },
             Browser { name: "Opera", user_data: roaming.join("Opera Software/Opera Stable"), launch: installs("Programs\\Opera\\opera.exe") },
             Browser { name: "Vivaldi", user_data: local.join("Vivaldi/User Data"), launch: installs("Vivaldi\\Application\\vivaldi.exe") },
             Browser { name: "Helium", user_data: local.join("imput/Helium/User Data"), launch: installs("imput\\Helium\\Application\\chrome.exe") },
@@ -101,10 +105,9 @@ pub fn detect(browsers: &[Browser]) -> Vec<Match> {
     for (index, browser) in browsers.iter().enumerate() {
         let Some(state) = read_json(&browser.user_data.join("Local State")) else { continue };
         let profiles: Vec<(String, String)> = match state.pointer("/profile/info_cache").and_then(Value::as_object) {
-            Some(cache) if !cache.is_empty() => cache
-                .iter()
-                .map(|(dir, info)| (dir.clone(), info.get("name").and_then(Value::as_str).unwrap_or(dir).to_owned()))
-                .collect(),
+            Some(cache) if !cache.is_empty() => {
+                cache.iter().map(|(dir, info)| (dir.clone(), info.get("name").and_then(Value::as_str).unwrap_or(dir).to_owned())).collect()
+            }
             _ => vec![("Default".into(), "Default".into())],
         };
         for (dir, name) in profiles {
@@ -218,11 +221,7 @@ pub fn open_in(browser: &Browser, url: &str, profile: Option<&str>) -> bool {
             None => url.starts_with("http") && Command::new("open").args(["-a", app, url]).status().is_ok_and(|s| s.success()),
         };
     }
-    let exe = if cfg!(windows) {
-        browser.launch.iter().map(PathBuf::from).find(|p| p.is_file())
-    } else {
-        browser.launch.iter().find_map(|name| on_path(name))
-    };
+    let exe = if cfg!(windows) { browser.launch.iter().map(PathBuf::from).find(|p| p.is_file()) } else { browser.launch.iter().find_map(|name| on_path(name)) };
     match exe {
         Some(exe) => spawn(exe, &args),
         None => url.starts_with("http") && open_default(url),

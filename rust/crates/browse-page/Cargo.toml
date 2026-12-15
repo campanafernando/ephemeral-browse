@@ -23,3 +23,6 @@ browse-relay.workspace = true
 browse-cdp.workspace = true
 tokio-tungstenite = "0.24"
 futures-util = "0.3"
+
+[lints]
+workspace = true

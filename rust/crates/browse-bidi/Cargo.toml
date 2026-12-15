@@ -18,3 +18,6 @@ anyhow.workspace = true
 browse-core = { workspace = true, features = ["testing"] }
 browse-capture.workspace = true
 browse-page.workspace = true
+
+[lints]
+workspace = true

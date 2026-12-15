@@ -49,11 +49,7 @@ fn find_chrome() -> Option<PathBuf> {
 /// system temp dir.
 fn scratch_dir(tag: &str) -> PathBuf {
     let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(0);
-    let base = if Path::new("/tmp/opencode").is_dir() {
-        PathBuf::from("/tmp/opencode")
-    } else {
-        std::env::temp_dir()
-    };
+    let base = if Path::new("/tmp/opencode").is_dir() { PathBuf::from("/tmp/opencode") } else { std::env::temp_dir() };
     let dir = base.join(format!("rowser-flank-{tag}-{}-{nanos}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("create scratch dir");
     dir
@@ -175,12 +171,7 @@ async fn launch() -> Option<(Chrome, Arc<Client>)> {
             }
         }
     });
-    let client = Arc::new(Client {
-        out,
-        pending: Arc::default(),
-        next: AtomicU64::new(1),
-        events: broadcast::channel(4096).0,
-    });
+    let client = Arc::new(Client { out, pending: Arc::default(), next: AtomicU64::new(1), events: broadcast::channel(4096).0 });
     let reader = client.clone();
     tokio::spawn(async move {
         while let Some(Ok(message)) = stream.next().await {
@@ -206,30 +197,18 @@ async fn launch() -> Option<(Chrome, Arc<Client>)> {
 
 async fn create_context(client: &Client, params: Value) -> String {
     let created = client.send_ok("Target.createBrowserContext", params, None).await;
-    let id = created
-        .get("browserContextId")
-        .and_then(Value::as_str)
-        .unwrap_or_else(|| panic!("createBrowserContext returned no id: {created}"))
-        .to_string();
+    let id = created.get("browserContextId").and_then(Value::as_str).unwrap_or_else(|| panic!("createBrowserContext returned no id: {created}")).to_string();
     assert!(!id.is_empty());
     id
 }
 
 async fn attach(client: &Client, target_id: &str) -> String {
-    let attached = client
-        .send_ok("Target.attachToTarget", json!({ "targetId": target_id, "flatten": true }), None)
-        .await;
+    let attached = client.send_ok("Target.attachToTarget", json!({ "targetId": target_id, "flatten": true }), None).await;
     attached["sessionId"].as_str().unwrap_or_else(|| panic!("attachToTarget returned no sessionId: {attached}")).to_string()
 }
 
 async fn eval_value(client: &Client, session: &str, expression: &str) -> Result<Value, String> {
-    let result = client
-        .send(
-            "Runtime.evaluate",
-            json!({ "expression": expression, "returnByValue": true, "awaitPromise": true }),
-            Some(session),
-        )
-        .await?;
+    let result = client.send("Runtime.evaluate", json!({ "expression": expression, "returnByValue": true, "awaitPromise": true }), Some(session)).await?;
     if let Some(details) = result.get("exceptionDetails") {
         let text = details
             .pointer("/exception/description")
@@ -270,9 +249,7 @@ async fn poll_body_contains(client: &Client, session: &str, needle: &str, timeou
 
 /// Opens a page target inside `context`, attaches, and enables Page/Runtime.
 async fn open_page(client: &Client, context: &str, url: &str) -> (String, String) {
-    let created = client
-        .send_ok("Target.createTarget", json!({ "url": url, "browserContextId": context }), None)
-        .await;
+    let created = client.send_ok("Target.createTarget", json!({ "url": url, "browserContextId": context }), None).await;
     let target = created["targetId"].as_str().unwrap_or_else(|| panic!("createTarget returned no id: {created}")).to_string();
     let session = attach(client, &target).await;
     client.send_ok("Page.enable", json!({}), Some(&session)).await;
@@ -314,10 +291,7 @@ async fn serve_origin(body: &'static str) -> u16 {
         while let Ok((mut socket, _)) = listener.accept().await {
             tokio::spawn(async move {
                 let _ = read_head(&mut socket).await;
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 let _ = socket.write_all(response.as_bytes()).await;
             });
         }
@@ -334,10 +308,7 @@ async fn serve_peer_echo() -> u16 {
             tokio::spawn(async move {
                 let _ = read_head(&mut socket).await;
                 let body = format!("<!doctype html><html><body>peer={}</body></html>", peer.ip());
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 let _ = socket.write_all(response.as_bytes()).await;
             });
         }
@@ -447,14 +418,10 @@ async fn handle_http_proxy(mut socket: TcpStream, options: Arc<ProxyOptions>, lo
         Some(expected) => auth.as_deref() == Some(expected.as_str()),
         None => true,
     };
-    log.entries.lock().unwrap().push(ProxyEntry {
-        method: method.clone(),
-        host: target_host(&target),
-        auth: auth.clone(),
-        auth_ok,
-    });
+    log.entries.lock().unwrap().push(ProxyEntry { method: method.clone(), host: target_host(&target), auth: auth.clone(), auth_ok });
     if !auth_ok {
-        let challenge = "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"flank\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let challenge =
+            "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"flank\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
         let _ = socket.write_all(challenge.as_bytes()).await;
         return;
     }
@@ -483,19 +450,13 @@ async fn handle_http_proxy(mut socket: TcpStream, options: Arc<ProxyOptions>, lo
             let _ = socket.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n").await;
             return;
         };
-        let forwarded = format!(
-            "GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n",
-            target_host(&target)
-        );
+        let forwarded = format!("GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", target_host(&target));
         let _ = upstream.write_all(forwarded.as_bytes()).await;
         let _ = upstream.write_all(&rest).await;
         let _ = tokio::io::copy(&mut upstream, &mut socket).await;
     } else {
         let body = options.page_body;
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        );
+        let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         let _ = socket.write_all(response.as_bytes()).await;
     }
 }
@@ -602,19 +563,7 @@ fn generate_tls_material(dir: &Path) -> (Vec<u8>, Vec<u8>) {
     let cert_path = dir.join("cert.pem");
     let key_path = dir.join("key.pem");
     let output = std::process::Command::new("openssl")
-        .args([
-            "req",
-            "-x509",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-days",
-            "1",
-            "-subj",
-            "/CN=127.0.0.1",
-            "-addext",
-            "subjectAltName=IP:127.0.0.1",
-        ])
+        .args(["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=127.0.0.1", "-addext", "subjectAltName=IP:127.0.0.1"])
         .arg("-keyout")
         .arg(&key_path)
         .arg("-out")
@@ -633,12 +582,7 @@ fn start_tls_origin(cert_der: Vec<u8>, key_der: Vec<u8>, body: &'static str) -> 
     let _ = rustls::crypto::ring::default_provider().install_default();
     let certs = vec![CertificateDer::from(cert_der)];
     let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der));
-    let config = Arc::new(
-        rustls::ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(certs, key)
-            .expect("tls server config"),
-    );
+    let config = Arc::new(rustls::ServerConfig::builder().with_no_client_auth().with_single_cert(certs, key).expect("tls server config"));
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -656,10 +600,7 @@ fn start_tls_origin(cert_der: Vec<u8>, key_der: Vec<u8>, body: &'static str) -> 
                         Ok(read) => head.extend_from_slice(&chunk[..read]),
                     }
                 }
-                let response = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                    body.len()
-                );
+                let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                 let _ = tls.write_all(response.as_bytes());
                 let _ = tls.flush();
             });
@@ -684,12 +625,7 @@ impl AuthLog {
 }
 
 /// Answers `Fetch.authRequired` with the given credentials and forwards paused requests.
-fn spawn_fetch_auth(
-    client: Arc<Client>,
-    session: String,
-    credentials: (&'static str, &'static str),
-    log: Arc<AuthLog>,
-) -> tokio::task::JoinHandle<()> {
+fn spawn_fetch_auth(client: Arc<Client>, session: String, credentials: (&'static str, &'static str), log: Arc<AuthLog>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let (user, pass) = credentials;
         let mut events = client.subscribe();
@@ -740,13 +676,7 @@ fn spawn_fetch_auth(
 }
 
 async fn arm_fetch_auth(client: &Client, session: &str) {
-    client
-        .send_ok(
-            "Fetch.enable",
-            json!({ "handleAuthRequests": true, "patterns": [{ "urlPattern": "*", "requestStage": "Request" }] }),
-            Some(session),
-        )
-        .await;
+    client.send_ok("Fetch.enable", json!({ "handleAuthRequests": true, "patterns": [{ "urlPattern": "*", "requestStage": "Request" }] }), Some(session)).await;
 }
 
 // 1) HTTP proxy + 407 auth, end to end: the page body comes from the proxy and the proxy saw the
@@ -788,10 +718,7 @@ async fn http_proxy_auth_407_end_to_end() {
         entries.iter().any(|entry| entry.auth_ok && entry.auth.as_deref() == Some(basic_auth(PROXY_A_USER, PROXY_A_PASS).as_str())),
         "proxy never saw a request with the expected Proxy-Authorization: {entries:?}"
     );
-    assert!(
-        auth_attempts.iter().any(|line| line.contains("source=Proxy")),
-        "no Fetch.authRequired with source=Proxy: {auth_attempts:?}"
-    );
+    assert!(auth_attempts.iter().any(|line| line.contains("source=Proxy")), "no Fetch.authRequired with source=Proxy: {auth_attempts:?}");
     assert!(auth_attempts.iter().any(|line| line.contains("continueWithAuth -> ok")), "continueWithAuth never succeeded: {auth_attempts:?}");
 }
 
@@ -806,11 +733,7 @@ async fn https_connect_proxy_auth_407_tls_tunnel() {
     };
     let dir = scratch_dir("tls");
     let (cert, key) = generate_tls_material(&dir);
-    let tls_port = start_tls_origin(
-        cert,
-        key,
-        "<!doctype html><html><head><title>tls-tunnel-ok</title></head><body>tls-origin-ok</body></html>",
-    );
+    let tls_port = start_tls_origin(cert, key, "<!doctype html><html><head><title>tls-tunnel-ok</title></head><body>tls-origin-ok</body></html>");
     let (proxy_port, proxy) = start_http_proxy(ProxyOptions { credentials: Some((PROXY_A_USER, PROXY_A_PASS)), ..ProxyOptions::default() }).await;
     // `<-loopback>` subtracts Chrome's implicit localhost bypass so 127.0.0.1 really goes
     // through the proxy.
@@ -837,8 +760,7 @@ async fn https_connect_proxy_auth_407_tls_tunnel() {
 
     let entries = proxy.entries();
     // Chrome may also CONNECT elsewhere in the background; only the TLS origin's host counts.
-    let connects: Vec<&ProxyEntry> =
-        entries.iter().filter(|entry| entry.method == "CONNECT" && entry.host == "127.0.0.1").collect();
+    let connects: Vec<&ProxyEntry> = entries.iter().filter(|entry| entry.method == "CONNECT" && entry.host == "127.0.0.1").collect();
     let auth_attempts = auth_log.entries();
     eprintln!("proxy entries={entries:?}");
     eprintln!("fetch auth log={auth_attempts:?}");
@@ -847,14 +769,8 @@ async fn https_connect_proxy_auth_407_tls_tunnel() {
     assert_eq!(title.as_deref(), Ok("tls-tunnel-ok"));
     assert!(!connects.is_empty(), "proxy never saw a CONNECT: {entries:?}");
     assert!(connects.iter().any(|entry| !entry.auth_ok), "CONNECT was never challenged with 407: {connects:?}");
-    assert!(
-        connects.iter().any(|entry| entry.auth_ok),
-        "CONNECT was never retried with valid Proxy-Authorization: {connects:?}"
-    );
-    assert!(
-        auth_attempts.iter().any(|line| line.contains("source=Proxy")),
-        "no Fetch.authRequired with source=Proxy for CONNECT: {auth_attempts:?}"
-    );
+    assert!(connects.iter().any(|entry| entry.auth_ok), "CONNECT was never retried with valid Proxy-Authorization: {connects:?}");
+    assert!(auth_attempts.iter().any(|line| line.contains("source=Proxy")), "no Fetch.authRequired with source=Proxy for CONNECT: {auth_attempts:?}");
 }
 
 // 3) SOCKS5: Chrome completes the handshake, the fixture records the CONNECT target and relays
@@ -1019,12 +935,6 @@ async fn distinct_egress_ips_and_no_auth_mixing_across_contexts() {
     let auth_b = basic_auth(PROXY_B_USER, PROXY_B_PASS);
     assert!(entries_a.iter().any(|entry| entry.auth.as_deref() == Some(auth_a.as_str())), "proxy A never saw its auth: {entries_a:?}");
     assert!(entries_b.iter().any(|entry| entry.auth.as_deref() == Some(auth_b.as_str())), "proxy B never saw its auth: {entries_b:?}");
-    assert!(
-        entries_a.iter().all(|entry| entry.auth.as_deref() != Some(auth_b.as_str())),
-        "proxy A saw context B credentials: {entries_a:?}"
-    );
-    assert!(
-        entries_b.iter().all(|entry| entry.auth.as_deref() != Some(auth_a.as_str())),
-        "proxy B saw context A credentials: {entries_b:?}"
-    );
+    assert!(entries_a.iter().all(|entry| entry.auth.as_deref() != Some(auth_b.as_str())), "proxy A saw context B credentials: {entries_a:?}");
+    assert!(entries_b.iter().all(|entry| entry.auth.as_deref() != Some(auth_a.as_str())), "proxy B saw context A credentials: {entries_b:?}");
 }

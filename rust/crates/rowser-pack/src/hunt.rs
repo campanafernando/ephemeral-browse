@@ -65,14 +65,7 @@ pub struct HuntTask {
 impl HuntTask {
     /// A task without URL or ids.
     pub fn new(id: impl Into<String>, label: impl Into<String>) -> Self {
-        Self {
-            id: id.into(),
-            label: label.into(),
-            url: None,
-            raptor_id: None,
-            browser_context_id: None,
-            target_id: None,
-        }
+        Self { id: id.into(), label: label.into(), url: None, raptor_id: None, browser_context_id: None, target_id: None }
     }
 
     /// Attach an opaque URL payload.
@@ -91,11 +84,7 @@ impl HuntTask {
 
     /// Attach the browser context and target this task belongs to.
     #[must_use]
-    pub fn with_context(
-        mut self,
-        browser_context_id: impl Into<String>,
-        target_id: impl Into<String>,
-    ) -> Self {
+    pub fn with_context(mut self, browser_context_id: impl Into<String>, target_id: impl Into<String>) -> Self {
         self.browser_context_id = Some(browser_context_id.into());
         self.target_id = Some(target_id.into());
         self
@@ -162,14 +151,7 @@ impl Hunt {
     /// no global timeout, no barrier.
     pub fn new(id: impl Into<String>, tasks: Vec<HuntTask>) -> Self {
         let concurrency = tasks.len().max(1);
-        Self {
-            id: id.into(),
-            tasks,
-            concurrency,
-            mode: HuntMode::CollectAll,
-            timeout: None,
-            barrier: None,
-        }
+        Self { id: id.into(), tasks, concurrency, mode: HuntMode::CollectAll, timeout: None, barrier: None }
     }
 
     /// Max tasks in flight at once. Must be in `1..=limits.max_raptors`.
@@ -256,16 +238,11 @@ impl Hunt {
                 return Err(HuntError::EmptyTaskId { index });
             }
             if !seen.insert(task.id.as_str()) {
-                return Err(HuntError::DuplicateTaskId {
-                    id: task.id.clone(),
-                });
+                return Err(HuntError::DuplicateTaskId { id: task.id.clone() });
             }
         }
         if self.concurrency == 0 || self.concurrency > limits.max_raptors {
-            return Err(HuntError::InvalidConcurrency {
-                concurrency: self.concurrency,
-                max_raptors: limits.max_raptors,
-            });
+            return Err(HuntError::InvalidConcurrency { concurrency: self.concurrency, max_raptors: limits.max_raptors });
         }
         if self.timeout == Some(Duration::ZERO) {
             return Err(HuntError::InvalidTimeout);
@@ -427,17 +404,10 @@ mod tests {
 
     #[test]
     fn validate_accepts_well_formed_hunt() {
-        let hunt = Hunt::new("h1", vec![HuntTask::new("a", "A"), HuntTask::new("b", "B")])
-            .with_concurrency(2)
-            .with_timeout(Duration::from_secs(1));
+        let hunt = Hunt::new("h1", vec![HuntTask::new("a", "A"), HuntTask::new("b", "B")]).with_concurrency(2).with_timeout(Duration::from_secs(1));
         assert!(hunt.validate(&limits()).is_ok());
         assert_eq!(hunt.tasks()[0].resolved_raptor_id("h1"), "h1-a");
-        assert_eq!(
-            HuntTask::new("a", "A")
-                .with_raptor("pinned")
-                .resolved_raptor_id("h1"),
-            "pinned"
-        );
+        assert_eq!(HuntTask::new("a", "A").with_raptor("pinned").resolved_raptor_id("h1"), "pinned");
     }
 
     #[test]
@@ -446,10 +416,7 @@ mod tests {
             Hunt::new("  ", vec![HuntTask::new("a", "A")]),
             Hunt::new("h", vec![]),
             Hunt::new("h", vec![HuntTask::new("", "A")]),
-            Hunt::new(
-                "h",
-                vec![HuntTask::new("a", "A"), HuntTask::new("a", "again")],
-            ),
+            Hunt::new("h", vec![HuntTask::new("a", "A"), HuntTask::new("a", "again")]),
             Hunt::new("h", vec![HuntTask::new("a", "A")]).with_concurrency(0),
             Hunt::new("h", vec![HuntTask::new("a", "A")]).with_concurrency(5),
             Hunt::new("h", vec![HuntTask::new("a", "A")]).with_timeout(Duration::ZERO),

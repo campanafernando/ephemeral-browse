@@ -23,12 +23,12 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use crate::link::{Link, LinkInfo};
 use crate::pairing::{self, Transcript};
+use crate::protocol::str_field;
 use crate::protocol::{self, EVENT_METHODS, EXTENSION_PROTOCOL_VERSION, MIN_EXTENSION_PROTOCOL_VERSION};
 use crate::relay::Relay;
 use crate::rlog;
-use browse_core::rand::{b64url, random_bytes};
-use crate::protocol::str_field;
 use crate::secrets::secrets_equal;
+use browse_core::rand::{b64url, random_bytes};
 
 pub const MAX_PRE_AUTH_BYTES: usize = 64 * 1024;
 pub const PRE_AUTH_TIMEOUT: Duration = Duration::from_secs(10);
@@ -205,7 +205,13 @@ impl Handshake {
             Mode::Code | Mode::Legacy => {
                 let extension_key = str_field(pairing, "ecdh").unwrap_or("").to_string();
                 let Some(exchange) = pairing::ecdh_exchange(&extension_key) else { return close(4002, "Invalid pairing key") };
-                let transcript = Transcript { port, extension_nonce: extension_nonce.clone(), relay_nonce: relay_nonce.clone(), extension_key, relay_key: exchange.public_key.clone() };
+                let transcript = Transcript {
+                    port,
+                    extension_nonce: extension_nonce.clone(),
+                    relay_nonce: relay_nonce.clone(),
+                    extension_key,
+                    relay_key: exchange.public_key.clone(),
+                };
                 if mode == Mode::Code {
                     self.send(json!({ "method": "auth.challenge", "params": { "nonce": relay_nonce, "ecdh": exchange.public_key, "protocol": protocol } }));
                     challenge.code = Some((exchange.secret, transcript));
@@ -246,11 +252,15 @@ impl Handshake {
             self.refused();
             let exhausted = pairing::record_pairing_failure(&paths);
             rlog!("extension.rejected", reason = "wrong pairing code", exhausted = exhausted, profile = self.profile_name());
-            return close(4006, if exhausted { "Too many wrong codes: run `pair` for a new one" } else { "Pairing failed: that code is wrong, used or expired" });
+            return close(
+                4006,
+                if exhausted { "Too many wrong codes: run `pair` for a new one" } else { "Pairing failed: that code is wrong, used or expired" },
+            );
         };
         let receipt = pairing::consume_pairing_code(&paths, &code_key);
         let challenge = self.challenge.as_mut().expect("still pending");
-        let token = pairing::issue_browser_token(&paths, &challenge.key, None, receipt).map_err(|e| Closing(1011, format!("Could not store the token: {e}")))?;
+        let token =
+            pairing::issue_browser_token(&paths, &challenge.key, None, receipt).map_err(|e| Closing(1011, format!("Could not store the token: {e}")))?;
         rlog!("extension.paired", profile = str_field(&challenge.hello["params"], "profileName"));
         let wrapped = pairing::wrap_token(&session, &token);
         let proof = pairing::session_proof(&session, "relay");

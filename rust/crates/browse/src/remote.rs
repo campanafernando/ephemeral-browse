@@ -16,7 +16,11 @@ fn config_file() -> PathBuf {
 }
 
 pub fn hostname() -> String {
-    std::fs::read(config_file()).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok()).and_then(|v| v["hostname"].as_str().map(str::to_owned)).unwrap_or_else(|| "127.0.0.1".into())
+    std::fs::read(config_file())
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+        .and_then(|v| v["hostname"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| "127.0.0.1".into())
 }
 
 /// Saves where the relay listens and restarts a running relay so it takes effect. Returns false when a running relay
@@ -99,7 +103,11 @@ fn magic_dns() -> Option<String> {
 fn addresses() -> (Vec<String>, bool) {
     let ips = interfaces();
     let tail: Vec<&Ipv4Addr> = ips.iter().filter(|ip| tailnet(ip)).collect();
-    let mut hosts: Vec<String> = if tail.is_empty() { ips.iter().map(ToString::to_string).collect() } else { magic_dns().into_iter().chain(tail.iter().map(|ip| ip.to_string())).collect() };
+    let mut hosts: Vec<String> = if tail.is_empty() {
+        ips.iter().map(ToString::to_string).collect()
+    } else {
+        magic_dns().into_iter().chain(tail.iter().map(|ip| ip.to_string())).collect()
+    };
     let port = relay_api::port();
     if port != relay_api::DEFAULT_PORT {
         hosts = hosts.into_iter().map(|h| format!("{h}:{port}")).collect();
@@ -125,7 +133,9 @@ fn print_pairing(agent: bool) -> anyhow::Result<()> {
         println!("! rowser doesn't encrypt this connection: use it on a network you trust, or over Tailscale, not the open internet.");
     }
     if agent {
-        println!("Agent: give the user the relay address and pairing code above to enter in rowser in their browser. The code works once and expires; `rowser pair` prints a new one.");
+        println!(
+            "Agent: give the user the relay address and pairing code above to enter in rowser in their browser. The code works once and expires; `rowser pair` prints a new one."
+        );
     }
     Ok(())
 }
@@ -138,7 +148,9 @@ pub fn install(agent: bool) -> anyhow::Result<i32> {
     } else if set("0.0.0.0")? {
         println!("✓ Opened the relay to other computers");
     } else {
-        println!("! The relay is still only reachable from this computer: it's busy. Run `rowser set hostname 0.0.0.0` again once no agent is using the browser.");
+        println!(
+            "! The relay is still only reachable from this computer: it's busy. Run `rowser set hostname 0.0.0.0` again once no agent is using the browser."
+        );
         status = 1;
     }
     print_pairing(agent)?;

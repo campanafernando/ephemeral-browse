@@ -10,8 +10,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::future::Future;
-use std::pin::Pin;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -22,9 +22,11 @@ use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_S
 use browse_core::{KeyEvent, Modifiers, MouseButton, PointerEvent, TabDriver, TabOptions, Tool, ToolContext, ToolOutput, ToolSpec};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
 use chacha20poly1305::{ChaCha20Poly1305, Key, Nonce};
-use serde::{Deserialize, Serialize};
-use rowser_pack::{BarrierExecutor, FactoryError, Hunt, HuntMode, HuntTask, LimitedExecutor, PackLimiters, PackLimits, PackScheduler, RaptorFactory, RaptorSpec, Telemetry};
+use rowser_pack::{
+    BarrierExecutor, FactoryError, Hunt, HuntMode, HuntTask, LimitedExecutor, PackLimiters, PackLimits, PackScheduler, RaptorFactory, RaptorSpec, Telemetry,
+};
 use rowser_raptor::{CancellationToken, RaptorConfig, RaptorHandle, Task, TaskError, TaskExecutor, TaskOutput};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::relay::{DriverEntry, Relay};
@@ -95,8 +97,7 @@ pub fn rowse_enabled_from(value: Option<&str>) -> bool {
 
 /// Rowser tools are on when `OPENCODE_BROWSER_ROWSER_TOOLS` or `ROWSER_TOOLS` is truthy. Default off.
 pub fn rowse_enabled() -> bool {
-    rowse_enabled_from(std::env::var("OPENCODE_BROWSER_ROWSER_TOOLS").ok().as_deref())
-        || rowse_enabled_from(std::env::var("ROWSER_TOOLS").ok().as_deref())
+    rowse_enabled_from(std::env::var("OPENCODE_BROWSER_ROWSER_TOOLS").ok().as_deref()) || rowse_enabled_from(std::env::var("ROWSER_TOOLS").ok().as_deref())
 }
 
 // ---------------------------------------------------------------------------
@@ -124,10 +125,9 @@ fn flank_geolocation(flank: &Value) -> anyhow::Result<Option<browse_cdp::browser
     };
     let accuracy = match geo.get("accuracy") {
         None | Some(Value::Null) => 50.0,
-        Some(value) => value
-            .as_f64()
-            .filter(|meters| *meters >= 0.0)
-            .ok_or_else(|| anyhow!("flank.geolocation.accuracy must be a non-negative number of meters"))?,
+        Some(value) => {
+            value.as_f64().filter(|meters| *meters >= 0.0).ok_or_else(|| anyhow!("flank.geolocation.accuracy must be a non-negative number of meters"))?
+        }
     };
     Ok(Some(browse_cdp::browser::FlankGeolocation { latitude, longitude, accuracy }))
 }
@@ -197,10 +197,7 @@ pub fn flank_public(flank: &browse_cdp::browser::FlankConfig) -> Option<Value> {
         out.insert("userAgent".into(), json!(value));
     }
     if let Some(value) = &flank.geolocation {
-        out.insert(
-            "geolocation".into(),
-            json!({ "latitude": value.latitude, "longitude": value.longitude, "accuracy": value.accuracy }),
-        );
+        out.insert("geolocation".into(), json!({ "latitude": value.latitude, "longitude": value.longitude, "accuracy": value.accuracy }));
     }
     (!out.is_empty()).then_some(Value::Object(out))
 }
@@ -242,11 +239,7 @@ pub fn is_raptor_entry(key: &str, protocol: &str) -> bool {
 
 /// Refuses anything that is not a Rowser Raptor driver entry.
 pub fn require_raptor_entry(key: &str, protocol: &str) -> anyhow::Result<()> {
-    if is_raptor_entry(key, protocol) {
-        Ok(())
-    } else {
-        bail!("this is not a Rowser Raptor browser (driver key {key:?}); spawn one with spawn_raptor first")
-    }
+    if is_raptor_entry(key, protocol) { Ok(()) } else { bail!("this is not a Rowser Raptor browser (driver key {key:?}); spawn one with spawn_raptor first") }
 }
 
 /// Validates a caller-chosen raptor id: a lowercase slug like `work-mail`.
@@ -319,8 +312,7 @@ fn raptor_for_tab(relay: &Relay, tab: i64) -> anyhow::Result<(Arc<DriverEntry>, 
     let st = relay.st();
     let entry = st.tabs.get(&tab).ok_or_else(|| anyhow!("tab {tab} isn't attached to this relay"))?;
     let direct = entry.direct().ok_or_else(|| anyhow!("tab {tab} is not a Rowser Raptor tab"))?;
-    require_raptor_entry(&direct.entry.key, &direct.entry.protocol)
-        .map_err(|error| anyhow!("tab {tab} is not a Rowser Raptor tab: {error}"))?;
+    require_raptor_entry(&direct.entry.key, &direct.entry.protocol).map_err(|error| anyhow!("tab {tab} is not a Rowser Raptor tab: {error}"))?;
     Ok((direct.entry.clone(), direct.raw_driver.clone()))
 }
 
@@ -512,8 +504,22 @@ pub fn ax_options_from_args(args: &Value) -> anyhow::Result<AxOptions> {
 
 const AX_STATE_FLAGS: &[&str] = &["disabled", "checked", "focused", "expanded", "required", "readonly", "selected", "pressed"];
 const AX_INTERACTIVE_ROLES: &[&str] = &[
-    "button", "link", "textbox", "searchbox", "combobox", "listbox", "checkbox", "radio", "switch", "slider", "spinbutton", "menuitem",
-    "menuitemcheckbox", "menuitemradio", "tab", "option",
+    "button",
+    "link",
+    "textbox",
+    "searchbox",
+    "combobox",
+    "listbox",
+    "checkbox",
+    "radio",
+    "switch",
+    "slider",
+    "spinbutton",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "tab",
+    "option",
 ];
 
 /// One kept AX node: `value` is never carried (fields must not leak what was typed).
@@ -571,7 +577,9 @@ fn ax_depths(nodes: &[Value]) -> Vec<usize> {
     let index_of: HashMap<i64, usize> = nodes
         .iter()
         .enumerate()
-        .filter_map(|(index, node)| node.get("nodeId").and_then(ax_id).map(|id| (id, index)).or_else(|| node.get("backendDOMNodeId").and_then(ax_id).map(|id| (id, index))))
+        .filter_map(|(index, node)| {
+            node.get("nodeId").and_then(ax_id).map(|id| (id, index)).or_else(|| node.get("backendDOMNodeId").and_then(ax_id).map(|id| (id, index)))
+        })
         .collect();
     let children = |index: usize| -> Vec<usize> {
         nodes[index]
@@ -605,8 +613,7 @@ fn ax_depths(nodes: &[Value]) -> Vec<usize> {
 /// such descendants, so keeping them would leak field values through their names.
 fn ax_value_text_nodes(nodes: &[Value]) -> HashSet<usize> {
     const VALUE_ROLES: &[&str] = &["textbox", "searchbox", "combobox", "spinbutton", "slider"];
-    let index_of: HashMap<i64, usize> =
-        nodes.iter().enumerate().filter_map(|(index, node)| node.get("nodeId").and_then(ax_id).map(|id| (id, index))).collect();
+    let index_of: HashMap<i64, usize> = nodes.iter().enumerate().filter_map(|(index, node)| node.get("nodeId").and_then(ax_id).map(|id| (id, index))).collect();
     let mut hidden = HashSet::new();
     let mut stack: Vec<(usize, bool)> = nodes
         .iter()
@@ -616,9 +623,7 @@ fn ax_value_text_nodes(nodes: &[Value]) -> HashSet<usize> {
         .collect();
     let mut seen = HashSet::new();
     while let Some((index, inside)) = stack.pop() {
-        if inside
-            && matches!(ax_text(&nodes[index], "role").to_ascii_lowercase().as_str(), "statictext" | "inlinetextbox")
-        {
+        if inside && matches!(ax_text(&nodes[index], "role").to_ascii_lowercase().as_str(), "statictext" | "inlinetextbox") {
             hidden.insert(index);
         }
         if !seen.insert((index, inside)) {
@@ -850,11 +855,7 @@ impl Tool for AxSnapshotTool {
         // Seed the act ref cache: `act` resolves an `eN` ref only against the last ax_snapshot of its tab.
         let document = driver.frames().await.ok().and_then(|frames| frames.first().map(|frame| frame.document.0));
         store_ax_refs(tab, &result, document);
-        Ok(if opts.mode == "ax" {
-            json_output(render_ax_json(&result))
-        } else {
-            ToolOutput::text(render_ax_compact(&result))
-        })
+        Ok(if opts.mode == "ax" { json_output(render_ax_json(&result)) } else { ToolOutput::text(render_ax_compact(&result)) })
     }
 }
 
@@ -890,36 +891,16 @@ fn ax_ref_cache() -> &'static Mutex<HashMap<i64, AxRefCache>> {
 /// Replaces tab `tab`'s ref cache with `result`'s refs (nodes without a backend id cannot be acted on and are
 /// not cached), stamped with the snapshot's main document when the driver could name one.
 fn store_ax_refs(tab: i64, result: &AxResult, document: Option<u64>) {
-    let refs: HashMap<String, (i64, String)> = result
-        .nodes
-        .iter()
-        .filter_map(|node| {
-            node.backend_node_id
-                .map(|backend| (node.reference.clone(), (backend, node.role.clone())))
-        })
-        .collect();
-    let mut cache = ax_ref_cache()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let generation = cache
-        .get(&tab)
-        .map(|entry| entry.generation + 1)
-        .unwrap_or(1);
-    cache.insert(
-        tab,
-        AxRefCache {
-            generation,
-            document,
-            refs,
-        },
-    );
+    let refs: HashMap<String, (i64, String)> =
+        result.nodes.iter().filter_map(|node| node.backend_node_id.map(|backend| (node.reference.clone(), (backend, node.role.clone())))).collect();
+    let mut cache = ax_ref_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let generation = cache.get(&tab).map(|entry| entry.generation + 1).unwrap_or(1);
+    cache.insert(tab, AxRefCache { generation, document, refs });
 }
 
 /// The backend id (and role) `reference` stood for in tab `tab`'s last ax_snapshot, or why it cannot be used.
 fn lookup_ax_ref(tab: i64, reference: &str) -> anyhow::Result<(i64, String, Option<u64>)> {
-    let cache = ax_ref_cache()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let cache = ax_ref_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let entry = cache.get(&tab).ok_or_else(|| {
         anyhow!("Unknown ax ref {reference} for tab {tab}: no ax_snapshot has run for this tab in this relay; call ax_snapshot first, then act on one of its refs or backend_node_id values")
     })?;
@@ -932,10 +913,7 @@ fn lookup_ax_ref(tab: i64, reference: &str) -> anyhow::Result<(i64, String, Opti
 
 /// Drops tab `tab`'s ref cache (its refs are stale after a page change).
 fn clear_ax_refs(tab: i64) {
-    ax_ref_cache()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .remove(&tab);
+    ax_ref_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&tab);
 }
 
 /// The `act` sub-actions; `dblclick` is a click with count 2, `setValue` and `key` are aliases.
@@ -990,12 +968,9 @@ impl ActKind {
 }
 
 fn parse_act_action(args: &Value) -> anyhow::Result<ActKind> {
-    let action = string(args, "action").ok_or_else(|| anyhow!("act needs an action: click, dblclick, fill, type, press, hover, select, scroll, scrollIntoView or focus"))?;
-    let normalized: String = action
-        .chars()
-        .filter(|c| *c != '-' && *c != '_')
-        .collect::<String>()
-        .to_ascii_lowercase();
+    let action = string(args, "action")
+        .ok_or_else(|| anyhow!("act needs an action: click, dblclick, fill, type, press, hover, select, scroll, scrollIntoView or focus"))?;
+    let normalized: String = action.chars().filter(|c| *c != '-' && *c != '_').collect::<String>().to_ascii_lowercase();
     match normalized.as_str() {
         "click" => Ok(ActKind::Click),
         "dblclick" | "doubleclick" => Ok(ActKind::DoubleClick),
@@ -1007,9 +982,7 @@ fn parse_act_action(args: &Value) -> anyhow::Result<ActKind> {
         "scroll" => Ok(ActKind::Scroll),
         "scrollintoview" => Ok(ActKind::ScrollIntoView),
         "focus" => Ok(ActKind::Focus),
-        _ => bail!(
-            "Unknown act action {action:?}; use click, dblclick, fill, type, press, hover, select, scroll, scrollIntoView or focus"
-        ),
+        _ => bail!("Unknown act action {action:?}; use click, dblclick, fill, type, press, hover, select, scroll, scrollIntoView or focus"),
     }
 }
 
@@ -1024,10 +997,7 @@ fn act_refusals(args: &Value) -> anyhow::Result<()> {
             );
         }
     }
-    if ["x", "y"]
-        .iter()
-        .any(|key| args.get(key).is_some_and(Value::is_number))
-    {
+    if ["x", "y"].iter().any(|key| args.get(key).is_some_and(Value::is_number)) {
         bail!(
             "act does not take bare x/y coordinates: target by an ax_snapshot `ref` (like \"e12\") or by `backend_node_id` (an optional `position` offsets the click inside the target element)"
         );
@@ -1043,23 +1013,17 @@ fn backend_node_arg(args: &Value) -> anyhow::Result<Option<i64>> {
             Some(Value::Number(number)) => {
                 return match number.as_i64().filter(|id| *id > 0) {
                     Some(id) => Ok(Some(id)),
-                    None => bail!(
-                        "{key} must be a positive whole number (a backend node id from ax_snapshot)"
-                    ),
+                    None => bail!("{key} must be a positive whole number (a backend node id from ax_snapshot)"),
                 };
             }
             Some(Value::String(text)) => {
                 let text = text.trim();
                 return match text.parse::<i64>().ok().filter(|id| *id > 0) {
                     Some(id) => Ok(Some(id)),
-                    None => bail!(
-                        "{key} must be a positive whole number (a backend node id from ax_snapshot)"
-                    ),
+                    None => bail!("{key} must be a positive whole number (a backend node id from ax_snapshot)"),
                 };
             }
-            Some(other) => bail!(
-                "{key} must be a positive whole number (a backend node id from ax_snapshot), not {other}"
-            ),
+            Some(other) => bail!("{key} must be a positive whole number (a backend node id from ax_snapshot), not {other}"),
         }
     }
     Ok(None)
@@ -1068,12 +1032,7 @@ fn backend_node_arg(args: &Value) -> anyhow::Result<Option<i64>> {
 /// The ax_snapshot ref argument (`ref`, or `target_ref` as in `vault_fill`), `@` stripped, when present.
 fn act_ref_arg(args: &Value) -> Option<String> {
     for key in ["ref", "target_ref"] {
-        if let Some(text) = args
-            .get(key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|text| !text.is_empty())
-        {
+        if let Some(text) = args.get(key).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()) {
             return Some(text.strip_prefix('@').unwrap_or(text).to_string());
         }
     }
@@ -1082,9 +1041,7 @@ fn act_ref_arg(args: &Value) -> Option<String> {
 
 /// Whether `reference` looks like an ax_snapshot ref (`e12`).
 fn is_ax_ref(reference: &str) -> bool {
-    reference.len() > 1
-        && reference.starts_with('e')
-        && reference[1..].chars().all(|c| c.is_ascii_digit())
+    reference.len() > 1 && reference.starts_with('e') && reference[1..].chars().all(|c| c.is_ascii_digit())
 }
 
 /// An act target after resolution and the detached recheck: the node DOM.describeNode still reports today.
@@ -1099,11 +1056,7 @@ struct ActTarget {
 /// Resolves the target (ref cache and/or direct backend id; both must agree when both are given), rechecks
 /// that the node is still attached via `DOM.describeNode`, and reads its attributes. A ref whose snapshot was
 /// minted in a different main document is stale and retired here, before anything is dispatched.
-async fn resolve_act_target(
-    driver: &dyn TabDriver,
-    tab: i64,
-    args: &Value,
-) -> anyhow::Result<ActTarget> {
+async fn resolve_act_target(driver: &dyn TabDriver, tab: i64, args: &Value) -> anyhow::Result<ActTarget> {
     let direct = backend_node_arg(args)?;
     let reference = act_ref_arg(args);
     let mut backend = direct;
@@ -1115,17 +1068,11 @@ async fn resolve_act_target(
         }
         let (cached, _cached_role, cached_document) = lookup_ax_ref(tab, reference)?;
         if let Some(document) = cached_document
-            && let Some(current) = driver
-                .frames()
-                .await
-                .ok()
-                .and_then(|frames| frames.first().map(|frame| frame.document.0))
+            && let Some(current) = driver.frames().await.ok().and_then(|frames| frames.first().map(|frame| frame.document.0))
             && current != document
         {
             clear_ax_refs(tab);
-            bail!(
-                "ax ref {reference} is stale: the page changed (a new document) since the ax_snapshot that minted it; call ax_snapshot again"
-            );
+            bail!("ax ref {reference} is stale: the page changed (a new document) since the ax_snapshot that minted it; call ax_snapshot again");
         }
         match backend {
             Some(given) if given != cached => {
@@ -1139,44 +1086,24 @@ async fn resolve_act_target(
         }
     }
     let backend = backend.ok_or_else(|| anyhow!("act needs a target: an ax_snapshot `ref` (like \"e12\") or a `backend_node_id` from ax_snapshot"))?;
-    let label = reference
-        .clone()
-        .unwrap_or_else(|| format!("backendNodeId {backend}"));
+    let label = reference.clone().unwrap_or_else(|| format!("backendNodeId {backend}"));
     let (node_name, attributes) = describe_act_node(driver, backend, &label).await?;
-    Ok(ActTarget {
-        backend_node_id: backend,
-        reference,
-        label,
-        node_name,
-        attributes,
-    })
+    Ok(ActTarget { backend_node_id: backend, reference, label, node_name, attributes })
 }
 
 /// `DOM.describeNode` for `backend`: the detached/TOCTOU recheck. A node that is gone, was replaced, or is not
 /// an element fails here, before any input is dispatched.
-async fn describe_act_node(
-    driver: &dyn TabDriver,
-    backend: i64,
-    label: &str,
-) -> anyhow::Result<(String, HashMap<String, String>)> {
-    let stale = |reason: String| {
-        anyhow!(
-            "act target {label} (backendNodeId {backend}) is stale or detached: {reason}; call ax_snapshot again for fresh refs"
-        )
-    };
+async fn describe_act_node(driver: &dyn TabDriver, backend: i64, label: &str) -> anyhow::Result<(String, HashMap<String, String>)> {
+    let stale = |reason: String| anyhow!("act target {label} (backendNodeId {backend}) is stale or detached: {reason}; call ax_snapshot again for fresh refs");
     let described = driver
         .protocol_send("DOM.describeNode", json!({ "backendNodeId": backend }))
         .await
         .map_err(|error| stale(format!("DOM.describeNode failed ({error})")))?;
-    let node = described
-        .get("node")
-        .ok_or_else(|| stale("the browser described no node".into()))?;
+    let node = described.get("node").ok_or_else(|| stale("the browser described no node".into()))?;
     if let Some(reported) = node.get("backendNodeId").and_then(Value::as_i64)
         && reported != backend
     {
-        return Err(stale(format!(
-            "the browser now reports backend node {reported} for it"
-        )));
+        return Err(stale(format!("the browser now reports backend node {reported} for it")));
     }
     if let Some(node_type) = node.get("nodeType").and_then(Value::as_i64)
         && node_type != 1
@@ -1185,16 +1112,10 @@ async fn describe_act_node(
             "act target {label} (backendNodeId {backend}) is not an element node (nodeType {node_type}); act needs the element's backend_node_id from ax_snapshot"
         );
     }
-    let node_name = node
-        .get("nodeName")
-        .and_then(Value::as_str)
-        .unwrap_or_default()
-        .to_ascii_uppercase();
+    let node_name = node.get("nodeName").and_then(Value::as_str).unwrap_or_default().to_ascii_uppercase();
     let mut attributes = parse_attributes(node.get("attributes"));
     if attributes.is_empty()
-        && let Ok(result) = driver
-            .protocol_send("DOM.getAttributes", json!({ "backendNodeId": backend }))
-            .await
+        && let Ok(result) = driver.protocol_send("DOM.getAttributes", json!({ "backendNodeId": backend })).await
     {
         attributes = parse_attributes(result.get("attributes"));
     }
@@ -1218,11 +1139,7 @@ fn parse_attributes(value: Option<&Value>) -> HashMap<String, String> {
 
 /// Whether the target's attributes disable it (`disabled`, or `aria-disabled="true"`).
 fn act_disabled(target: &ActTarget) -> bool {
-    target.attributes.contains_key("disabled")
-        || target
-            .attributes
-            .get("aria-disabled")
-            .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+    target.attributes.contains_key("disabled") || target.attributes.get("aria-disabled").is_some_and(|value| value.eq_ignore_ascii_case("true"))
 }
 
 /// The point to send pointer input to: the center of `bounds`, or `position` offset from its top-left corner.
@@ -1248,18 +1165,9 @@ fn position_arg(args: &Value) -> Option<(f64, f64)> {
 
 /// Runs one fixed `functionDeclaration` on the target element in an isolated world and returns its value.
 /// The declaration is always a literal from this module; `arguments` travel as CDP values, never as source.
-async fn act_call_on_node(
-    driver: &dyn TabDriver,
-    target: &ActTarget,
-    declaration: &str,
-    arguments: Vec<Value>,
-) -> anyhow::Result<Value> {
+async fn act_call_on_node(driver: &dyn TabDriver, target: &ActTarget, declaration: &str, arguments: Vec<Value>) -> anyhow::Result<Value> {
     let stale = |reason: String| {
-        anyhow!(
-            "act target {} (backendNodeId {}) is stale or detached: {reason}; call ax_snapshot again for fresh refs",
-            target.label,
-            target.backend_node_id
-        )
+        anyhow!("act target {} (backendNodeId {}) is stale or detached: {reason}; call ax_snapshot again for fresh refs", target.label, target.backend_node_id)
     };
     let frame_id = driver
         .frames()
@@ -1268,21 +1176,12 @@ async fn act_call_on_node(
         .and_then(|frames| frames.first().map(|frame| frame.id.as_str().to_string()))
         .ok_or_else(|| stale("the driver could not name the main frame".into()))?;
     let created = driver
-        .protocol_send(
-            "Page.createIsolatedWorld",
-            json!({ "frameId": frame_id, "worldName": "__rowse_act", "grantUniveralAccess": true }),
-        )
+        .protocol_send("Page.createIsolatedWorld", json!({ "frameId": frame_id, "worldName": "__rowse_act", "grantUniveralAccess": true }))
         .await
         .map_err(|error| stale(format!("no isolated world could be created ({error})")))?;
-    let context_id = created
-        .get("executionContextId")
-        .and_then(Value::as_i64)
-        .ok_or_else(|| stale("the browser created no isolated world".into()))?;
+    let context_id = created.get("executionContextId").and_then(Value::as_i64).ok_or_else(|| stale("the browser created no isolated world".into()))?;
     let resolved = driver
-        .protocol_send(
-            "DOM.resolveNode",
-            json!({ "backendNodeId": target.backend_node_id, "executionContextId": context_id }),
-        )
+        .protocol_send("DOM.resolveNode", json!({ "backendNodeId": target.backend_node_id, "executionContextId": context_id }))
         .await
         .map_err(|error| stale(format!("DOM.resolveNode failed ({error})")))?;
     let object_id = resolved
@@ -1305,28 +1204,21 @@ async fn act_call_on_node(
         )
         .await
         .map_err(|error| stale(format!("Runtime.callFunctionOn failed ({error})")))?;
-    let _ = driver
-        .protocol_send("Runtime.releaseObject", json!({ "objectId": object_id }))
-        .await;
-    if called
-        .get("exceptionDetails")
-        .is_some_and(|details| !details.is_null())
-    {
+    let _ = driver.protocol_send("Runtime.releaseObject", json!({ "objectId": object_id })).await;
+    if called.get("exceptionDetails").is_some_and(|details| !details.is_null()) {
         bail!(
             "act target {} (backendNodeId {}) errored in the page while acting on it; the node may have detached or its page APIs may be unavailable",
             target.label,
             target.backend_node_id
         );
     }
-    Ok(called
-        .get("result")
-        .and_then(|result| result.get("value"))
-        .cloned()
-        .unwrap_or(Value::Null))
+    Ok(called.get("result").and_then(|result| result.get("value")).cloned().unwrap_or(Value::Null))
 }
 
-const ACT_SCROLL_DECLARATION: &str = "function() { /*rowse-act-scroll*/ if (this.scrollIntoView) this.scrollIntoView({block:\"center\", inline:\"center\"}); return true; }";
-const ACT_FOCUS_DECLARATION: &str = "function() { /*rowse-act-focus*/ if (this.focus) this.focus(); return !!(this.ownerDocument && this.ownerDocument.activeElement === this); }";
+const ACT_SCROLL_DECLARATION: &str =
+    "function() { /*rowse-act-scroll*/ if (this.scrollIntoView) this.scrollIntoView({block:\"center\", inline:\"center\"}); return true; }";
+const ACT_FOCUS_DECLARATION: &str =
+    "function() { /*rowse-act-focus*/ if (this.focus) this.focus(); return !!(this.ownerDocument && this.ownerDocument.activeElement === this); }";
 const ACT_PROBE_DECLARATION: &str = "function() { /*rowse-act-probe*/ return { \
     tag: this.tagName ? String(this.tagName).toUpperCase() : \"\", \
     type: String(this.getAttribute ? (this.getAttribute(\"type\") || \"\") : \"\").toLowerCase(), \
@@ -1335,9 +1227,9 @@ const ACT_PROBE_DECLARATION: &str = "function() { /*rowse-act-probe*/ return { \
     editable: this.isContentEditable === true || this.tagName === \"INPUT\" || this.tagName === \"TEXTAREA\", \
     checked: this.checked === true, \
     multiple: this.multiple === true }; }";
-const ACT_CHECKED_DECLARATION: &str =
-    "function() { /*rowse-act-checked*/ return this.checked === true; }";
-const ACT_VERIFY_DECLARATION: &str = "function(expected) { /*rowse-act-verify*/ if (\"value\" in this) return String(this.value) === expected; return this.textContent === expected; }";
+const ACT_CHECKED_DECLARATION: &str = "function() { /*rowse-act-checked*/ return this.checked === true; }";
+const ACT_VERIFY_DECLARATION: &str =
+    "function(expected) { /*rowse-act-verify*/ if (\"value\" in this) return String(this.value) === expected; return this.textContent === expected; }";
 const ACT_SELECT_DECLARATION: &str = "function(spec) { /*rowse-act-select*/ \
     if (!this || this.tagName !== \"SELECT\") return { status: \"notselect\", selected: [], options: [] }; \
     var wanted = spec.wanted; var by = spec.by; \
@@ -1373,45 +1265,18 @@ struct ActProbe {
 
 async fn act_probe(driver: &dyn TabDriver, target: &ActTarget) -> anyhow::Result<ActProbe> {
     let value = act_call_on_node(driver, target, ACT_PROBE_DECLARATION, Vec::new()).await?;
-    let text = |key: &str| {
-        value
-            .get(key)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
+    let text = |key: &str| value.get(key).and_then(Value::as_str).unwrap_or_default().to_string();
     Ok(ActProbe {
         tag: {
             let tag = text("tag");
-            if tag.is_empty() {
-                target.node_name.clone()
-            } else {
-                tag
-            }
+            if tag.is_empty() { target.node_name.clone() } else { tag }
         },
         input_type: text("type").to_ascii_lowercase(),
-        disabled: value
-            .get("disabled")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            || act_disabled(target),
-        read_only: value
-            .get("readOnly")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            || target.attributes.contains_key("readonly"),
-        editable: value
-            .get("editable")
-            .and_then(Value::as_bool)
-            .unwrap_or(false)
-            || target
-                .attributes
-                .get("contenteditable")
-                .is_some_and(|value| !value.eq_ignore_ascii_case("false")),
-        checked: value
-            .get("checked")
-            .and_then(Value::as_bool)
-            .unwrap_or(false),
+        disabled: value.get("disabled").and_then(Value::as_bool).unwrap_or(false) || act_disabled(target),
+        read_only: value.get("readOnly").and_then(Value::as_bool).unwrap_or(false) || target.attributes.contains_key("readonly"),
+        editable: value.get("editable").and_then(Value::as_bool).unwrap_or(false)
+            || target.attributes.get("contenteditable").is_some_and(|value| !value.eq_ignore_ascii_case("false")),
+        checked: value.get("checked").and_then(Value::as_bool).unwrap_or(false),
     })
 }
 
@@ -1428,17 +1293,12 @@ async fn act_focus(driver: &dyn TabDriver, target: &ActTarget) -> anyhow::Result
 }
 
 /// The target's box point after scrolling it into view (fresh bounds: layout may have moved).
-async fn act_point(
-    driver: &dyn TabDriver,
-    target: &ActTarget,
-    position: Option<(f64, f64)>,
-) -> anyhow::Result<(f64, f64)> {
+async fn act_point(driver: &dyn TabDriver, target: &ActTarget, position: Option<(f64, f64)>) -> anyhow::Result<(f64, f64)> {
     act_scroll_into_view(driver, target).await?;
     let bounds = ax_bounds(driver, target.backend_node_id).await;
-    bounds
-        .as_ref()
-        .and_then(|bounds| bounds_point(bounds, position))
-        .ok_or_else(|| anyhow!("{} has no visible box to act on (backendNodeId {}); it may be hidden or detached, so no input was sent", target.label, target.backend_node_id))
+    bounds.as_ref().and_then(|bounds| bounds_point(bounds, position)).ok_or_else(|| {
+        anyhow!("{} has no visible box to act on (backendNodeId {}); it may be hidden or detached, so no input was sent", target.label, target.backend_node_id)
+    })
 }
 
 /// Clicks the target `count` times at its (fresh) center/`position`, with `button` and held `modifiers`.
@@ -1452,34 +1312,14 @@ async fn act_click(
 ) -> anyhow::Result<()> {
     let (x, y) = act_point(driver, target, position).await?;
     let mouse = MouseButton::from_name(button).unwrap_or(MouseButton::Left);
-    driver
-        .pointer(PointerEvent::Move { x, y, modifiers })
-        .await
-        .map_err(|error| {
-            anyhow!(
-                "act could not move the pointer to {}: {error}",
-                target.label
-            )
-        })?;
+    driver.pointer(PointerEvent::Move { x, y, modifiers }).await.map_err(|error| anyhow!("act could not move the pointer to {}: {error}", target.label))?;
     for n in 1..=count.max(1) {
         driver
-            .pointer(PointerEvent::Down {
-                x,
-                y,
-                button: mouse,
-                click_count: n as u32,
-                modifiers,
-            })
+            .pointer(PointerEvent::Down { x, y, button: mouse, click_count: n as u32, modifiers })
             .await
             .map_err(|error| anyhow!("act could not click {}: {error}", target.label))?;
         driver
-            .pointer(PointerEvent::Up {
-                x,
-                y,
-                button: mouse,
-                click_count: n as u32,
-                modifiers,
-            })
+            .pointer(PointerEvent::Up { x, y, button: mouse, click_count: n as u32, modifiers })
             .await
             .map_err(|error| anyhow!("act could not click {}: {error}", target.label))?;
     }
@@ -1497,11 +1337,7 @@ struct ActKeyDef {
 }
 
 fn act_def(key: &str, code: &str, text: &str) -> ActKeyDef {
-    ActKeyDef {
-        key: key.into(),
-        code: code.into(),
-        text: text.into(),
-    }
+    ActKeyDef { key: key.into(), code: code.into(), text: text.into() }
 }
 
 fn act_key_definition(name: &str) -> Option<ActKeyDef> {
@@ -1570,18 +1406,7 @@ fn act_char_definition(c: char) -> Option<(ActKeyDef, bool)> {
     if c.is_ascii_digit() {
         return Some((act_def(&s, &format!("Digit{c}"), &s), false));
     }
-    let shifted_digits = [
-        (')', '0'),
-        ('!', '1'),
-        ('@', '2'),
-        ('#', '3'),
-        ('$', '4'),
-        ('%', '5'),
-        ('^', '6'),
-        ('&', '7'),
-        ('*', '8'),
-        ('(', '9'),
-    ];
+    let shifted_digits = [(')', '0'), ('!', '1'), ('@', '2'), ('#', '3'), ('$', '4'), ('%', '5'), ('^', '6'), ('&', '7'), ('*', '8'), ('(', '9')];
     if let Some((_, digit)) = shifted_digits.iter().find(|(symbol, _)| *symbol == c) {
         return Some((act_def(&s, &format!("Digit{digit}"), &s), true));
     }
@@ -1653,9 +1478,7 @@ fn parse_act_combo(combo: &str) -> anyhow::Result<(Vec<String>, String)> {
             other => other,
         };
         if act_modifier_flag(name) == Modifiers::NONE {
-            bail!(
-                "Unknown modifier {part:?} in {combo:?}; use Shift, Control, Alt, Meta or ControlOrMeta"
-            );
+            bail!("Unknown modifier {part:?} in {combo:?}; use Shift, Control, Alt, Meta or ControlOrMeta");
         }
         modifiers.push(name.to_string());
     }
@@ -1663,33 +1486,15 @@ fn parse_act_combo(combo: &str) -> anyhow::Result<(Vec<String>, String)> {
         let mut chars = key.chars();
         let single_char = chars.next().is_some() && chars.next().is_none();
         if !single_char {
-            bail!(
-                "Unknown key {key:?}. Use a character, or a name such as Enter, Tab, Escape, Backspace, ArrowDown, PageDown, F5"
-            );
+            bail!("Unknown key {key:?}. Use a character, or a name such as Enter, Tab, Escape, Backspace, ArrowDown, PageDown, F5");
         }
     }
     Ok((modifiers, key))
 }
 
-async fn act_key_send(
-    driver: &dyn TabDriver,
-    def: &ActKeyDef,
-    down: bool,
-    modifiers: Modifiers,
-) -> anyhow::Result<()> {
+async fn act_key_send(driver: &dyn TabDriver, def: &ActKeyDef, down: bool, modifiers: Modifiers) -> anyhow::Result<()> {
     driver
-        .key(KeyEvent {
-            down,
-            key: def.key.clone(),
-            code: def.code.clone(),
-            text: if down {
-                def.text.clone()
-            } else {
-                String::new()
-            },
-            modifiers,
-            mac: false,
-        })
+        .key(KeyEvent { down, key: def.key.clone(), code: def.code.clone(), text: if down { def.text.clone() } else { String::new() }, modifiers, mac: false })
         .await
         .map_err(|error| anyhow!("act could not send key {}: {error}", def.key))
 }
@@ -1701,10 +1506,7 @@ async fn act_press_combo(driver: &dyn TabDriver, combo: &str) -> anyhow::Result<
         && act_char_definition(c).is_none()
         && act_key_definition(combo).is_none()
     {
-        return driver
-            .insert_text(combo)
-            .await
-            .map_err(|error| anyhow!("act could not type text: {error}"));
+        return driver.insert_text(combo).await.map_err(|error| anyhow!("act could not type text: {error}"));
     }
     let (modifiers, key) = parse_act_combo(combo)?;
     let mut held: Vec<ActKeyDef> = Vec::new();
@@ -1716,14 +1518,7 @@ async fn act_press_combo(driver: &dyn TabDriver, combo: &str) -> anyhow::Result<
         held.push(def);
     }
     let mut def = act_key_definition(&key).expect("parse_act_combo validated the key");
-    if mask.contains(Modifiers::SHIFT)
-        && def.key.chars().count() == 1
-        && def
-            .key
-            .chars()
-            .next()
-            .is_some_and(|c| c.is_ascii_lowercase())
-    {
+    if mask.contains(Modifiers::SHIFT) && def.key.chars().count() == 1 && def.key.chars().next().is_some_and(|c| c.is_ascii_lowercase()) {
         let upper = def.key.to_ascii_uppercase();
         def.key = upper.clone();
         def.text = upper;
@@ -1749,11 +1544,7 @@ async fn act_type_text(driver: &dyn TabDriver, text: &str, delay_ms: f64) -> any
                 if needs_shift {
                     act_key_send(driver, &shift, true, Modifiers::SHIFT).await?;
                 }
-                let mask = if needs_shift {
-                    Modifiers::SHIFT
-                } else {
-                    Modifiers::NONE
-                };
+                let mask = if needs_shift { Modifiers::SHIFT } else { Modifiers::NONE };
                 let mut outcome = act_key_send(driver, &def, true, mask).await;
                 if outcome.is_ok() {
                     outcome = act_key_send(driver, &def, false, mask).await;
@@ -1764,10 +1555,7 @@ async fn act_type_text(driver: &dyn TabDriver, text: &str, delay_ms: f64) -> any
                 outcome?;
             }
             None => {
-                driver
-                    .insert_text(&c.to_string())
-                    .await
-                    .map_err(|error| anyhow!("act could not type text: {error}"))?;
+                driver.insert_text(&c.to_string()).await.map_err(|error| anyhow!("act could not type text: {error}"))?;
             }
         }
         if delay_ms > 0.0 {
@@ -1805,11 +1593,7 @@ fn act_modifiers(args: &Value) -> anyhow::Result<Modifiers> {
 
 /// Plain caller text for fill/type: `text` or `value` (string; number/bool as in granular fill). Never echoed.
 fn act_text(args: &Value) -> anyhow::Result<Option<String>> {
-    match args
-        .get("text")
-        .filter(|value| !value.is_null())
-        .or_else(|| args.get("value").filter(|value| !value.is_null()))
-    {
+    match args.get("text").filter(|value| !value.is_null()).or_else(|| args.get("value").filter(|value| !value.is_null())) {
         None => Ok(None),
         Some(Value::String(text)) => Ok(Some(text.clone())),
         Some(Value::Number(number)) => Ok(Some(number.to_string())),
@@ -1829,11 +1613,7 @@ fn act_checked_arg(args: &Value) -> anyhow::Result<Option<bool>> {
 
 /// The select wanted list (`values` or `value`): strings/numbers kept as JSON for the page-side match.
 fn act_select_wanted(args: &Value) -> anyhow::Result<Vec<Value>> {
-    let wanted = match args
-        .get("values")
-        .filter(|value| !value.is_null())
-        .or_else(|| args.get("value").filter(|value| !value.is_null()))
-    {
+    let wanted = match args.get("values").filter(|value| !value.is_null()).or_else(|| args.get("value").filter(|value| !value.is_null())) {
         Some(Value::String(text)) => vec![json!(text)],
         Some(Value::Number(number)) => vec![json!(number)],
         Some(Value::Array(items)) => {
@@ -1853,57 +1633,26 @@ fn act_select_wanted(args: &Value) -> anyhow::Result<Vec<Value>> {
 }
 
 /// Runs the fixed select declaration on the target and turns its status into the granular select errors.
-async fn act_select_node(
-    driver: &dyn TabDriver,
-    target: &ActTarget,
-    by: &str,
-    wanted: Vec<Value>,
-) -> anyhow::Result<Value> {
-    let by = if matches!(by, "value" | "label" | "index") {
-        by.to_string()
-    } else {
-        "valueOrLabel".to_string()
-    };
+async fn act_select_node(driver: &dyn TabDriver, target: &ActTarget, by: &str, wanted: Vec<Value>) -> anyhow::Result<Value> {
+    let by = if matches!(by, "value" | "label" | "index") { by.to_string() } else { "valueOrLabel".to_string() };
     let wanted: Vec<Value> = if by == "index" {
         wanted
             .into_iter()
-            .map(|value| {
-                match value
-                    .as_u64()
-                    .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
-                {
-                    Some(index) => Ok(json!(index)),
-                    None => bail!("index values must be numbers"),
-                }
+            .map(|value| match value.as_u64().or_else(|| value.as_str().and_then(|text| text.parse().ok())) {
+                Some(index) => Ok(json!(index)),
+                None => bail!("index values must be numbers"),
             })
             .collect::<anyhow::Result<Vec<_>>>()?
     } else {
-        wanted
-            .into_iter()
-            .map(|value| {
-                json!(
-                    value
-                        .as_str()
-                        .map(str::to_string)
-                        .unwrap_or_else(|| value.to_string())
-                )
-            })
-            .collect()
+        wanted.into_iter().map(|value| json!(value.as_str().map(str::to_string).unwrap_or_else(|| value.to_string()))).collect()
     };
     let wanted_text: Vec<String> = wanted.iter().map(Value::to_string).collect();
-    let outcome = act_call_on_node(
-        driver,
-        target,
-        ACT_SELECT_DECLARATION,
-        vec![json!({ "by": by, "wanted": wanted })],
-    )
-    .await?;
+    let outcome = act_call_on_node(driver, target, ACT_SELECT_DECLARATION, vec![json!({ "by": by, "wanted": wanted })]).await?;
     match outcome.get("status").and_then(Value::as_str) {
         Some("ok") => Ok(outcome.get("selected").cloned().unwrap_or(json!([]))),
-        Some("notselect") => bail!(
-            "{} is not a <select>; act select needs a select element (for a custom dropdown, click it and act on the option node)",
-            target.label
-        ),
+        Some("notselect") => {
+            bail!("{} is not a <select>; act select needs a select element (for a custom dropdown, click it and act on the option node)", target.label)
+        }
         Some("disabled") => bail!("The option is disabled"),
         _ => {
             let shown: Vec<String> = outcome
@@ -1913,35 +1662,17 @@ async fn act_select_node(
                     options
                         .iter()
                         .map(|option| {
-                            let (value, label) = (
-                                option["value"].as_str().unwrap_or(""),
-                                option["label"].as_str().unwrap_or(""),
-                            );
-                            let disabled = if option["disabled"] == true {
-                                " (disabled)"
-                            } else {
-                                ""
-                            };
-                            if value == label {
-                                format!("{label:?}{disabled}")
-                            } else {
-                                format!("{label:?} (value {value:?}){disabled}")
-                            }
+                            let (value, label) = (option["value"].as_str().unwrap_or(""), option["label"].as_str().unwrap_or(""));
+                            let disabled = if option["disabled"] == true { " (disabled)" } else { "" };
+                            if value == label { format!("{label:?}{disabled}") } else { format!("{label:?} (value {value:?}){disabled}") }
                         })
                         .collect()
                 })
                 .unwrap_or_default();
             if shown.is_empty() {
-                bail!(
-                    "No option matches {}; the select has no options",
-                    wanted_text.join(", ")
-                )
+                bail!("No option matches {}; the select has no options", wanted_text.join(", "))
             }
-            bail!(
-                "No option matches {}. Options: {}",
-                wanted_text.join(", "),
-                shown.join(", ")
-            )
+            bail!("No option matches {}. Options: {}", wanted_text.join(", "), shown.join(", "))
         }
     }
 }
@@ -1958,16 +1689,9 @@ async fn act_scroll_state(driver: &dyn TabDriver) -> Value {
     else {
         return fallback;
     };
-    let value = result.get("result").and_then(|value| {
-        value
-            .get("value")
-            .or_else(|| value.get("result").and_then(|inner| inner.get("value")))
-    });
+    let value = result.get("result").and_then(|value| value.get("value").or_else(|| value.get("result").and_then(|inner| inner.get("value"))));
     match value {
-        Some(Value::String(text)) => serde_json::from_str::<Value>(text)
-            .ok()
-            .filter(Value::is_object)
-            .unwrap_or(fallback),
+        Some(Value::String(text)) => serde_json::from_str::<Value>(text).ok().filter(Value::is_object).unwrap_or(fallback),
         Some(value @ Value::Object(_)) => value.clone(),
         _ => fallback,
     }
@@ -1999,28 +1723,17 @@ fn parse_act_call(kind: ActKind, args: &Value) -> anyhow::Result<ActCall> {
     let text = act_text(args)?;
     let checked = act_checked_arg(args)?;
     let keys: Vec<String> = if kind == ActKind::Press {
-        let raw = args
-            .get("key")
-            .filter(|value| !value.is_null())
-            .or_else(|| args.get("keys").filter(|value| !value.is_null()));
+        let raw = args.get("key").filter(|value| !value.is_null()).or_else(|| args.get("keys").filter(|value| !value.is_null()));
         let keys: Vec<String> = match raw {
             Some(Value::String(key)) => vec![key.clone()],
             Some(Value::Array(items)) => items
                 .iter()
-                .map(|item| {
-                    item.as_str()
-                        .map(str::to_string)
-                        .ok_or_else(|| anyhow!("key must be a string or an array of strings"))
-                })
+                .map(|item| item.as_str().map(str::to_string).ok_or_else(|| anyhow!("key must be a string or an array of strings")))
                 .collect::<anyhow::Result<Vec<_>>>()?,
-            _ => bail!(
-                "press needs a key, like \"Enter\", \"Control+A\" or [\"Tab\", \"Tab\", \"Enter\"]"
-            ),
+            _ => bail!("press needs a key, like \"Enter\", \"Control+A\" or [\"Tab\", \"Tab\", \"Enter\"]"),
         };
         if keys.is_empty() {
-            bail!(
-                "press needs a key, like \"Enter\", \"Control+A\" or [\"Tab\", \"Tab\", \"Enter\"]"
-            );
+            bail!("press needs a key, like \"Enter\", \"Control+A\" or [\"Tab\", \"Tab\", \"Enter\"]");
         }
         for combo in &keys {
             parse_act_combo(combo)?;
@@ -2029,15 +1742,9 @@ fn parse_act_call(kind: ActKind, args: &Value) -> anyhow::Result<ActCall> {
     } else {
         Vec::new()
     };
-    let count = args
-        .get("count")
-        .and_then(Value::as_u64)
-        .unwrap_or(1)
-        .clamp(1, 100);
+    let count = args.get("count").and_then(Value::as_u64).unwrap_or(1).clamp(1, 100);
     let button = string(args, "button").unwrap_or_else(|| "left".into());
-    if matches!(kind, ActKind::Click | ActKind::DoubleClick)
-        && !matches!(button.as_str(), "left" | "right" | "middle")
-    {
+    if matches!(kind, ActKind::Click | ActKind::DoubleClick) && !matches!(button.as_str(), "left" | "right" | "middle") {
         bail!("button must be left, right or middle");
     }
     let default_count = match kind {
@@ -2045,16 +1752,8 @@ fn parse_act_call(kind: ActKind, args: &Value) -> anyhow::Result<ActCall> {
         _ if bool_arg(args, "double", false)? => 2,
         _ => 1,
     };
-    let click_count = args
-        .get("clickCount")
-        .and_then(Value::as_i64)
-        .unwrap_or(default_count)
-        .clamp(1, 3);
-    let modifiers = if matches!(kind, ActKind::Click | ActKind::DoubleClick) {
-        act_modifiers(args)?
-    } else {
-        Modifiers::NONE
-    };
+    let click_count = args.get("clickCount").and_then(Value::as_i64).unwrap_or(default_count).clamp(1, 3);
+    let modifiers = if matches!(kind, ActKind::Click | ActKind::DoubleClick) { act_modifiers(args)? } else { Modifiers::NONE };
     let to = string(args, "to");
     if let Some(edge) = &to
         && !matches!(edge.as_str(), "top" | "bottom" | "left" | "right")
@@ -2072,20 +1771,12 @@ fn parse_act_call(kind: ActKind, args: &Value) -> anyhow::Result<ActCall> {
         position: position_arg(args),
         force,
         submit,
-        delay_ms: args
-            .get("delay")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0)
-            .clamp(0.0, 2_000.0),
+        delay_ms: args.get("delay").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 2_000.0),
         delta_x: args.get("deltaX").and_then(Value::as_f64).unwrap_or(0.0),
         delta_y: args.get("deltaY").and_then(Value::as_f64).unwrap_or(0.0),
         to,
         select_by: string(args, "by").unwrap_or_else(|| "valueOrLabel".into()),
-        select_wanted: if kind == ActKind::Select {
-            act_select_wanted(args)?
-        } else {
-            Vec::new()
-        },
+        select_wanted: if kind == ActKind::Select { act_select_wanted(args)? } else { Vec::new() },
     })
 }
 
@@ -2093,21 +1784,13 @@ fn parse_act_call(kind: ActKind, args: &Value) -> anyhow::Result<ActCall> {
 async fn act_focus_for_keys(driver: &dyn TabDriver, target: &ActTarget) -> anyhow::Result<()> {
     act_scroll_into_view(driver, target).await?;
     if !act_focus(driver, target).await? {
-        bail!(
-            "{} did not take focus (it may be disabled, hidden or not focusable), so no keys were sent",
-            target.label
-        );
+        bail!("{} did not take focus (it may be disabled, hidden or not focusable), so no keys were sent", target.label);
     }
     Ok(())
 }
 
 /// Performs one sub-action on an already-resolved target and returns its result fields (never any typed text).
-async fn execute_act(
-    driver: &dyn TabDriver,
-    target: &ActTarget,
-    kind: ActKind,
-    call: &ActCall,
-) -> anyhow::Result<serde_json::Map<String, Value>> {
+async fn execute_act(driver: &dyn TabDriver, target: &ActTarget, kind: ActKind, call: &ActCall) -> anyhow::Result<serde_json::Map<String, Value>> {
     let mut out = serde_json::Map::new();
     let label = &target.label;
     match kind {
@@ -2115,27 +1798,12 @@ async fn execute_act(
             if act_disabled(target) && !call.force {
                 bail!("{label} is disabled; pass force: true to click anyway")
             }
-            act_click(
-                driver,
-                target,
-                &call.button,
-                call.click_count,
-                call.modifiers,
-                call.position,
-            )
-            .await?;
+            act_click(driver, target, &call.button, call.click_count, call.modifiers, call.position).await?;
             out.insert("clicked".into(), json!(label));
         }
         ActKind::Hover => {
             let (x, y) = act_point(driver, target, call.position).await?;
-            driver
-                .pointer(PointerEvent::Move {
-                    x,
-                    y,
-                    modifiers: Modifiers::NONE,
-                })
-                .await
-                .map_err(|error| anyhow!("act could not hover {label}: {error}"))?;
+            driver.pointer(PointerEvent::Move { x, y, modifiers: Modifiers::NONE }).await.map_err(|error| anyhow!("act could not hover {label}: {error}"))?;
             out.insert("hovered".into(), json!(label));
         }
         ActKind::Focus => {
@@ -2158,10 +1826,7 @@ async fn execute_act(
             out.insert("pressed".into(), json!(call.keys));
         }
         ActKind::Type => {
-            let text = call
-                .text
-                .clone()
-                .ok_or_else(|| anyhow!("act type needs text"))?;
+            let text = call.text.clone().ok_or_else(|| anyhow!("act type needs text"))?;
             act_focus_for_keys(driver, target).await?;
             act_type_text(driver, &text, call.delay_ms).await?;
             if call.submit {
@@ -2173,11 +1838,8 @@ async fn execute_act(
         ActKind::Fill => {
             let probe = act_probe(driver, target).await?;
             if probe.tag == "SELECT" {
-                let text = call.text.clone().ok_or_else(|| {
-                    anyhow!("{label} is a select; pass the option's value or label as text")
-                })?;
-                let selected =
-                    act_select_node(driver, target, "valueOrLabel", vec![json!(text)]).await?;
+                let text = call.text.clone().ok_or_else(|| anyhow!("{label} is a select; pass the option's value or label as text"))?;
+                let selected = act_select_node(driver, target, "valueOrLabel", vec![json!(text)]).await?;
                 out.insert("filled".into(), json!(label));
                 out.insert("selected".into(), selected);
             } else if probe.input_type == "file" {
@@ -2185,24 +1847,15 @@ async fn execute_act(
             } else if probe.input_type == "checkbox" || probe.input_type == "radio" {
                 let desired = match (call.checked, &call.text) {
                     (Some(checked), _) => checked,
-                    (None, Some(value)) => !matches!(
-                        value.to_ascii_lowercase().as_str(),
-                        "false" | "off" | "no" | "0" | "unchecked" | ""
-                    ),
-                    (None, None) => bail!(
-                        "{label} is a {}; pass checked: true or false",
-                        probe.input_type
-                    ),
+                    (None, Some(value)) => !matches!(value.to_ascii_lowercase().as_str(), "false" | "off" | "no" | "0" | "unchecked" | ""),
+                    (None, None) => bail!("{label} is a {}; pass checked: true or false", probe.input_type),
                 };
                 if probe.checked != desired {
                     if probe.input_type == "radio" && !desired {
-                        bail!(
-                            "{label} is a radio button; check another option instead of unchecking it"
-                        );
+                        bail!("{label} is a radio button; check another option instead of unchecking it");
                     }
                     act_click(driver, target, "left", 1, Modifiers::NONE, None).await?;
-                    let now = act_call_on_node(driver, target, ACT_CHECKED_DECLARATION, Vec::new())
-                        .await?;
+                    let now = act_call_on_node(driver, target, ACT_CHECKED_DECLARATION, Vec::new()).await?;
                     if now.as_bool() != Some(desired) {
                         bail!("Clicking {label} did not change its checked state");
                     }
@@ -2213,10 +1866,7 @@ async fn execute_act(
                 if call.checked.is_some() {
                     bail!("{label} is not a checkbox; pass text instead of checked");
                 }
-                let text = call
-                    .text
-                    .clone()
-                    .ok_or_else(|| anyhow!("act fill needs text (or value): the text to set"))?;
+                let text = call.text.clone().ok_or_else(|| anyhow!("act fill needs text (or value): the text to set"))?;
                 if !call.force {
                     if probe.disabled {
                         bail!("{label} is disabled");
@@ -2225,9 +1875,7 @@ async fn execute_act(
                         bail!("{label} is read-only");
                     }
                     if !probe.editable {
-                        bail!(
-                            "{label} is not editable; act fill needs a text field, textarea or contenteditable (use click/press for other elements)"
-                        );
+                        bail!("{label} is not editable; act fill needs a text field, textarea or contenteditable (use click/press for other elements)");
                     }
                     match ax_bounds(driver, target.backend_node_id).await {
                         Some(bounds) if bounds_point(&bounds, None).is_some() => {}
@@ -2236,9 +1884,7 @@ async fn execute_act(
                 }
                 act_scroll_into_view(driver, target).await?;
                 if !act_focus(driver, target).await? {
-                    bail!(
-                        "{label} did not take focus (it may be disabled, hidden, covered or not editable), so nothing was typed"
-                    );
+                    bail!("{label} did not take focus (it may be disabled, hidden, covered or not editable), so nothing was typed");
                 }
                 act_press_combo(driver, "Control+A").await?;
                 if text.is_empty() {
@@ -2251,13 +1897,9 @@ async fn execute_act(
                     out.insert("submitted".into(), json!(true));
                 }
                 if probe.tag == "INPUT" || probe.tag == "TEXTAREA" {
-                    let verified =
-                        act_call_on_node(driver, target, ACT_VERIFY_DECLARATION, vec![json!(text)])
-                            .await?;
+                    let verified = act_call_on_node(driver, target, ACT_VERIFY_DECLARATION, vec![json!(text)]).await?;
                     if verified.as_bool() != Some(true) {
-                        bail!(
-                            "act fill did not set the value on {label} (the field may have rejected or reformatted the input)"
-                        );
+                        bail!("act fill did not set the value on {label} (the field may have rejected or reformatted the input)");
                     }
                 }
                 out.insert("filled".into(), json!(label));
@@ -2267,13 +1909,9 @@ async fn execute_act(
         ActKind::Select => {
             let probe = act_probe(driver, target).await?;
             if probe.tag != "SELECT" {
-                bail!(
-                    "{label} is not a <select>; act select needs a select element (for a custom dropdown, click it and act on the option node)"
-                );
+                bail!("{label} is not a <select>; act select needs a select element (for a custom dropdown, click it and act on the option node)");
             }
-            let selected =
-                act_select_node(driver, target, &call.select_by, call.select_wanted.clone())
-                    .await?;
+            let selected = act_select_node(driver, target, &call.select_by, call.select_wanted.clone()).await?;
             out.insert("selected".into(), selected);
         }
         ActKind::Scroll | ActKind::ScrollIntoView => {
@@ -2284,66 +1922,37 @@ async fn execute_act(
                 let expression = match edge.as_str() {
                     "top" => "window.scrollTo(0, 0)",
                     "left" => "window.scrollTo(0, window.scrollY)",
-                    "right" => {
-                        "window.scrollTo(document.documentElement.scrollWidth, window.scrollY)"
-                    }
+                    "right" => "window.scrollTo(document.documentElement.scrollWidth, window.scrollY)",
                     _ => "window.scrollTo(0, document.documentElement.scrollHeight)",
                 };
                 driver
-                    .protocol_send(
-                        "Runtime.evaluate",
-                        json!({ "expression": expression, "returnByValue": false }),
-                    )
+                    .protocol_send("Runtime.evaluate", json!({ "expression": expression, "returnByValue": false }))
                     .await
-                    .map_err(|error| {
-                        anyhow!("act could not scroll {label} to the {edge}: {error}")
-                    })?;
+                    .map_err(|error| anyhow!("act could not scroll {label} to the {edge}: {error}"))?;
             } else if kind == ActKind::Scroll && (call.delta_x != 0.0 || call.delta_y != 0.0) {
                 let bounds = ax_bounds(driver, target.backend_node_id).await;
-                let (x, y) = bounds
-                    .as_ref()
-                    .and_then(|bounds| bounds_point(bounds, None))
-                    .ok_or_else(|| anyhow!("{label} has no visible box to scroll over (backendNodeId {}); it may be hidden or detached, so no input was sent", target.backend_node_id))?;
+                let (x, y) = bounds.as_ref().and_then(|bounds| bounds_point(bounds, None)).ok_or_else(|| {
+                    anyhow!(
+                        "{label} has no visible box to scroll over (backendNodeId {}); it may be hidden or detached, so no input was sent",
+                        target.backend_node_id
+                    )
+                })?;
                 driver
-                    .pointer(PointerEvent::Wheel {
-                        x,
-                        y,
-                        delta_x: call.delta_x,
-                        delta_y: call.delta_y,
-                        modifiers: Modifiers::NONE,
-                    })
+                    .pointer(PointerEvent::Wheel { x, y, delta_x: call.delta_x, delta_y: call.delta_y, modifiers: Modifiers::NONE })
                     .await
                     .map_err(|error| anyhow!("act could not scroll over {label}: {error}"))?;
             }
             let state = act_scroll_state(driver).await;
-            out.insert(
-                "scrollX".into(),
-                state.get("x").cloned().unwrap_or(json!(0.0)),
-            );
-            out.insert(
-                "scrollY".into(),
-                state.get("y").cloned().unwrap_or(json!(0.0)),
-            );
-            out.insert(
-                "scrollHeight".into(),
-                state.get("height").cloned().unwrap_or(json!(0.0)),
-            );
-            out.insert(
-                "viewportHeight".into(),
-                state.get("clientHeight").cloned().unwrap_or(json!(0.0)),
-            );
+            out.insert("scrollX".into(), state.get("x").cloned().unwrap_or(json!(0.0)));
+            out.insert("scrollY".into(), state.get("y").cloned().unwrap_or(json!(0.0)));
+            out.insert("scrollHeight".into(), state.get("height").cloned().unwrap_or(json!(0.0)));
+            out.insert("viewportHeight".into(), state.get("clientHeight").cloned().unwrap_or(json!(0.0)));
             let (y, height, client) = (
                 state.get("y").and_then(Value::as_f64).unwrap_or(0.0),
                 state.get("height").and_then(Value::as_f64).unwrap_or(0.0),
-                state
-                    .get("clientHeight")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0),
+                state.get("clientHeight").and_then(Value::as_f64).unwrap_or(0.0),
             );
-            out.insert(
-                "atBottom".into(),
-                json!(height > 0.0 && y + client >= height - 2.0),
-            );
+            out.insert("atBottom".into(), json!(height > 0.0 && y + client >= height - 2.0));
         }
     }
     Ok(out)
@@ -2421,43 +2030,25 @@ impl Tool for ActTool {
         let kind = parse_act_action(&args)?;
         act_refusals(&args)?;
         let call = parse_act_call(kind, &args)?;
-        let tab_value = args
-            .get("tab")
-            .filter(|value| !value.is_null())
-            .ok_or_else(|| anyhow!("{}", browse_core::MISSING_TAB))?
-            .clone();
+        let tab_value = args.get("tab").filter(|value| !value.is_null()).ok_or_else(|| anyhow!("{}", browse_core::MISSING_TAB))?.clone();
         let tab = ctx.browser.resolve_tab(&tab_value)?;
         // The granular tools' gates, inherited before any CDP work: read-only/handoff through check_input
         // (scroll keeps its read-only exemption) and the lease through the sub-action's granular name.
-        ctx.check_input(tab, kind.granular(), kind.allow_read_only())
-            .await?;
+        ctx.check_input(tab, kind.granular(), kind.allow_read_only()).await?;
         ctx.browser.check_lease(kind.granular(), tab).await?;
         let driver = protocol_driver(&ctx, tab).await?;
         let target = resolve_act_target(&*driver, tab, &args).await?;
-        let before = driver.frames().await.ok().and_then(|frames| {
-            frames
-                .first()
-                .map(|frame| (frame.document.0, frame.url.clone()))
-        });
+        let before = driver.frames().await.ok().and_then(|frames| frames.first().map(|frame| (frame.document.0, frame.url.clone())));
         let limit_ms = clamped_int(&args, "timeout", 10_000, 0, 300_000)?;
         let limit = Duration::from_millis(((limit_ms + 10_000).max(11_000)) as u64);
         let work = execute_act(&*driver, &target, kind, &call);
         let extra = match tokio::time::timeout(limit, work).await {
             Ok(result) => result?,
-            Err(_) => bail!(
-                "act did not finish within {} s: the browser stopped answering; try again, or check the tab",
-                limit.as_secs()
-            ),
+            Err(_) => bail!("act did not finish within {} s: the browser stopped answering; try again, or check the tab", limit.as_secs()),
         };
-        let after = driver.frames().await.ok().and_then(|frames| {
-            frames
-                .first()
-                .map(|frame| (frame.document.0, frame.url.clone()))
-        });
+        let after = driver.frames().await.ok().and_then(|frames| frames.first().map(|frame| (frame.document.0, frame.url.clone())));
         let (url_changed, navigated) = match (&before, &after) {
-            (Some((before_doc, before_url)), Some((after_doc, after_url))) => {
-                (before_url != after_url, before_doc != after_doc)
-            }
+            (Some((before_doc, before_url)), Some((after_doc, after_url))) => (before_url != after_url, before_doc != after_doc),
             _ => (false, false),
         };
         let mut out = json!({
@@ -2575,14 +2166,7 @@ pub struct ImprintSnapshot {
 
 impl Default for ImprintSnapshot {
     fn default() -> Self {
-        Self {
-            version: 1,
-            origins: Vec::new(),
-            cookies: Vec::new(),
-            local_storage: Vec::new(),
-            session_storage: Vec::new(),
-            capture: CaptureInfo::default(),
-        }
+        Self { version: 1, origins: Vec::new(), cookies: Vec::new(), local_storage: Vec::new(), session_storage: Vec::new(), capture: CaptureInfo::default() }
     }
 }
 
@@ -2596,7 +2180,12 @@ fn imprint_store() -> &'static Mutex<HashMap<String, String>> {
 
 fn decode_b64_any(text: &str) -> anyhow::Result<Vec<u8>> {
     let text = text.trim();
-    STANDARD.decode(text).or_else(|_| URL_SAFE.decode(text)).or_else(|_| URL_SAFE_NO_PAD.decode(text)).or_else(|_| STANDARD_NO_PAD.decode(text)).map_err(|_| anyhow!("value is not valid base64"))
+    STANDARD
+        .decode(text)
+        .or_else(|_| URL_SAFE.decode(text))
+        .or_else(|_| URL_SAFE_NO_PAD.decode(text))
+        .or_else(|_| STANDARD_NO_PAD.decode(text))
+        .map_err(|_| anyhow!("value is not valid base64"))
 }
 
 /// The 32-byte imprint key from a base64 value (env `OPENCODE_BROWSER_IMPRINT_KEY`). Errors never carry it.
@@ -2710,10 +2299,7 @@ pub fn persistent_store_decision(has_env_key: bool, dir_env: Option<&str>) -> an
 
 /// The persistent store implied by the current environment, if persistence is enabled.
 pub fn persistent_imprint_store() -> anyhow::Result<Option<ImprintFileStore>> {
-    persistent_store_decision(
-        imprint_key_source() == ImprintKeySource::Env,
-        std::env::var("OPENCODE_BROWSER_IMPRINT_DIR").ok().as_deref(),
-    )
+    persistent_store_decision(imprint_key_source() == ImprintKeySource::Env, std::env::var("OPENCODE_BROWSER_IMPRINT_DIR").ok().as_deref())
 }
 
 /// The on-disk imprint store: one `<imprint_id>.json` envelope per file, written atomically (0600 temp
@@ -2766,7 +2352,9 @@ impl ImprintFileStore {
         }
         let path = self.path_for(&id)?;
         if !path.exists() {
-            let stored = std::fs::read_dir(&self.dir).map(|entries| entries.flatten().filter(|e| e.path().extension().is_some_and(|ext| ext == "json")).count()).unwrap_or(0);
+            let stored = std::fs::read_dir(&self.dir)
+                .map(|entries| entries.flatten().filter(|e| e.path().extension().is_some_and(|ext| ext == "json")).count())
+                .unwrap_or(0);
             if stored >= MAX_STORED_IMPRINTS {
                 bail!("the imprint store already holds {MAX_STORED_IMPRINTS} imprints ({MAX_STORED_IMPRINTS} max); refusing another");
             }
@@ -2775,7 +2363,8 @@ impl ImprintFileStore {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).map_err(|_| anyhow!("couldn't set the imprint store file permissions for imprint {id}"))?;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                .map_err(|_| anyhow!("couldn't set the imprint store file permissions for imprint {id}"))?;
         }
         Ok(())
     }
@@ -2793,7 +2382,8 @@ impl ImprintFileStore {
             bail!("imprint {id} in the store exceeds the maximum stored envelope size; refusing to read it");
         }
         let bytes = std::fs::read(&path).map_err(|_| anyhow!("couldn't read imprint {id} from the imprint store"))?;
-        let envelope: ImprintEnvelope = serde_json::from_slice(&bytes).map_err(|_| anyhow!("imprint {id} in the store is unreadable (corrupted or tampered envelope)"))?;
+        let envelope: ImprintEnvelope =
+            serde_json::from_slice(&bytes).map_err(|_| anyhow!("imprint {id} in the store is unreadable (corrupted or tampered envelope)"))?;
         if envelope.imprint_id != id {
             bail!("imprint {id} in the store carries a different imprint_id; refusing a swapped envelope");
         }
@@ -2853,9 +2443,8 @@ pub fn encrypt_imprint_with_capture(
     let aad = format!("{imprint_id}|{origin}|1");
     let nonce_bytes = browse_core::rand::random_bytes::<12>();
     let cipher = ChaCha20Poly1305::new(&Key::from(*key));
-    let ciphertext = cipher
-        .encrypt(&Nonce::from(nonce_bytes), Payload { msg: plaintext, aad: aad.as_bytes() })
-        .map_err(|_| anyhow!("imprint encryption failed"))?;
+    let ciphertext =
+        cipher.encrypt(&Nonce::from(nonce_bytes), Payload { msg: plaintext, aad: aad.as_bytes() }).map_err(|_| anyhow!("imprint encryption failed"))?;
     Ok(ImprintEnvelope {
         version: 1,
         imprint_id: imprint_id.to_string(),
@@ -2882,7 +2471,8 @@ pub fn decrypt_imprint(envelope: &ImprintEnvelope, key: &[u8; 32]) -> anyhow::Re
         bail!("imprint {} exceeds the imprint caps; refusing to decrypt it", envelope.imprint_id);
     }
     // AAD shape binds the id and version (`{imprint_id}|{origin}|1`); the AEAD tag binds the rest.
-    let aad_bound = envelope.aad.strip_prefix(&format!("{}|", envelope.imprint_id)).and_then(|rest| rest.strip_suffix("|1")).is_some_and(|origin| !origin.is_empty());
+    let aad_bound =
+        envelope.aad.strip_prefix(&format!("{}|", envelope.imprint_id)).and_then(|rest| rest.strip_suffix("|1")).is_some_and(|origin| !origin.is_empty());
     if !aad_bound {
         bail!("imprint {} has an AAD that doesn't bind its id/version; the stored envelope was altered or corrupted", envelope.imprint_id);
     }
@@ -3064,10 +2654,7 @@ pub async fn set_imprint_cookies(driver: &dyn TabDriver, cookies: &[Value]) -> a
     if cookies.is_empty() {
         return Ok(());
     }
-    driver
-        .protocol_send("Storage.setCookies", json!({ "cookies": cookies }))
-        .await
-        .map_err(|error| anyhow!("couldn't set cookies on the clone: {error}"))?;
+    driver.protocol_send("Storage.setCookies", json!({ "cookies": cookies })).await.map_err(|error| anyhow!("couldn't set cookies on the clone: {error}"))?;
     Ok(())
 }
 
@@ -3075,7 +2662,9 @@ pub async fn set_imprint_cookies(driver: &dyn TabDriver, cookies: &[Value]) -> a
 pub fn storage_restore_expression(snapshot: &ImprintSnapshot) -> anyhow::Result<String> {
     let payload = serde_json::to_string(&json!({ "local": snapshot.local_storage, "session": snapshot.session_storage }))?;
     let literal = serde_json::to_string(&payload)?;
-    Ok(format!("(()=>{{const d=JSON.parse({literal}); for(const [k,v] of d.local) localStorage.setItem(k,v); for(const [k,v] of d.session) sessionStorage.setItem(k,v);}})()"))
+    Ok(format!(
+        "(()=>{{const d=JSON.parse({literal}); for(const [k,v] of d.local) localStorage.setItem(k,v); for(const [k,v] of d.session) sessionStorage.setItem(k,v);}})()"
+    ))
 }
 
 /// Restores a snapshot's local/session storage on a driver.
@@ -3160,7 +2749,12 @@ impl Tool for ImprintSaveTool {
             None | Some(Value::Null) => Vec::new(),
             Some(Value::Array(items)) => items
                 .iter()
-                .map(|item| item.as_str().map(|text| text.trim().to_string()).filter(|text| !text.is_empty()).ok_or_else(|| anyhow!("origins must be an array of strings")))
+                .map(|item| {
+                    item.as_str()
+                        .map(|text| text.trim().to_string())
+                        .filter(|text| !text.is_empty())
+                        .ok_or_else(|| anyhow!("origins must be an array of strings"))
+                })
                 .collect::<anyhow::Result<Vec<_>>>()?,
             Some(other) => bail!("origins must be an array of strings, not {other}"),
         };
@@ -3172,11 +2766,7 @@ impl Tool for ImprintSaveTool {
                 let st = relay.st();
                 let entry = st.drivers.iter().find(|entry| entry.key == key).cloned();
                 entry.and_then(|entry| {
-                    st.tabs
-                        .values()
-                        .filter(|tab| !tab.closing && tab.direct().is_some_and(|direct| Arc::ptr_eq(&direct.entry, &entry)))
-                        .map(|tab| tab.id)
-                        .min()
+                    st.tabs.values().filter(|tab| !tab.closing && tab.direct().is_some_and(|direct| Arc::ptr_eq(&direct.entry, &entry))).map(|tab| tab.id).min()
                 })
             };
             found.ok_or_else(|| anyhow!("no Rowser Raptor with id `{id}` has an open tab to capture; spawn_raptor returns the ids it created"))?
@@ -3216,7 +2806,16 @@ impl Tool for ImprintSaveTool {
             }
         };
         let origin = aad_origin(&snapshot.origins, snapshot.origins.first().map(String::as_str));
-        let envelope = encrypt_imprint_with_capture(&plaintext, &imprint_key()?, &imprint_id, &origin, string(&args, "name"), snapshot.origins.clone(), entries, capture.clone());
+        let envelope = encrypt_imprint_with_capture(
+            &plaintext,
+            &imprint_key()?,
+            &imprint_id,
+            &origin,
+            string(&args, "name"),
+            snapshot.origins.clone(),
+            entries,
+            capture.clone(),
+        );
         plaintext.fill(0);
         let envelope = envelope?;
         let sha256 = envelope.sha256.clone();
@@ -3227,10 +2826,7 @@ impl Tool for ImprintSaveTool {
         if let Some(store) = &store {
             store.save(&envelope)?;
         }
-        imprint_store()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(imprint_id.clone(), serde_json::to_string(&envelope)?);
+        imprint_store().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(imprint_id.clone(), serde_json::to_string(&envelope)?);
         let mut out = json!({
             "imprint_id": imprint_id,
             "sha256": sha256,
@@ -3294,9 +2890,13 @@ impl Tool for ImprintCloneTool {
                 None => match persistent_imprint_store()? {
                     Some(store) => match store.load(&imprint_id)? {
                         Some(envelope) => envelope,
-                        None => bail!("no imprint with id `{imprint_id}` in this relay's memory or its imprint store; imprint_save returns the ids it created (without OPENCODE_BROWSER_IMPRINT_KEY imprints live only in memory and don't survive a relay restart)"),
+                        None => bail!(
+                            "no imprint with id `{imprint_id}` in this relay's memory or its imprint store; imprint_save returns the ids it created (without OPENCODE_BROWSER_IMPRINT_KEY imprints live only in memory and don't survive a relay restart)"
+                        ),
                     },
-                    None => bail!("no imprint with id `{imprint_id}` in this relay's memory; imprint_save returns the ids it created (without OPENCODE_BROWSER_IMPRINT_KEY imprints live only in memory and don't survive a relay restart)"),
+                    None => bail!(
+                        "no imprint with id `{imprint_id}` in this relay's memory; imprint_save returns the ids it created (without OPENCODE_BROWSER_IMPRINT_KEY imprints live only in memory and don't survive a relay restart)"
+                    ),
                 },
             }
         };
@@ -3539,11 +3139,7 @@ pub const MAX_HUNT_TIMEOUT_SECONDS: u64 = 3600;
 /// release until its Raptor is destroyed).
 #[must_use]
 pub fn hunt_limits() -> PackLimits {
-    PackLimits {
-        max_raptors: MAX_HUNT_TASKS,
-        max_contexts: MAX_HUNT_TASKS,
-        max_cdp_inflight: MAX_HUNT_CONCURRENCY,
-    }
+    PackLimits { max_raptors: MAX_HUNT_TASKS, max_contexts: MAX_HUNT_TASKS, max_cdp_inflight: MAX_HUNT_CONCURRENCY }
 }
 
 /// One validated hunt task: its slug id, optional URL and merged flank. The flank's
@@ -3559,12 +3155,7 @@ pub struct HuntTaskSpec {
 
 impl std::fmt::Debug for HuntTaskSpec {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("HuntTaskSpec")
-            .field("id", &self.id)
-            .field("url", &self.url)
-            .field("flank", &self.flank_public)
-            .finish()
+        formatter.debug_struct("HuntTaskSpec").field("id", &self.id).field("url", &self.url).field("flank", &self.flank_public).finish()
     }
 }
 
@@ -3616,10 +3207,7 @@ impl HuntRequest {
                 }
             })
             .collect();
-        let mut hunt = Hunt::new(self.hunt_id.clone(), tasks)
-            .with_concurrency(self.concurrency)
-            .with_mode(self.mode)
-            .with_timeout(self.timeout);
+        let mut hunt = Hunt::new(self.hunt_id.clone(), tasks).with_concurrency(self.concurrency).with_mode(self.mode).with_timeout(self.timeout);
         if self.barrier {
             hunt = hunt.with_barrier(Arc::new(tokio::sync::Barrier::new(self.tasks.len())));
         }
@@ -3705,9 +3293,7 @@ fn hunt_flank_object(value: Option<&Value>, where_label: &str) -> anyhow::Result
 /// concurrency/timeout/mode/barrier values, and flanks. Error messages are generic
 /// (field names and task indexes only, never caller values such as a proxy or URL).
 pub fn parse_hunt_args(args: &Value) -> anyhow::Result<HuntRequest> {
-    let object = args
-        .as_object()
-        .ok_or_else(|| anyhow!("hunt arguments must be an object with a tasks array"))?;
+    let object = args.as_object().ok_or_else(|| anyhow!("hunt arguments must be an object with a tasks array"))?;
     for key in object.keys() {
         if !matches!(key.as_str(), "tasks" | "concurrency" | "mode" | "timeoutSeconds" | "barrier" | "flank") {
             bail!("hunt does not accept field `{key}` (allowed: tasks, concurrency, mode, timeoutSeconds, barrier, flank)");
@@ -3717,9 +3303,7 @@ pub fn parse_hunt_args(args: &Value) -> anyhow::Result<HuntRequest> {
     let Some(tasks_value) = object.get("tasks").filter(|value| !value.is_null()) else {
         bail!("hunt needs a tasks array with 1 to {MAX_HUNT_TASKS} tasks");
     };
-    let task_values = tasks_value
-        .as_array()
-        .ok_or_else(|| anyhow!("tasks must be an array of task objects"))?;
+    let task_values = tasks_value.as_array().ok_or_else(|| anyhow!("tasks must be an array of task objects"))?;
     if task_values.is_empty() {
         bail!("tasks must contain at least one task");
     }
@@ -3739,8 +3323,8 @@ pub fn parse_hunt_args(args: &Value) -> anyhow::Result<HuntRequest> {
     let timeout = match object.get("timeoutSeconds") {
         None | Some(Value::Null) => Duration::from_secs(DEFAULT_HUNT_TIMEOUT_SECONDS),
         Some(value) => {
-            let number = hunt_strict_int(value)
-                .ok_or_else(|| anyhow!("timeoutSeconds must be a whole number of seconds from 1 to {MAX_HUNT_TIMEOUT_SECONDS}"))?;
+            let number =
+                hunt_strict_int(value).ok_or_else(|| anyhow!("timeoutSeconds must be a whole number of seconds from 1 to {MAX_HUNT_TIMEOUT_SECONDS}"))?;
             if !(1..=MAX_HUNT_TIMEOUT_SECONDS as i64).contains(&number) {
                 bail!("timeoutSeconds must be from 1 to {MAX_HUNT_TIMEOUT_SECONDS}; got {number}");
             }
@@ -3776,7 +3360,9 @@ pub fn parse_hunt_args(args: &Value) -> anyhow::Result<HuntRequest> {
         };
         for key in task_object.keys() {
             if matches!(key.as_str(), "eval" | "script" | "steps" | "expression") {
-                bail!("tasks[{index}] does not accept `{key}`: hunt v1 takes no arbitrary JavaScript; a task only spawns its Raptor, opens url and reports url/title");
+                bail!(
+                    "tasks[{index}] does not accept `{key}`: hunt v1 takes no arbitrary JavaScript; a task only spawns its Raptor, opens url and reports url/title"
+                );
             }
             if !matches!(key.as_str(), "id" | "url" | "flank") {
                 bail!("tasks[{index}] does not accept field `{key}` (allowed: id, url, flank)");
@@ -3784,9 +3370,8 @@ pub fn parse_hunt_args(args: &Value) -> anyhow::Result<HuntRequest> {
         }
         let id = match task_object.get("id") {
             None | Some(Value::Null) => format!("t{}", index + 1),
-            Some(Value::String(text)) => {
-                validate_raptor_id(text).map_err(|_| anyhow!("tasks[{index}].id must be a lowercase slug like `work-mail` (letters, digits and dashes, starting with a letter)"))?
-            }
+            Some(Value::String(text)) => validate_raptor_id(text)
+                .map_err(|_| anyhow!("tasks[{index}].id must be a lowercase slug like `work-mail` (letters, digits and dashes, starting with a letter)"))?,
             Some(_) => bail!("tasks[{index}].id must be a string slug like `work-mail`"),
         };
         if !seen.insert(id.clone()) {
@@ -3804,24 +3389,11 @@ pub fn parse_hunt_args(args: &Value) -> anyhow::Result<HuntRequest> {
         for (key, value) in hunt_flank_object(task_object.get("flank"), &format!("tasks[{index}]"))? {
             merged_flank.insert(key, value);
         }
-        let flank = parse_flank(&json!({ "flank": Value::Object(merged_flank) }))
-            .map_err(|_| anyhow!("tasks[{index}].flank is invalid"))?;
+        let flank = parse_flank(&json!({ "flank": Value::Object(merged_flank) })).map_err(|_| anyhow!("tasks[{index}].flank is invalid"))?;
         let flank_public = flank_public(&flank);
-        tasks.push(HuntTaskSpec {
-            id,
-            url,
-            flank,
-            flank_public,
-        });
+        tasks.push(HuntTaskSpec { id, url, flank, flank_public });
     }
-    Ok(HuntRequest {
-        hunt_id,
-        tasks,
-        concurrency,
-        mode,
-        timeout,
-        barrier,
-    })
+    Ok(HuntRequest { hunt_id, tasks, concurrency, mode, timeout, barrier })
 }
 
 /// Maps a spawn failure to a generic per-task code: never the underlying error text,
@@ -3892,11 +3464,7 @@ async fn hunt_chrome_task(
     flank: browse_cdp::browser::FlankConfig,
     cancel: CancellationToken,
 ) -> Result<TaskOutput, TaskError> {
-    let mut guard = HuntCleanupGuard {
-        relay: relay.clone(),
-        raptor_id: raptor_id.clone(),
-        armed: true,
-    };
+    let mut guard = HuntCleanupGuard { relay: relay.clone(), raptor_id: raptor_id.clone(), armed: true };
     let mut known_entry: Option<Arc<DriverEntry>> = None;
     let outcome: Result<TaskOutput, TaskError> = async {
         let options = TabOptions::default();
@@ -3920,12 +3488,8 @@ async fn hunt_chrome_task(
             let st = relay.st();
             relay.tab_info(&st, tab)
         };
-        let resolved_url = info
-            .as_ref()
-            .map(|info| info.url.clone())
-            .filter(|url| !url.is_empty())
-            .or_else(|| url.clone())
-            .unwrap_or_else(|| "about:blank".into());
+        let resolved_url =
+            info.as_ref().map(|info| info.url.clone()).filter(|url| !url.is_empty()).or_else(|| url.clone()).unwrap_or_else(|| "about:blank".into());
         let mut detail = serde_json::Map::new();
         detail.insert("tab".into(), json!(tab));
         detail.insert("url".into(), json!(resolved_url));
@@ -3950,11 +3514,7 @@ struct HuntChromeExecutor {
 }
 
 impl TaskExecutor for HuntChromeExecutor {
-    fn execute(
-        &self,
-        task: Task,
-        cancel: CancellationToken,
-    ) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
+    fn execute(&self, task: Task, cancel: CancellationToken) -> Pin<Box<dyn Future<Output = Result<TaskOutput, TaskError>> + Send + '_>> {
         let relay = self.relay.clone();
         let task_id = task.id.clone();
         let raptor_id = self.raptor_id.clone();
@@ -3976,10 +3536,7 @@ struct HuntChromeFactory {
 }
 
 impl RaptorFactory for HuntChromeFactory {
-    fn create(
-        &self,
-        spec: RaptorSpec,
-    ) -> Pin<Box<dyn Future<Output = Result<RaptorHandle, FactoryError>> + Send + '_>> {
+    fn create(&self, spec: RaptorSpec) -> Pin<Box<dyn Future<Output = Result<RaptorHandle, FactoryError>> + Send + '_>> {
         let task_id = spec.task_id.clone();
         let Some(task_spec) = self.specs.get(&task_id).cloned() else {
             return Box::pin(async move { Err(FactoryError("unknown hunt task".into())) });
@@ -3990,12 +3547,8 @@ impl RaptorFactory for HuntChromeFactory {
         let barrier = spec.barrier.clone();
         let raptor_id = spec.raptor_id.clone();
         Box::pin(async move {
-            let chrome: Arc<dyn TaskExecutor> = Arc::new(HuntChromeExecutor {
-                relay,
-                raptor_id: raptor_id.clone(),
-                url: task_spec.url.clone(),
-                flank: task_spec.flank.clone(),
-            });
+            let chrome: Arc<dyn TaskExecutor> =
+                Arc::new(HuntChromeExecutor { relay, raptor_id: raptor_id.clone(), url: task_spec.url.clone(), flank: task_spec.flank.clone() });
             let mut executor = chrome;
             if let Some(limiters) = limiters {
                 executor = Arc::new(LimitedExecutor::new(executor, limiters));
@@ -4005,10 +3558,7 @@ impl RaptorFactory for HuntChromeFactory {
             }
             // Generous grace: a cancelled task must finish destroying its Raptor
             // (disconnect/quit is bounded at ~10 s) instead of being aborted mid-cleanup.
-            let config = RaptorConfig::new(raptor_id)
-                .with_shutdown_timeout(Duration::from_secs(20))
-                .with_executor(executor)
-                .with_parent_token(parent);
+            let config = RaptorConfig::new(raptor_id).with_shutdown_timeout(Duration::from_secs(20)).with_executor(executor).with_parent_token(parent);
             Ok(RaptorHandle::spawn(config))
         })
     }
@@ -4032,16 +3582,10 @@ pub async fn run_hunt_with_factory(
     let hunt = request.to_hunt();
     let (telemetry, _sink) = Telemetry::in_memory();
     let scheduler = PackScheduler::with_limiters(factory, limiters).with_telemetry(telemetry);
-    let report = scheduler
-        .run_hunt_with_token(hunt, parent)
-        .await
-        .map_err(|error| anyhow!("hunt was refused before any Raptor started: {error}"))?;
+    let report = scheduler.run_hunt_with_token(hunt, parent).await.map_err(|error| anyhow!("hunt was refused before any Raptor started: {error}"))?;
     let mut results: Vec<Value> = Vec::with_capacity(report.results.len());
     for result in &report.results {
-        let detail = result
-            .detail
-            .as_deref()
-            .and_then(|detail| serde_json::from_str::<Value>(detail).ok());
+        let detail = result.detail.as_deref().and_then(|detail| serde_json::from_str::<Value>(detail).ok());
         let task_spec = meta.get(&result.task_id);
         let mut item = json!({
             "id": result.task_id,
@@ -4090,11 +3634,7 @@ pub async fn run_hunt_request(request: HuntRequest, factory: Arc<dyn RaptorFacto
 
 /// Runs a validated hunt under a caller parent token: cancelling it cancels the hunt
 /// cooperatively (in-flight Raptors drain and are destroyed, nothing new spawns).
-pub async fn run_hunt_request_with_parent(
-    request: HuntRequest,
-    factory: Arc<dyn RaptorFactory>,
-    parent: CancellationToken,
-) -> anyhow::Result<Value> {
+pub async fn run_hunt_request_with_parent(request: HuntRequest, factory: Arc<dyn RaptorFactory>, parent: CancellationToken) -> anyhow::Result<Value> {
     let limiters = Arc::new(PackLimiters::new(hunt_limits()).map_err(|_| anyhow!("the hunt pack limits are invalid"))?);
     run_hunt_with_factory(request, factory, limiters, parent).await
 }
@@ -4159,11 +3699,7 @@ impl Tool for HuntTool {
         }
         let limiters = Arc::new(PackLimiters::new(hunt_limits()).map_err(|_| anyhow!("the hunt pack limits are invalid"))?);
         let specs: Arc<HashMap<String, HuntTaskSpec>> = Arc::new(request.tasks.iter().map(|task| (task.id.clone(), task.clone())).collect());
-        let factory: Arc<dyn RaptorFactory> = Arc::new(HuntChromeFactory {
-            relay: relay.clone(),
-            specs,
-            limiters: Some(limiters.clone()),
-        });
+        let factory: Arc<dyn RaptorFactory> = Arc::new(HuntChromeFactory { relay: relay.clone(), specs, limiters: Some(limiters.clone()) });
         let value = run_hunt_with_factory(request, factory, limiters, CancellationToken::new()).await?;
         Ok(json_output(value))
     }

@@ -81,7 +81,12 @@ fn watch(weak: Weak<Relay>, limit: Duration) {
             fatal(
                 &relay,
                 "relay.lock.stuck",
-                &format!("the state lock was taken at {} on {:?} and held for {} ms", holder.at, holder.thread, now.saturating_duration_since(holder.since).as_millis()),
+                &format!(
+                    "the state lock was taken at {} on {:?} and held for {} ms",
+                    holder.at,
+                    holder.thread,
+                    now.saturating_duration_since(holder.since).as_millis()
+                ),
                 70,
             );
         }
@@ -98,7 +103,12 @@ fn watch(weak: Weak<Relay>, limit: Duration) {
 fn fatal(relay: &Relay, event: &str, reason: &str, code: i32) -> ! {
     let inflight: Vec<String> = match relay.inflight.try_lock() {
         Ok(calls) => {
-            let mut calls: Vec<_> = calls.iter().map(|(id, c)| format!("#{id} {} tab={} for {} ms", c.tool, c.tab.map(|t| t.to_string()).unwrap_or_else(|| "-".into()), c.since.elapsed().as_millis())).collect();
+            let mut calls: Vec<_> = calls
+                .iter()
+                .map(|(id, c)| {
+                    format!("#{id} {} tab={} for {} ms", c.tool, c.tab.map(|t| t.to_string()).unwrap_or_else(|| "-".into()), c.since.elapsed().as_millis())
+                })
+                .collect();
             calls.sort();
             calls
         }

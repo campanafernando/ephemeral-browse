@@ -28,8 +28,7 @@ pub const BACKENDS: [&str; 2] = [CHROMIUM, FIREFOX];
 pub const MIN_CHROMIUM_MAJOR: u32 = 120;
 pub const MIN_FIREFOX_MAJOR: u32 = 129;
 /// The versions the pinned divergences were last verified against.
-pub const TESTED_WITH: &[(&str, &str)] =
-    &[(CHROMIUM, "Google Chrome for Testing 148.0.7778.96"), (FIREFOX, "Mozilla Firefox 160.0.1")];
+pub const TESTED_WITH: &[(&str, &str)] = &[(CHROMIUM, "Google Chrome for Testing 148.0.7778.96"), (FIREFOX, "Mozilla Firefox 160.0.1")];
 
 /// The viewport every scenario emulates first.
 pub const VIEWPORT: (u64, u64) = (1000, 800);
@@ -95,12 +94,7 @@ struct BiDiControl(Arc<BiDiBrowserDriver>);
 #[async_trait]
 impl BrowserControl for BiDiControl {
     async fn top_level_tabs(&self) -> anyhow::Result<usize> {
-        let tree = self
-            .0
-            .transport()
-            .send("browsingContext.getTree", json!({ "maxDepth": 0 }))
-            .await
-            .map_err(|error| anyhow!("{error}"))?;
+        let tree = self.0.transport().send("browsingContext.getTree", json!({ "maxDepth": 0 })).await.map_err(|error| anyhow!("{error}"))?;
         Ok(tree.get("contexts").and_then(Value::as_array).map(Vec::len).unwrap_or(0))
     }
 }
@@ -361,12 +355,9 @@ async fn launch_chromium(binary: PathBuf, shell: bool) -> anyhow::Result<Launche
         .await
         .map_err(|_| anyhow!("Chromium at {ws} did not answer within {} s", STARTUP.as_secs()))?
         .with_context(|| format!("connecting to Chromium at {ws}"))?;
-    cdp.browser_send(
-        "Browser.setDownloadBehavior",
-        json!({ "behavior": "allow", "downloadPath": downloads.display().to_string(), "eventsEnabled": false }),
-    )
-    .await
-    .context("Browser.setDownloadBehavior")?;
+    cdp.browser_send("Browser.setDownloadBehavior", json!({ "behavior": "allow", "downloadPath": downloads.display().to_string(), "eventsEnabled": false }))
+        .await
+        .context("Browser.setDownloadBehavior")?;
     let product = cdp.product().to_string();
     let version = product.split('/').nth(1).unwrap_or(&product).to_string();
     if major(&version).is_none_or(|m| m < MIN_CHROMIUM_MAJOR) {

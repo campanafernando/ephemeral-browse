@@ -166,12 +166,7 @@ fn dip_clip(rect: RectCss, viewport: &Viewport) -> (Rect, f64) {
     let zoom = if viewport.page_zoom > 0.0 { viewport.page_zoom } else { 1.0 };
     let dpr = if viewport.device_pixel_ratio > 0.0 { viewport.device_pixel_ratio } else { 1.0 };
     (
-        Rect {
-            x: (viewport.page_x + rect.x) * zoom,
-            y: (viewport.page_y + rect.y) * zoom,
-            width: rect.width * zoom,
-            height: rect.height * zoom,
-        },
+        Rect { x: (viewport.page_x + rect.x) * zoom, y: (viewport.page_y + rect.y) * zoom, width: rect.width * zoom, height: rect.height * zoom },
         1.0 / (dpr * zoom),
     )
 }
@@ -251,10 +246,7 @@ async fn start(ctx: &ToolContext, args: &Value) -> Result<ToolOutput> {
         out.insert("note".into(), json!("No bot challenge is showing in this tab, so there is nothing to hand over."));
         return Ok(json_output(Value::Object(out)));
     };
-    let usable = outcome.kind == "interactive"
-        && outcome.selector.is_some()
-        && outcome.frame.is_some()
-        && outcome.rect_css.is_some();
+    let usable = outcome.kind == "interactive" && outcome.selector.is_some() && outcome.frame.is_some() && outcome.rect_css.is_some();
     if !usable {
         let mut out = base("start", tab, false, outcome.status);
         out.insert("vendor".into(), json!(outcome.vendor));
@@ -303,7 +295,9 @@ async fn frame(ctx: &ToolContext, args: &Value) -> Result<ToolOutput> {
     let session = match check_session(ctx, &c.tab_state, tab, wanted.as_deref()).await {
         SessionCheck::Live(session) => session,
         SessionCheck::Expired(session) => return Ok(fallback(base("frame", tab, false, "expired"), Some(&session), "The HITL session expired.")),
-        SessionCheck::Mismatch(session) => return Ok(fallback(base("frame", tab, false, "mismatch"), Some(&session), "Another HITL session is active in this tab.")),
+        SessionCheck::Mismatch(session) => {
+            return Ok(fallback(base("frame", tab, false, "mismatch"), Some(&session), "Another HITL session is active in this tab."));
+        }
         SessionCheck::None => return Ok(fallback(base("frame", tab, false, "none"), None, "No HITL session is active in this tab; call hitl start first.")),
     };
     let format = match str_arg(args, "format") {
@@ -329,7 +323,11 @@ async fn frame(ctx: &ToolContext, args: &Value) -> Result<ToolOutput> {
         Err(_) => return Ok(fallback(base("frame", tab, false, "blocked"), Some(&session), "The tab's viewport could not be read.")),
     };
     if outside(&viewport, fresh.rect) {
-        return Ok(fallback(base("frame", tab, false, "blocked"), Some(&session), "The challenge element is outside the viewport and could not be scrolled into view without a clip."));
+        return Ok(fallback(
+            base("frame", tab, false, "blocked"),
+            Some(&session),
+            "The challenge element is outside the viewport and could not be scrolled into view without a clip.",
+        ));
     }
     store_rect(&c.tab_state, &session.id, &fresh.frame, fresh.rect);
     let seq = bump_seq(&c.tab_state, &session.id);
@@ -362,10 +360,7 @@ async fn frame(ctx: &ToolContext, args: &Value) -> Result<ToolOutput> {
     if let Some(note) = image.note.as_ref() {
         summary.insert("note".into(), json!(note));
     }
-    let content = Content::Image {
-        data: base64::engine::general_purpose::STANDARD.encode(&image.bytes),
-        mime_type: image.format.mime().to_string(),
-    };
+    let content = Content::Image { data: base64::engine::general_purpose::STANDARD.encode(&image.bytes), mime_type: image.format.mime().to_string() };
     Ok(ToolOutput {
         content: vec![content, Content::Text { text: serde_json::to_string(&Value::Object(summary))? }],
         is_error: false,
@@ -390,7 +385,9 @@ async fn click(ctx: &ToolContext, args: &Value) -> Result<ToolOutput> {
     let session = match check_session(ctx, &c.tab_state, tab, wanted.as_deref()).await {
         SessionCheck::Live(session) => session,
         SessionCheck::Expired(session) => return Ok(fallback(base("click", tab, false, "expired"), Some(&session), "The HITL session expired.")),
-        SessionCheck::Mismatch(session) => return Ok(fallback(base("click", tab, false, "mismatch"), Some(&session), "Another HITL session is active in this tab.")),
+        SessionCheck::Mismatch(session) => {
+            return Ok(fallback(base("click", tab, false, "mismatch"), Some(&session), "Another HITL session is active in this tab."));
+        }
         SessionCheck::None => return Ok(fallback(base("click", tab, false, "none"), None, "No HITL session is active in this tab; call hitl start first.")),
     };
     let fresh = match fresh_target(&c.page, &session.selector).await {
@@ -418,7 +415,15 @@ async fn click(ctx: &ToolContext, args: &Value) -> Result<ToolOutput> {
         })
     })
     .await?;
-    let text: String = output.content.iter().filter_map(|c| match c { Content::Text { text } => Some(text.clone()), _ => None }).collect::<Vec<_>>().join("\n");
+    let text: String = output
+        .content
+        .iter()
+        .filter_map(|c| match c {
+            Content::Text { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let Ok(Value::Object(merged)) = serde_json::from_str::<Value>(&text) else { return Ok(output) };
     let mut out = base("click", tab, true, "active");
     out.extend(merged);
