@@ -16,12 +16,17 @@
 > at 16 px; a vector/standalone high-resolution version must come from the brand owner before
 > print/large-format use. Official palette unchanged (D-VD1).
 >
-> **2026-12-16 update (`f8-brand-icon`):** the V1 swarm PNG derivatives (16–512, maskable,
-> tile-dark) were regenerated from the same crop with supersampled cleanup (no redraw, no
-> letters, same palette) and saved to Drive `drive:rowser/brand/swarm-icons-f8-20261216/` via
-> the backup-drive rclone (the browser Drive and Gemini were signed out). The vector or
-> high-resolution standalone of the swarm symbol remains an operator/brand-owner gate, and the
-> raster source limit above is unchanged.
+> **2026-12-16 update (`f8-brand-icon` + Gemini HQ):** the V1 swarm PNG derivatives (16–512,
+> maskable, tile-dark) were first regenerated from the same crop with supersampled cleanup
+> (`5edca1a`) and a vector-traced set (`swarm-icon-hq.svg`/`hq-512`/`hq-1024`) was produced
+> locally. The final README/HQ set is **Gemini-generated** (`swarm-icon-gemini-512.png` in
+> README, `swarm-icon-gemini-1024.jpg` native download, `swarm-icon-gemini-1024.png`,
+> standard/maskable/tile-dark derivatives) from the same multi-raptor reference, preserving
+> the format/palette and the eyes of all raptors (including the smaller ones); saved to Drive
+> `drive:rowser/brand/swarm-icons-gemini-20261216/` via backup-drive rclone (previous
+> `swarm-icons-f8-20261216/` preserved). The vector or high-resolution standalone of the
+> swarm symbol remains an operator/brand-owner gate; no letters/wordmark in the icon; the
+> original raster source limit still applies to the brand owner's master artwork.
 
 ## Assets
 
