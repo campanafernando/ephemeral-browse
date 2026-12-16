@@ -408,7 +408,8 @@ disconnect/reconnect → SDK/events/webhook → mobile/a11y → relay/MCP integr
   (single-use blind fill per ref), `VaultSecretFillProvider` (password/username/sudo), `HumanRelayProvider`
   (passkey/security key/SMS/push/device verification/consent/puzzles/generic — always
   `NeedsHuman`, never a vault secret), `OtpResolverProvider` (email_otp/magic_link; automatic
-  only with a configured resolver; without TLS/real mailbox = handoff). Real access to the
+  only with a configured resolver; IMAP TLS 993 transport delivered 2026-12-16, real mailbox =
+  handoff). Real access to the
   `vault_totp`/`fill_secret`/OTP paths stays behind the `FactorBackend` trait (internal seam);
   relay/driver execution inside the multi-step flow was delivered with limits in `p8-auth-p1`
   (see 14.4).
@@ -483,16 +484,20 @@ disconnect/reconnect → SDK/events/webhook → mobile/a11y → relay/MCP integr
 
 - Real `FactorBackend` execution (calling `vault_totp`/`fill_secret`/OTP resolver inside the
   automatic flow and collecting real page evidence): **DELIVERED with limits (2026-12-16,
-  `p8-auth-p1`)** via `RelayToolInvoker` + `DriverEvidenceSource` and the `apply` action. The
-  automatic path with the profile ON was not exercised end to end (seam tests), the OTP resolver
-  still hands off and the pre-checks are conservative (registry reachable / resolver present).
-  The existing `vault_totp`/`fill_secret`/`request_flare` tools remain intact.
+  `p8-auth-p1`)** via `RelayToolInvoker` + `DriverEvidenceSource` and the `apply` action, and
+  the **automatic P1 path is now exercised end-to-end with the Rowser profile ON**
+  (`f8-auth-e2e` `bd10287`, `factor_p1_e2e.rs`: real registry, `vault_totp`/`fill_secret`/
+  `apply`, `factor_accepted`, `advanced=true`, ≥2 closed boolean signals, replay rejected, no
+  ref/seed/code in output/audit/journal, no orphans; the flag-OFF child remains `handoff`).
+  The OTP mailbox still hands off and the pre-checks are conservative (registry reachable /
+  resolver present). The existing `vault_totp`/`fill_secret`/`request_flare` tools remain intact.
 - Durable replay across restarts (TOTP/recovery/OTP): **PARTIAL (2026-12-16, `p8-auth-p1`)**;
   opt-in metadata-only store in `rowser-vault` via `OPENCODE_BROWSER_TOTP_REPLAY_PATH` /
   `OPENCODE_BROWSER_OTP_REPLAY_PATH`. Without the envs the cache is memory only; FIFO eviction
   can re-allow an old code and there is no cross-process lock.
-- Real `OtpResolverProvider` (IMAP/TLS 993 mailbox, signed webhook, credential) remains **P1**
-  (no TLS hunted in the workspace; real mailbox = handoff).
+- Real `OtpResolverProvider` mailbox (signed webhook, credential, public-server trust):
+  **P1**. The IMAP **TLS 993** transport is delivered (2026-12-16, `f8-otp-tls` `0bac305`);
+  the real mailbox is still `handoff` ([`OTP.md`](OTP.md)).
 - Client/UI: `getCoalescedEvents()` in the browser/PWA and rendered optimistic cursor are **P1**
   (there is no web client of this crate in this lane; the `coalesced` field and the visual type already
   accept the contract). Per-Raptor queue/OOB panel also P1/P2.

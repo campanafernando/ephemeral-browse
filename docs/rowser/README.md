@@ -6,10 +6,10 @@ No secret or PII.
 > **Pilot 0.0.1** (initial version, in evolution and to be tested; inherited internal
 > numbering `0.4.0`). Pilot ≠ GA: formal acceptance is the operator's, and **§12-6 remains
 > open**. Product status: see [`LIMITATIONS.md`](LIMITATIONS.md) and [`ROADMAP.md`](ROADMAP.md).
-> Last measured full gate: Phase 7 final gate @ `7e2767c` — F 0 / G1 0 / G2 **1347 passed /
-> 0 failed / 2 ignored** / DOC 0 (13 warnings) / secret-PII scan clean / 35-36 OFF and
-> 46-47 ON intact. Phase 8/9 fixes landed after it, so **a new final gate is pending**; do not
-> read the 1347 number as the current tree's gate.
+> Last measured full gate: @ `9f14af6` (2026-12-16) — F 0 / G1 0 / G2 EXIT 0 **1439 passed /
+> 0 failed / 2 ignored** (136 result lines incl. 15 doc-tests; the only 2 ignored are
+> pre-existing) / DOC 0 (14 real warnings, 0 fatal) / 35-36 OFF and 46-47 ON intact /
+> protocol v3. Logs: `/tmp/opencode/final-gate-f8/logs/`.
 
 ## Start here
 
@@ -50,7 +50,9 @@ No secret or PII.
 
 [`research/README.md`](research/README.md) indexes the dated research and evidence notes
 (engine, stream, perception, egress, capacity, Rust/LLM, modern browsers, hosting). They are
-kept as written; the canonical current truth lives in the docs above.
+kept as written; the canonical current truth lives in the docs above. One-page hosting/cost
+brief: [`research/LOW-COST-V1.md`](research/LOW-COST-V1.md) (pluggable low-cost V1; purchase
+and provider choice are operator gates).
 
 ## History
 

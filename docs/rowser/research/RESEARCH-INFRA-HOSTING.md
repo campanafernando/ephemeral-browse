@@ -7,7 +7,9 @@
 > deploy, purchase, DNS or provider account was changed. Rowser remains **pilot
 > 0.0.1**, in evolution and awaiting the operator's formal acceptance; this note
 > does **not** declare GA and does **not** close §12-6 (`//content`/CEF runtime not
-> built, no real CEF host measured).
+> built, no real CEF host measured). Updated 2026-12-16 in lane `f8-infra-lowcost`
+> (branch `f8-infra-lowcost`, base `240fabf`) with the operator's pluggable
+> low-cost V1 directive (§14 and `2026-12-16` executive summary below); docs only.
 >
 > **Markers:** `[E]` external source or measurement quoted with its date;
 > `[C]` local repo/doc verified at the named ref; `[P]` proposal, estimate or
@@ -16,8 +18,38 @@
 > **Vendor prices** are list prices read on the access date, excluding VAT unless
 > stated. They are vendor-published `[E]`, not negotiated quotes, and they change
 > without notice (the previous internal research noted a Hetzner price change on
-> 2026-06-15 `[C]`). EUR→USD conversions use the Frankfurter rate for 2026-12-15,
-> **1 EUR = 1.0733 USD** `[E]`, and are `[P]` because card/FX fees are not included.
+> 2026-06-15 `[C]`). EUR→USD conversions in §§1–13 use the Frankfurter rate for
+> 2026-12-15, **1 EUR = 1.0733 USD** `[E]`; the §14 low-cost update uses the
+> Frankfurter rate for 2026-12-16, **1 EUR = 1.0704 USD** `[E]`. Conversions are
+> `[P]` because card/FX fees and regional VAT are not included.
+
+> ## 2026-12-16 operator directive — pluggable low-cost V1 (current for V1 cost)
+>
+> **Architecture assumption (operator directive 2026-12-16):** Rowser is a **pluggable
+> control plane/engine** (Rust relay + CLI + MCP surface, optional daemon/doctor) consumed by
+> **any external agent/model** (Codex, GPT, Claude, local or BYO-key providers, etc.) via
+> **MCP/CLI/API/adapters**. Rowser does **not** embed OpenCode natively, and V1 does **not**
+> provision an OpenCode server, daemon, DB, volume, LLM gateway or hosted panel/OpenBao/
+> Postgres/OTel stack. External agents/models do the reasoning; model keys or provider
+> accounts are the customer's/operator's and billed out of band, so the Rowser V1 hosting line
+> carries **$0 LLM inference cost** `[P]`. Existing OpenCode/Railway/OpenBao/panel services are
+> **development/operator environment only**, not product V1 cost.
+>
+> **Explicit low-cost V1 decision `[P]`:** **P0** = one scoped **x86_64** host (4–8 vCPU,
+> 8–16 GB RAM, ≥75–160 GB NVMe) with the relay/control plane **co-located** with the Raptor
+> engine, systemd service, **admission 4–8** with a bounded queue, BYO external agent/model
+> over MCP/CLI, and small encrypted backups on a free/€3.20-tier store. Monthly hosting
+> **≈ €6–20 excl. VAT (≈ $6–21)** depending on provider/contract/backup; typical preferred
+> picks ≈ **€8–15/month** (OVHcloud VPS-2 $8.50 ≈ €7.94; Netcup VPS 1000 €14.50;
+> Hetzner CX33 €8.99 / CX43 €16.49 if stock returns). **Old baseline** Hetzner CPX42 + CAX11
+> was **€65.98–76.48/mo** (≈ $70.62–81.86 at 1.0704); the low-cost path saves **≈ €46–71/mo
+> (−70% to −93%)** and removes the second always-on control node. **P1** adds a second worker,
+> queue/drain, tested off-site restore, ARM A/B and metrics only when traffic/reliability
+> demands; **P2** is bare metal/HA/multi-tenant/CEF-host territory. Full tables, dated
+> sources, trade-offs, risks and operator gates: **§14**; short decision brief:
+> [`LOW-COST-V1.md`](LOW-COST-V1.md). Operator gates unchanged: **no purchase, provisioning,
+> DNS/provider account, relay switch or deploy** without the operator; formal acceptance =
+> operator; Rowser remains **pilot 0.0.1**, §12-6 open, no `//content`/GA/fake numbers.
 
 ## 1. Scope and method
 
@@ -277,6 +309,13 @@ Imprint snapshots (cookies + local/sessionStorage, encrypted) are small `[C]`.
 Backups: OpenBao volume ~108 MB `[C]`, relay DB and configs. Budget 50–100 GB of
 NVMe per worker and a few hundred GB of backup object storage.
 
+> **2026-12-16 correction (dev-env vs product V1):** the "OpenBao volume ~108 MB"
+> is the **operator development environment** on Railway, not product V1 data `[C]`
+> ([`../LIMITATIONS.md`](../LIMITATIONS.md) §4, [`../V1-BACKLOG.md`](../V1-BACKLOG.md) §4).
+> V1 low-cost is pluggable/no-OpenCode and does not provision OpenBao, OpenCode DB or a
+> panel; its backup set is small (relay config/state, encrypted imprints and keys kept
+> out of the backup) — see §14.5–§14.6 `[P]`.
+
 ## 6. Architecture: ARM64 vs x86_64, CEF and Chromium build needs
 
 ### 6.1 ARM64 is now supported, but not yet measured for Rowser
@@ -349,6 +388,10 @@ Chrome major, PSS/startup/block rate) before trusting ARM in production.
   relay state/DB, `opencode.json` and any imprint keys separately, encrypted, with
   a restore drill. Use restic to an S3-compatible store (Hetzner Storage Box, R2,
   B2) plus the existing Drive receiver `[C]`; never back up plaintext secrets `[P]`.
+  **Dev-env note (2026-12-16):** OpenBao snapshots/`opencode.json`/Drive receiver are
+  properties of the existing operator development environment, not a V1 product
+  requirement; V1 low-cost backs up relay config/state and encrypted imprints only
+  (§14.5) `[C]/[P]`.
 
 ## 8. Reliability and operations
 
@@ -390,7 +433,10 @@ need (bin-packing, drain, rolling upgrades).
 
 - **Stack `[P]`:** OpenTelemetry Collector on each node → Prometheus (metrics),
   Loki (logs), Tempo (traces), Grafana; blackbox exporter for `/health`; Uptime
-  Kuma or an external prober for the public endpoint.
+  Kuma or an external prober for the public endpoint. **V1 low-cost correction
+  (2026-12-16):** this stack is **not** in the P0 V1 budget; P0 uses systemd
+  journal (size-capped, metadata-only), `rowser doctor --json` and provider budget
+  alerts. Add a minimal metrics stack only at P1 when a real trigger exists (§14.5).
 - **What to instrument `[C]/[P]`:** `StreamMetrics`/`StreamStats` (frames sent,
   dropped, coalesced, ack lag), Raptor start/destroy/failure, Hunt queue depth and
   duration, AX latency p50/p95, memory and pids per Raptor cgroup, Chrome crashes,
@@ -401,10 +447,15 @@ need (bin-packing, drain, rolling upgrades).
 
 ### 8.4 Secrets and backup
 
-- **OpenBao** remains the secret source `[C]`. On nodes use AppRole with
-  short-TTL, response-wrapped tokens and a scoped policy; never the root token.
-  Bootstrap only via age/sops or manually at unseal time; systemd
-  `LoadCredential=` can pass a file without putting it in the environment `[E]`.
+- **OpenBao** remains the secret source `[C]`.
+  **Dev-env/product boundary (2026-12-16):** OpenBao is the existing operator
+  development stack; the Rowser resolver is **opt-in** and real OpenBao/TLS was not
+  measured ([`../CAPACITY-AND-TRUST.md`](../CAPACITY-AND-TRUST.md) §5.6). V1
+  low-cost does not provision OpenBao and must not add its cost to the product V1
+  budget; secrets stay in env/remote resolver supplied by the operator `[C]/[P]`.
+  On nodes use AppRole with short-TTL, response-wrapped tokens and a scoped policy;
+  never the root token. Bootstrap only via age/sops or manually at unseal time;
+  systemd `LoadCredential=` can pass a file without putting it in the environment `[E]`.
 - **Backup:** OpenBao snapshots (hourly + daily, encrypted), relay DB/config,
   Grafana dashboards, Terraform state. 3-2-1, one copy off-provider. Restore drill
   at least quarterly; a backup that was never restored is a hypothesis `[P]`.
@@ -469,7 +520,14 @@ need (bin-packing, drain, rolling upgrades).
 | Chrome/CEF updates | Behavior and flags change | Pin versions; regression corpus; verify CEF artifacts |
 | Security of browser content | Untrusted pages hit the host | Sandbox, no root, cgroups, ephemeral profiles, encrypted imprints |
 
-## 12. Recommendation
+## 12. Recommendation (baseline 2026-12-16, pre pluggable low-cost directive)
+
+> **Superseded for V1 cost by §14 (2026-12-16 operator directive).** Kept as the dated
+> pre-directive baseline. The old §12 P0 total includes a separate CAX11/CPX22 control
+> node running relay + OpenBao + panel + Postgres + OTel — that is **development/operator
+> environment infrastructure, not V1 product cost**. Under the pluggable model the
+> control plane is co-located on one x86 host, no OpenCode/OpenBao/panel/Postgres/OTel
+> is provisioned in V1, and the low-cost range is ≈ €6–20/month (see §14.6) `[C]/[P]`.
 
 ### P0 — pilot now (single worker, operator-controlled)
 
@@ -477,9 +535,11 @@ need (bin-packing, drain, rolling upgrades).
   €69.99 in NBG1) to stay on the measured x86_64 Chrome baseline. Admit 4–8
   concurrent Raptors (the measured safe ceiling was 4 on a shared cgroup; 8 needs
   a real pids budget and measurement), with a bounded queue.
-- **Control plane:** 1× Hetzner **CAX11** (2/4 GB, €6.49) or CPX22 (€16.99) for
-  relay, OpenBao, panel, Postgres and OTel. If the relay and the fleet share a
-  node, use CAX31 (€21.49) instead.
+- **Control plane (legacy baseline / dev-environment only; NOT V1 low-cost):**
+  1× Hetzner **CAX11** (2/4 GB, €6.49) or CPX22 (€16.99) for relay, OpenBao, panel,
+  Postgres and OTel. If the relay and the fleet share a node, use CAX31 (€21.49)
+  instead. For pluggable low-cost V1, do **not** provision a separate control node
+  or OpenBao/panel/Postgres/OTel (§14) `[P]`.
 - **Total:** ≈ €66 (CPX42 HEL1 + CAX11) to €76 (CPX42 NBG1 + CAX11) per month
   excl. VAT (≈ $71–82) before proxies, backups and
   object storage. This is the same order as [`ARCHITECTURE.md`](../ARCHITECTURE.md) §3
@@ -545,7 +605,283 @@ need (bin-packing, drain, rolling upgrades).
 | rust-cache | https://github.com/Swatinem/rust-cache |
 | Puppeteer troubleshooting | https://pptr.dev/troubleshooting |
 | EUR/USD rate 2026-12-15 | https://api.frankfurter.app/latest?from=EUR&to=USD |
-| Local Rowser docs | [`ARCHITECTURE.md`](../ARCHITECTURE.md), [`P6-01-CORPUS.md`](P6-01-CORPUS.md), [`V1-CONSOLIDATION.md`](../history/V1-CONSOLIDATION.md), [`V1-BACKLOG.md`](../V1-BACKLOG.md), [`LIMITATIONS.md`](../LIMITATIONS.md), [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md); `rust/rust-toolchain.toml`, `rust/Cargo.toml`, `rust/RELEASE.md`, `.github/workflows/ci.yml` |
+| EUR/USD rate 2026-12-16 (1 EUR = 1.0704 USD) | https://api.frankfurter.app/latest?from=EUR&to=USD |
+| Hetzner Storage Box | https://www.hetzner.com/storage/storage-box/ |
+| Hetzner Object Storage | https://www.hetzner.com/storage/object-storage/ |
+| Cloudflare R2 pricing | https://developers.cloudflare.com/r2/pricing/ |
+| Backblaze B2 pricing | https://www.backblaze.com/cloud-storage/pricing |
+| Local Rowser docs | [`ARCHITECTURE.md`](../ARCHITECTURE.md), [`MCP.md`](../MCP.md), [`INTEGRATION.md`](../INTEGRATION.md), [`QUICKSTART.md`](../QUICKSTART.md), [`CAPACITY-AND-TRUST.md`](../CAPACITY-AND-TRUST.md), [`P6-01-CORPUS.md`](P6-01-CORPUS.md), [`V1-CONSOLIDATION.md`](../history/V1-CONSOLIDATION.md), [`V1-BACKLOG.md`](../V1-BACKLOG.md), [`LIMITATIONS.md`](../LIMITATIONS.md), [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md), [`../../../deploy/README.md`](../../../deploy/README.md); `rust/rust-toolchain.toml`, `rust/Cargo.toml`, `rust/RELEASE.md`, `.github/workflows/ci.yml` |
 
 Nothing in this note changes the pilot status, the tool counts (35/36 OFF,
 46/47 ON), protocol v3, or the §12-6 gate.
+
+## 14. 2026-12-16 operator directive — pluggable low-cost V1
+
+> **Basis:** operator directive of 2026-12-16 (forwarded via the Phase 8 session): Rowser will
+> **not** embed OpenCode natively; it is **pluggable to external agents/models** (Codex, GPT,
+> Claude, local/BYO-key providers, etc.) via **MCP/CLI/API/adapters**. The directive expands
+> this research to model Rowser as that pluggable control plane/engine, re-evaluate V1 sizing
+> and cost **without** any OpenCode daemon/DB/volume, compare the lowest-total-cost V1
+> alternatives with dated sources, and state an explicit low-cost P0/P1/P2 recommendation
+> while keeping every operator gate. Everything below is research/documentation only —
+> **no code, purchase, provisioning, DNS, provider account or deploy was performed**.
+
+### 14.1 Architecture assumption: pluggable control plane/engine, no embedded OpenCode
+
+**Assumption `[C]/[P]`:** Rowser is the Rust **control plane/engine** — relay (`rowser serve`),
+CLI (`rowser`), MCP surface (`rowser mcp serve`) and optional long-lived daemon/doctor
+(`deploy/`) — consumed by **any external agent/model** over MCP/CLI/API/adapters. Rowser does
+not run, bundle or bill an LLM. Reasoning, model choice and model keys belong to the external
+agent/provider account (Codex, GPT, Claude, local model, BYO-key API, etc.).
+
+| Boundary | Verified today `[C]` | V1 cost/architecture implication `[P]` |
+|---|---|---|
+| **MCP** | stdio server `rowser mcp serve`; protocol v3; 35/36 tools on legacy profile and 46/47 on Rowser profile; Rowser tools `spawn_raptor`, `hunt`, `ax_snapshot`, `act`, `vault_fill`, `human_control`, etc. ([`MCP.md`](../MCP.md), [`INTEGRATION.md`](../INTEGRATION.md)) | Any MCP-capable external agent can drive Rowser directly; no agent runtime, LLM gateway or OpenCode dependency is hosted by Rowser. |
+| **CLI** | `rowser serve`, `mcp serve`, `status`, `doctor [--json]`, profile overrides, `deploy/systemd/rowser.service`, `rowser.env.example`, optional compose ([`QUICKSTART.md`](../QUICKSTART.md), [`../../../deploy/README.md`](../../../deploy/README.md)) | One binary + Chromium for Testing runtime on one host; no separate control-plane service to pay for at P0. |
+| **HTTP/WS** | Relay HTTP/WS on loopback `127.0.0.1:19988` (configurable; alternate port in smoke/compose), extension protocol v3 ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1) | Local IPC between `rowser mcp`/CLI and relay; **no published public multi-user REST API** in V1. Public exposure needs TLS/auth/reverse proxy and is an operator decision (C13 open). |
+| **Adapters/engine** | Traits `BrowserDriver`/`TabDriver`/`CaptureDriver` (CDP + BiDi); `trait Engine` with `CdpEngine` and `ContentEngine` over a separate host process JSONL v1 (host double only; no CEF runtime) ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1) | Engine stays swappable behind the Rust boundary; adapters to external tools today are MCP/CLI. CEF/`//content` is **not** in V1 hosting cost or scope (§12-6 open). |
+| **External agents/models** | No LLM provider or gateway component is listed in the architecture ([`ARCHITECTURE.md`](../ARCHITECTURE.md) §1); the agent supplies calls and receives page content via MCP | **Rowser LLM cost = $0** `[P]`; provider/API usage is billed by the external provider on the customer's/operator's account, outside the Rowser hosting line. Keys must stay in the external agent/provider env or `vault://` refs — never docs/logs/prompts. |
+
+**Dev-environment-only vs product V1 cost `[C]/[P]`:**
+
+| Component | State measured 2026-12-16 | In V1 low-cost budget? |
+|---|---|---|
+| Embedded OpenCode server / daemon / DB / volume | Existing operator development deployment on Railway (`opencode-data` volume 93% used, ~108 MB `openbao-volume`, OpenCode DB ~431 MB with free pages) `[C]` [`../LIMITATIONS.md`](../LIMITATIONS.md) §4, [`../V1-BACKLOG.md`](../V1-BACKLOG.md) §4, [`../ARCHITECTURE.md`](../ARCHITECTURE.md) §3 decision 5 | **No.** Not embedded, not provisioned, not paid in V1; Railway abandoned — nothing new on Railway `[C]`. |
+| OpenBao, panel, Postgres, OTel/Grafana/Prometheus/Loki/Tempo | Existing development/operator stack; OpenBao resolver is opt-in and real OpenBao/TLS was not measured `[C]` [`../CAPACITY-AND-TRUST.md`](../CAPACITY-AND-TRUST.md) §5.6 | **No.** Not in P0 V1 cost. Optional external/operator-managed at P1/P2 if a real need appears. |
+| Separate control-plane VPS (old CAX11/CPX22) | Old §12 baseline reserved a second node for relay/OpenBao/panel/Postgres/OTel `[C]` | **No at P0.** Relay/control plane co-locates with the engine on the single host; add a second node only at P1. |
+| CI runner, CEF build host, dedicated proxy pool, paid LLM gateway | Dev/build/on-demand or future gated work `[C]` | **No.** Excluded from the V1 monthly floor; proxies/CI/CEF host only on a real trigger. |
+| Rowser binary + pinned Chrome for Testing runtime + local profiles + encrypted imprints | Product runtime `[C]` [`P6-01-CORPUS.md`](P6-01-CORPUS.md), [`../CAPACITY-AND-TRUST.md`](../CAPACITY-AND-TRUST.md) §1 | **Yes.** Cost = one small x86 host + small encrypted backup storage; model inference paid out of band by the external agent. |
+
+### 14.2 Sizing re-evaluated from measured Rowser numbers
+
+Measured inputs unchanged `[C]` ([`P6-01-CORPUS.md`](P6-01-CORPUS.md) §5,
+[`../CAPACITY-AND-TRUST.md`](../CAPACITY-AND-TRUST.md) §1): PSS p50 **~231–245 MB** and p95
+**~372–381 MB** per Raptor; ~153 tasks (threads+processes) per Raptor; **4 concurrent Raptors**
+safely measured on the shared host (8 burst the shared `pids.max=1000` cgroup); memory
+capacity estimates **~22 Raptors under an 8 GB budget** and **~81 at 25% of 121 GB available**;
+**>100 Raptors/host never demonstrated**; x86_64 only, no ARM measurement. Planning assumptions
+`[P]` (§2 above): **400 MB/Raptor**
+(p95 rounded up), **2 GB reserved** for OS + relay + page cache, **0.3 vCPU per actively
+browsing Raptor** (assumption, not measured), **0.5–1.5 vCPU per streamed Raptor** from earlier
+internal estimate (use 1.0 conservative, 0.5 upper).
+
+Recomputed candidate host profiles `[P]` — planning memory `floor((RAM_GB − 2) / 0.4)`;
+active headless `floor(vCPU × 0.8 / 0.3)`; streamed conservative `floor(vCPU × 0.8 / 1.0)`:
+
+| Host shape | Memory planning (400 MB + 2 GB) | Measured 8 GB-budget memory estimate | Active headless (0.3 vCPU) | Streamed (1.0 vCPU; 0.5 in parentheses) | Fits V1? `[P]` |
+|---|---:|---:|---:|---:|---|
+| 4 vCPU / 8 GB | **15** | ~22 (8 GB budget) | 10 | 3 (6) | **Yes — default P0**; admission 4–8 leaves memory/CPU headroom; 8 active ≈ 2.4 vCPU at the 0.3 assumption. |
+| 6 vCPU / 12 GB | **25** | n/a | 16 | 4 (9) | Optional middle step (OVH VPS-3, Contabo VPS 6). |
+| 8 vCPU / 16 GB | **35** | n/a | 21 | 6 (12) | Good upgrade step (CX43/Netcup 2000); still start admission 4–8 until measured. |
+| 8 vCPU / 24 GB | **55** | n/a | 21 | 6 (12) | Memory-rich/CPU-similar; OVH VPS-4/Contabo VPS 8. |
+| 16 vCPU / 32 GB | **75** | ~81 at 25% of 121 GB | 42 | 12 (25) | Not P0; P2 scale class. |
+
+**Reconciliation and rules `[P]`:** the measured corpus estimate "~22 under an 8 GB budget" is a
+memory-only figure; the conservative p95 guard of 400 MB plus 2 GB system reserve yields **15**
+for 8 GB, so use **15** as the planning capacity and **22** as an optimistic upper note only.
+The practical limiter on the shared host was the pid cgroup (`pids.max=1000` ÷ ~153 ≈ 6);
+8 Raptors need ~1,224 tasks, so a dedicated host/scope **must** raise the pid budget and be
+measured before admitting 8. **V1 admission = 4 measured-safe baseline, up to 8 only after a
+dedicated-host capacity wave measures PSS/pids/failures** ([`../CAPACITY-AND-TRUST.md`](../CAPACITY-AND-TRUST.md)
+§6 P0-2). A heavy page can exceed 400 MB; streamed live view changes the CPU profile; ARM is
+cheaper per GB but **not measured for Rowser** — keep x86_64 for P0 and run an ARM A/B before
+any P1 migration (§6.1). No numeric claim above 4 concurrent is demonstrated today.
+
+Cost per Raptor-month at the planning memory column `[P]` (`host price ÷ planning Raptors`):
+OVH VPS-2 €7.94 ÷ 15 = **€0.53**; Hetzner CX33 €8.99 ÷ 15 = **€0.60**; Contabo VPS 4
+€5.76 ÷ 15 = **€0.38**; Netcup VPS 1000 €14.50 ÷ 15 = **€0.97**; Hetzner CX43 €16.49 ÷ 35 =
+**€0.47**; old CPX42 €59.49 ÷ 35 = **€1.70**. A Hunt of 8 Raptors × 15 min on OVH VPS-2 =
+`8/15 × €7.94 × (0.25/730) ≈ €0.0015` (old CPX42 ≈ €0.0047); the fixed monthly host remains the
+cost driver, so plan a fixed floor + bounded queue, not per-Hunt pricing.
+
+### 14.3 Candidate low-cost V1 paths with dated prices (accessed 2026-12-16)
+
+All prices are list prices read on 2026-12-16, excl. VAT unless noted, not quotes; vendor pages
+change and **price ≠ stock**. EUR→USD uses **1 EUR = 1.0704 USD** (Frankfurter 2026-12-16) `[E]`.
+On the access date the rendered Hetzner cost-optimized, regular-performance and general-purpose
+pages showed "This product is currently unavailable." for the listed plans — verify stock/price
+at order `[E]`.
+
+| Option | vCPU / RAM / disk | Price/month | Dated notes / caveats `[E]` unless marked |
+|---|---|---:|---|
+| **OVHcloud VPS-2** | 4 / 8 GB / 75 GB NVMe | **$8.50** (≈ **€7.94**) | Weekly backup included, unlimited traffic up to 1 Gbps, 99.9% SLA; page lists vCores and does not state CPU architecture on the extracted section — **confirm x86_64 at order** `[P]`. |
+| **Hetzner CX33** | 4 / 8 GB / 80 GB NVMe | **€8.99** | Explicit x86 (Intel/AMD), 20 TB traffic included; hourly billing with monthly cap; rendered page showed **"currently unavailable"** on 2026-12-16. |
+| **Hetzner CX43** | 8 / 16 GB / 160 GB NVMe | **€16.49** | Explicit x86, 20 TB included; rendered page showed **"currently unavailable"** on 2026-12-16; good upgrade if 4/8 is tight. |
+| **Netcup VPS 1000 G12.5** | 4 / 8 GB / 128 GB SSD | **€14.50** (€16.68 incl. 19% VAT) | Explicit x86; 12-month contract period; traffic included; German VAT shown for DE. |
+| **Contabo Cloud VPS 4** | 4 / 8 GB / 100 GB SSD | **€5.76** | Effective price "for the first 24 months"; 200 Mbit/s port; unlimited traffic under fair-use; setup fee applies to new Cloud VPS 4 monthly contracts; oversubscribed profile `[P]`. |
+| **Contabo Cloud VPS 6** | 6 / 12 GB / 200 GB SSD (100 GB NVMe option) | **€7.06** | Effective 24-month price; 300 Mbit/s; fair-use unlimited traffic. |
+| **OVHcloud VPS-3** | 6 / 12 GB / 100 GB NVMe | **$12.32** (≈ **€11.51**) | Weekly backup included, unlimited traffic 2 Gbps, 99.9% SLA; confirm x86_64 `[P]`. |
+| **OVHcloud VPS-4** | 8 / 24 GB / 200 GB NVMe | **$23.37** (≈ **€21.83**) | Weekly backup included, unlimited traffic 3 Gbps, 99.9% SLA; confirm x86_64 `[P]`. |
+| **Netcup VPS 2000 G12.5** | 8 / 16 GB / 256 GB SSD | **€26.92** (€30.96 incl. 19% VAT) | Explicit x86; 12-month contract; traffic included. |
+| **Hetzner CPX32** | 4 / 8 GB / 160 GB NVMe | **€30.49** HEL1 / €35.99 NBG1 | Regular Performance, newer AMD hardware; rendered page showed currently unavailable 2026-12-16. |
+| **Hetzner CPX42** | 8 / 16 GB / 320 GB NVMe | **€59.49** HEL1 / €69.99 NBG1 | Old §12 baseline plan; rendered page showed currently unavailable 2026-12-16. |
+| **Hetzner CAX11 / CAX31** (ARM) | 2/4 GB €6.49 · 8/16 GB €21.49 | ARM | **Excluded from P0**: cheaper per GB but Chrome/Rowser on ARM is not measured; only after ARM A/B (§6.1). |
+| **Operator laptop / dev box** | dev hardware | **€0 incremental** | Pilot/dev-only option; risks sleep, dynamic IP, no provider SLA, no DDoS/backup guarantee, accidental data loss — not the hosted P0 node `[P]`. |
+
+**Storage/backup and egress options (`[E]` prices 2026-12-16; arithmetic `[P]`):**
+
+| Option | Dated price | V1 fit / caveat `[P]` |
+|---|---|---|
+| OVHcloud weekly backup | **$0** included with VPS | Weekly automatic backup; page says backups exported and replicated 3× in the same data centre; still perform a restore drill — not an off-provider copy. |
+| Hetzner Storage Box BX11 | **€3.20/month** (1 TB, unlimited traffic; restic/Borg/rsync/SSH listed; no minimum contract) | Cheap EU restic target for config + encrypted imprints; BX21 5 TB €10.90 if needed. |
+| Cloudflare R2 | Free tier **10 GB-month**, 1M Class A + 10M Class B ops/month, free egress; new PAYG **$0.0185/GB-month** from 2027-01-01 (existing $0.015 until 2027-03-15); Infrequent Access $0.01/GB-month | P0 backups of config/encrypted imprints (well under 10 GB) cost **$0** on the free tier; watch the 2027 price change. |
+| Backblaze B2 | **$6.95/TB/month**; first 10 GB storage always free; free egress up to 3× stored; no min file size/duration | P0 backup set ≤10 GB ≈ **$0**; overage $0.01/GB beyond 3× egress; off-provider copy option. |
+| Hetzner Object Storage | **€6.49/month** base incl. 1 TB storage + 1 TB egress; page displays extra storage €0.0087/TB-hour and egress €1.0000/TB-hour (confirm unit at order); 64 KB minimum billable object | Overkill for P0 tiny backups; P1/P2 if S3 object features/versioning/object-lock are needed. |
+| Host traffic/egress | Hetzner 20 TB included then displayed **€1/TB**; OVH unlimited up to 1–3 Gbps; Netcup traffic included; Contabo unlimited fair-use 200 Mbit/s–1 Gbit/s | 1,000 Hunts × 8 Raptors × 15 min ≈ 0.5–2.4 TB/month (§5.4) fits the included allowances; multi-TB video/live-view or residential proxies would need re-checking. Public egress/proxy IPs still matter for anti-bot (40.1% blocked, attribution unproven) — no bypass claim. |
+| Proxies (optional) | Existing §10 dated list: Webshare datacenter $2.99/100 ($0.03/IP), static ISP $6/20 ($0.30/IP), residential $3.50/GB → $1.40/GB; IPRoyal $7.35/GB → $1.75/GB | Not in base P0 cost; add only per-Flank tests/need; residential per-site on demand. |
+
+**External agents/models and other cost lines:** Rowser hosts **no model/LLM gateway**; the
+external agent (Codex/GPT/Claude/local/BYO-key provider) runs wherever the customer chooses and
+is billed by its provider — **$0 in the Rowser V1 hosting line** `[P]`. Domain/DNS/TLS renewal
+(if a new domain is needed) is an operator gate and **not priced here**; existing domain/DNS/TLS
+costs stay outside this table. No always-on Railway/OpenCode/OpenBao/panel/Postgres/OTel line
+exists in V1.
+
+### 14.4 Delta vs old baseline and trade-offs
+
+Old §12 baseline `[E]/[P]`: Hetzner CPX42 (8/16 x86) **€59.49** HEL1 / **€69.99** NBG1 +
+CAX11 (2/4 ARM control plane) **€6.49** = **€65.98–76.48/month** excl. VAT (≈ **$70.62–81.86**
+at 1.0704; prior text quoted ≈ $71–82 at 1.0733) before proxies/backups/object storage.
+
+| Low-cost V1 option | €/mo | Delta vs €65.98 HEL baseline | Delta vs €76.48 NBG baseline | $/mo at 1.0704 | Saving vs old baseline `[P]` |
+|---|---:|---:|---:|---:|---|
+| Contabo VPS 4 (24-mo effective) | €5.76 | −€60.22 (−91.3%) | −€70.72 (−92.5%) | $6.17 | Largest list-price cut; 24-month commitment/fair-use/200 Mbit/s/oversubscription risk. |
+| **OVH VPS-2** (weekly backup incl.) | **€7.94** | **−€58.04 (−88.0%)** | **−€68.54 (−89.6%)** | **$8.50** | **Recommended P0 total-cost pick** if x86_64 confirmed; backup included. |
+| Hetzner CX33 (if in stock) | €8.99 | −€56.99 (−86.4%) | −€67.49 (−88.2%) | $9.62 | Explicit x86; hourly/no long contract; currently unavailable on access date. |
+| Netcup VPS 1000 (12-mo) | €14.50 | −€51.48 (−78.0%) | −€61.98 (−81.0%) | $15.52 | Explicit x86 EU fallback; 12-month contract; VAT 19% shown for DE. |
+| Hetzner CX43 + BX11 backup | €19.69 | −€46.29 (−70.2%) | −€56.79 (−74.3%) | $21.08 | 8/16 headroom + off-host backup; stock caveat. |
+| OVH VPS-4 (8/24) | €21.83 | −€44.15 (−66.9%) | −€54.65 (−71.5%) | $23.37 | More RAM/disk; more than P0 needs today. |
+| Netcup VPS 2000 (8/16) | €26.92 | −€39.06 (−59.2%) | −€49.56 (−64.8%) | $28.82 | More CPU/RAM/disk; P1 upgrade. |
+| Hetzner CPX32 (4/8 regular) | €30.49 | −€35.49 (−53.8%) | −€45.99 (−60.1%) | $32.64 | Newer hardware but 3.4× CX33 for same RAM; not lowest-cost. |
+
+Every candidate above is cheaper than the old CPX42+CAX11 baseline; removing the separate
+control-plane node, OpenCode/Railway/OpenBao/panel/Postgres/OTel and paid LLM gateway accounts
+for most of the reduction `[P]`.
+
+**Trade-offs to decide consciously `[P]`:**
+
+| Dimension | Low-cost P0 reality | Mitigation / when it flips |
+|---|---|---|
+| Reliability / SPOF | One host = one power/network/provider event takes the whole pilot down; stateful relay leases/audit/secret registry are largely in memory or single-host `[C]` [`../CAPACITY-AND-TRUST.md`](../CAPACITY-AND-TRUST.md) §5.6 | Backups + quick rebuild/restart; accept cold restart and document RPO/RTO for pilot; P1 adds second worker/cold standby. |
+| CPU / noisy neighbour | Cheap VPS are shared/oversubscribed (Contabo lowest port 200 Mbit/s; Hetzner cost-optimized older hardware) | Start with 4/8 x86; measure on the chosen host; upgrade to CX43/8-16 or dedicated/bare metal if p95 latency or queue suffers. |
+| Memory | 8 GB planning 15 Raptors (p95 guard) vs ~22 memory-only estimate; OOM kills Chrome if admission is loose | Admission 4–8 + cgroup `MemoryMax`/`memory.high`, `TasksMax`; 400 MB guard; never rely on OOM killer. |
+| pids cap | Shared container `pids.max=1000` caps ~6 Raptors and 8 bursts; dedicated host must set scope/host pid budget; ~153 tasks/Raptor means 8 ≈ 1,224 tasks | Raise/size pid limits and measure capacity wave before admitting >4; per-Raptor `TasksMax` ~400. |
+| Disk / `/dev/shm` | Profiles 100–300 MB each (not measured by Rowser) + Chrome runtime hundreds of MB + logs; 40–75 GB minimum is tight if profiles leak | 75–160 GB NVMe preferred; ephemeral profile quota + guaranteed cleanup; `/dev/shm` 1–2 GB; disk >85% alert. |
+| ARM | CAX11 €6.49/CAX31 €21.49 are cheaper per GB but **Rowser has not measured ARM** | Keep P0 x86; P1 ARM A/B with the same 216-session corpus + capacity waves before trusting it. |
+| Upgrade path | No resizable RAM/CPU on most VPS; moving requires rebuild/data transfer (stop relay, copy config/imprints, restore drill) | Keep config/state/imprints small and restorable; choose 8/16 if 8 GB proves tight; P1 second worker avoids downtime. |
+| Contract / price | Contabo price is 24-month effective; Netcup 12-month; OVH/Hetzner monthly/hourly with caps; VAT/region/currency differ; stock changes | Prefer monthly/hourly no-contract for pilot; re-check price/stock/VAT at order; avoid long commitment until usage is measured. |
+| Security / isolation | Single-tenant; process-per-Raptor/profile/cgroup/proxy; `execute` not OS sandbox; relay/token/2FA are operator gates; no multi-tenant auth/tenancy (C13 open) `[C]` | Bind relay loopback; access via SSH tunnel/WireGuard/VPN; firewall minimal ports; non-root + systemd sandbox; no public multi-tenant endpoint in P0; secrets via env/vault refs only. |
+| Egress / anti-bot | 40.1% blocked from one egress with unproven attribution; WebRTC bypasses HTTP proxy [C] | On-demand proxies per Flank; human handoff for CAPTCHA/2FA; never promise bypass/stealth; don't buy residential pool for P0 default. |
+| Provider backup | OVH weekly backup included but same-data-centre replicated; not off-provider/immutable | Add R2/B2 (free ≤10 GB) or BX11 €3.20 for an off-provider encrypted restic copy and test restore. |
+
+### 14.5 Cost control, reliability and minimal operations for low-cost V1
+
+- **Budget caps/alerts `[P]`:** fixed-price VPS is the default; record provider, plan, price
+  excl. VAT, VAT/region, contract term and renewal date at order. Enable the provider's
+  billing alerts and, where available, a hard spend cap; avoid metered PaaS for the fleet
+  (Railway memory $10/GB-month and egress $0.05/GB are 1–2 orders above this V1 floor, §3.3/
+  §5.4). Watch included traffic (Hetzner 20 TB then displayed €1/TB; OVH/Netcup flat; Contabo
+  fair use) and backup free tiers (R2 10 GB-month; B2 first 10 GB; overage rates in §14.3).
+  Set a single monthly hard ceiling including proxy/backup, and treat external model/API spend
+  as the customer's/provider's separate account — never a Rowser charge.
+- **Admission 4–8 + bounded queue `[C]/[P]`:** the `hunt` tool validates before spawning and
+  `PackLimits` semaphores bound concurrency ([`../MCP.md`](../MCP.md) §5,
+  [`../ARCHITECTURE.md`](../ARCHITECTURE.md) §1); enforce a bounded queue and reject a Hunt
+  before spawn when memory (~80% guard) or the pid budget would be exceeded — never rely on
+  the OOM killer. Start at **4** (measured safe); raise to **8** only after a dedicated-host
+  capacity wave measures PSS/p95/pids/failures without the shared cgroup (`CAPACITY-AND-TRUST`
+  §6 P0-2). One Raptor = one Chrome process tree ~153 tasks, so host/scope pid budgets must be
+  sized for the target admission (8 ≈ 1,224 tasks, above the old 1,000 cap).
+- **systemd / restart / healthchecks `[C]/[P]`:** use the existing user unit
+  [`../../../deploy/README.md`](../../../deploy/README.md) (`Restart=on-failure`,
+  `RestartSec=2`, `TimeoutStopSec=15`, `UMask=0077`, `NoNewPrivileges`, `ProtectSystem=strict`,
+  `PrivateTmp`, `ProtectHome=read-only`, explicit `ReadWritePaths`); add per-Raptor
+  scopes/cgroup limits (`MemoryMax`/`memory.high`, `TasksMax`, `CPUWeight`) as proposed in §8.2/
+  §9. `Type=notify`/`WatchdogSec` are **not** in the shipped unit and should only be added if
+  the relay actually implements `sd_notify`; do not claim them today. `rowser doctor [--json]`
+  is read-only and probes the relay loopback `/version` (`[C]` [`../QUICKSTART.md`](../QUICKSTART.md)
+  §3); `/health`/`/ready` endpoints remain proposals — verify before depending on them. On
+  stop/restart, drain: stop admitting, finish/checkpoint in-flight Hunts, save requested
+  imprints, terminate Chrome children after timeout; document that a cold restart loses
+  in-memory leases/tokens/audit caps and plan re-pair/restore accordingly.
+- **Structured metadata-only logs `[C]/[P]`:** relay telemetry/audit already carry only ids,
+  closed enums/outcomes/durations, never page text/tokens/secrets
+  ([`../CAPACITY-AND-TRUST.md`](../CAPACITY-AND-TRUST.md) §5.5). Keep journald size-capped/
+  rotated, avoid debug/HAR dumps in default operation, and never log secrets or vault values.
+- **Backup and restore `[P]`:** back up only what V1 needs — relay config/state (non-secret),
+  encrypted imprints if used (the imprint key lives outside the backup in env/operator
+  custody), and the deployment unit/env template without plaintext secrets. Target OVH weekly
+  backup ($0 incl.), Hetzner Storage Box BX11 (€3.20) with restic, or Cloudflare R2/B2 free
+  tier (≤10 GB, $0). Keep one off-provider copy if possible, verify encryption, **run a
+  restore drill before trusting it**, and alert on backup age >24 h.
+- **Minimal observability `[P]`:** `systemd status/journalctl`, `rowser doctor --json`, provider
+  status/uptime/DDoS notifications, disk/memory/pids checks, and a simple external probe of the
+  operator-approved endpoint if public. **No** Prometheus/Grafana/OTel/Loki/Tempo/OpenBao/panel/
+  Postgres in P0 cost. **No fake metrics:** C11/C12/C15 (slots/progress/elapsed/Flares) have no
+  endpoint today `[C]` [`../CAPACITY-AND-TRUST.md`](../CAPACITY-AND-TRUST.md) §3; show unknown
+  or nothing until a metadata-only endpoint exists.
+- **Intentionally omitted in V1 `[P]`:** multi-tenant/panel/UI (UI is spec only), HA/
+  multi-region, Kubernetes/Nomad, managed control plane, separate DB/OpenBao/Postgres, embedded
+  OpenCode/LLM gateway, CI/CEF build host, dedicated proxy pool, public unauthenticated API.
+  P1/P2 triggers below decide when each earns its cost.
+
+### 14.6 Explicit low-cost P0/P1/P2 recommendation
+
+#### P0 — low-cost V1 pilot now (operator approval required; no purchase/deploy by agent)
+
+| Item | Recommendation `[P]` | Monthly cost `[E]/[P]` |
+|---|---|---:|
+| **Host (single, x86_64)** | 4 vCPU / 8 GB RAM / ≥75 GB NVMe x86_64, **control plane + engine co-located**; preference order: **OVHcloud VPS-2 $8.50/≈€7.94** (if x86_64 confirmed; weekly backup included, unlimited traffic, 99.9% SLA) → **Hetzner CX33 €8.99** (explicit x86; if stock returns) → **Netcup VPS 1000 €14.50** (explicit x86, 12-month) → **Contabo VPS 4 €5.76** only if operator accepts 24-month/fair-use risk. Upgrade to **Hetzner CX43 €16.49** / 8–16 GB if memory/CPU measurement demands. | **€5.76–16.49** (~$6.17–17.65) |
+| **Control plane** | Co-located `rowser serve` relay + CLI/MCP on the same host; no second VPS, no OpenCode/Railway/OpenBao/panel/Postgres/OTel. | **€0 incremental** |
+| **Backup/storage** | OVH weekly backup $0 included, or R2/B2 free tier ≤10 GB $0, or Hetzner BX11 1 TB €3.20; no Hetzner Object Storage base fee unless an S3 feature is needed. | **€0–3.20** |
+| **External agent/model** | BYO Codex/GPT/Claude/local/BYO-key provider; agent connects via MCP (`rowser mcp serve`) or CLI; Rowser hosts no model. Model/token spend is on the customer's/provider's account. | **$0 Rowser line** (provider billed separately) |
+| **Admission/ops** | Systemd unit from `deploy/`, admission **4** initially (up to 8 only after dedicated-host capacity measurement), bounded queue, metadata-only journal, `rowser doctor --json`, restore drill. | **€0** (operator time) |
+| **Proxy** | None by default; add static/datacenter test pool only if needed (existing §10 prices). | **€0** default |
+| **Total P0 hosting (excl. VAT, proxies, external model/API, new domain)** | Typical preferred: **OVH VPS-2 €7.94** or **Netcup €14.50**; cheapest list price Contabo €5.76; range with 16 GB/backup up to €19.69. | **≈ €6–20/mo** (≈ **$6–21**); typical **€8–15** (~$8.50–15.52) |
+
+**Savings vs old baseline:** old CPX42+CAX11 €65.98–76.48/mo → new P0 ≈ €6–20/mo = **−€46 to
+−€71/month (−70% to −93%)**, with the big win coming from dropping the second control node,
+OpenCode/Railway/OpenBao/panel/Postgres/OTel and any LLM gateway. **Prerequisites:** operator
+approval of provider/plan/price/VAT/contract and monthly ceiling; verify x86_64 and stock at
+order; existing domain/DNS/TLS/relay-switch decisions remain operator gates; pinned Chrome for
+Testing + verified `rowser` binary; systemd deploy + firewall/loopback relay via SSH tunnel/VPN;
+external agent configured with its own provider key; backup target + restore-drill before
+relying on it. **Risks:** single-host SPOF; cheap-VPS oversubscription/port speed; pids/memory
+limits; unmeasured ARM (not used); provider price/stock/contract/VAT changes; egress/proxy
+anti-bot (40.1% blocked, attribution unproven); in-memory state loss on restart; external model
+spend and key custody outside Rowser; no public multi-tenant auth/tenancy.
+
+**Operator gates (unchanged, non-negotiable):** no purchase, provisioning, provider account,
+DNS/DNS changes, credential creation, proxy purchase, relay switch/restart of live `:19988`,
+or deploy without the operator's explicit decision; no secrets/PII in chat/log/docs; formal
+acceptance belongs to the **operator**; Rowser stays **pilot 0.0.1**; **§12-6 remains open**;
+no `//content`, no GA, no fake numbers. This section is research only.
+
+#### P1 — when traffic/reliability/security demands (triggers, not promises) `[P]`
+
+- **Triggers:** sustained queue waits or SLO misses at 4–8 concurrent; >8 concurrent or
+  streamed live-view demand; single-host downtime becomes unacceptable; multi-user/public
+  access required (C13 auth/tenancy); backup retention/off-site or restore-drill needs beyond
+  weekly/free tier; measured need for metrics/alerts.
+- **Add:** second x86 worker + queue/drain and separate control node/cold standby + documented
+  RPO/RTO; tested off-provider restic backup; minimal metrics/alerting (only real metadata
+  endpoints); authenticated TLS endpoint/reverse proxy if public; **ARM A/B** on CAX31 with the
+  same corpus/capacity tests before migrating; dedicated proxy pool per Flank if egress demands;
+  self-hosted CI runner/sccache if builds queue. Expected incremental cost: second worker/
+  control node +€6–17/mo → roughly **€15–35/mo** total, still below the old baseline. Avoid
+  K8s/Nomad until ≥2 workers and a real scheduling need.
+
+#### P2 — scale and long horizon `[P]`
+
+- Dense fleets on bare metal (AX42 64 GB €99/mo or AX102 128 GB €259/mo, §3.2) when memory
+  density beats VMs and capacity has been measured; >100 Raptors only after measurement; HA
+  control plane/multi-region only for latency/availability needs; K3s/Nomad with ≥2 workers;
+  managed multi-tenant private cloud with trust boundaries re-audited per tenant. CEF/`//content`
+  engine host only if the §12-6 triggers are evidenced and signed by the operator; no promise.
+
+**Decision summary `[P]`:** adopt the **pluggable low-cost V1** architecture and approve P0
+**single x86 host, co-located relay/engine, no OpenCode/OpenBao/panel/Postgres/OTel cost, BYO
+external agent/model via MCP/CLI, admission 4–8, small encrypted backup** at **≈ €6–20/month**
+(typical **€8–15**), pending the operator's choice of provider/plan and all gates above.
+Nothing here changes pilot 0.0.1 status, formal acceptance (operator), §12-6 openness, the
+35/36 OFF and 46/47 ON tool counts, or protocol v3.

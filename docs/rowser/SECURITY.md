@@ -133,7 +133,7 @@ With a secret filled in the tab, the in-memory registry refuses or redacts:
 | Capability enforcement not enabled in prod (relay/adapter default off) | open; operator decision/window. |
 | Adapter replay cache is in-process (window after restart within `exp`) | known risk. |
 | Per-tab registry: live `ScopedSecretRegistry` with zeroize on drop/clear and clear paths (p5-wiring `0c1df3b` + p5-residual `eb72999`) | limits: `values()` returns plaintext `String` copies (not zeroized); restart loses the registry (memory only); non-Raptor tab uses `"tab"`; G1 in [`VAULT-AUDIT.md`](VAULT-AUDIT.md) §6. |
-| OTP IMAP/webhook (P5-07) delivered crate-level (`4bccc44`) | real mailbox = human gate `handoff` (parked); IMAP TLS 993 only via injected `ImapTransport` (embedded TCP is plaintext); wiring in `request_flare`/fill = API/doc; memory cache; webhook without provider signature ([`OTP.md`](OTP.md)). |
+| OTP IMAP/webhook (P5-07) delivered crate-level (`4bccc44`); IMAP TLS 993 transport delivered (`f8-otp-tls` `0bac305`) | real mailbox = human gate `handoff` (parked); `TlsImapTransport` keeps verification always on (no insecure flag, no plaintext fallback; `TcpImapTransport` remains explicit plaintext for loopback); wiring in `request_flare`/fill = API/doc; memory cache; webhook without provider signature ([`OTP.md`](OTP.md)). |
 | OpenBao down → `VaultUnavailable` end-to-end on fake loopback (p5-openbao `1330317`) | resolver **opt-in**, not installed by default; no real OpenBao/TLS; transient `String` copy in `read_kv_text`; static bindings without reload. |
 | Screenshot/recording/HITL crops protect only revealed password, not filled `type=text` field | pixels are not redacted by design. |
 | `demonstrate` redacts only `type=password` | use only when there is no secret in other fields. |
@@ -149,7 +149,7 @@ With a secret filled in the tab, the in-memory registry refuses or redacts:
 | SoM latency: up to 80 sequential `DOM.getBoxModel` per call | p95 not measured; viewport PNG/main frame only, fixed cap 80 ([`SOM.md`](SOM.md)). |
 | Backpressure (RA-STREAM): applied in bounded CDP/stats; RA-STREAM-05 **closed by M2** (`p8-bounds-channels`, 2026-12-16: `browse-bidi` capture/transport, `browse-script` host and relay handshake are bounded with drop counters); RA-STREAM-07 **applied** (`StreamMetrics` with drop/coalesce counters, never silent) | RA-STREAM-01/02/03/04/06 in `f4312f1`; RA-STREAM-05/07 in `1f7f178`; residual M2 fix in `p8-bounds-channels`. |
 | P6-01 tells measured, **mitigation not applied** | Baseline 1 host Chrome 159 (`e87932d`): `navigator.webdriver=true`, UA `HeadlessChrome`, `screen` 800×600, WebGL unavailable are tells; Flank mitigates only part (UA/TZ/locale). Phase 6 corpus of **216 sessions** (`229ff04`): **40.1% blocked**, but **no tell discriminates** ok×blocked (same tells in 202/202) and single egress does not separate IP reputation — no tell mitigation was applied based on that. No override/mitigation flag was applied — see [`P6-01-HEADLESS-TELLS.md`](research/P6-01-HEADLESS-TELLS.md), [`P6-01-CORPUS.md`](research/P6-01-CORPUS.md) and [`P6-ENGINE.md`](research/P6-ENGINE.md). |
-| Phase 6 engines (CEF/`cxx`) — **nothing in production** | CEF prebuilt `156.0.35+…8078.149` only evaluated/measured (`fa6a375`): index SHA1 matches, but **no verified signature** and **no binary executed** — not a production dependency nor a new surface. `engine/**` scaffold (P6-04) has `unsafe` only in `rowser-ffi` with a safety comment; crate `rowser-engine` (P6-05) is `#![deny(unsafe_code)]` and `ContentEngine::launch` **fails closed** without a bridge. No new path touches a secret: corpus without login/without captcha solving, no live relay/operator browser/OpenBao in the lanes. Detail in [`P6-ENGINE.md`](research/P6-ENGINE.md) §8. |
+| Phase 6 engines (CEF/`cxx`) — **nothing in production** | CEF prebuilt `156.0.35+…8078.149` evaluated/measured (`fa6a375`) and executed in a **runtime spike** (2026-12-16, `f8-cef-host` `655dff6`: headless host speaking HostOp JSONL v1 driven through `ContentEngine`/`HostBackend`; AX `Unsupported`; one fixture page, no soak/bench/security review): index SHA1 matches but there is **no verified signature**, no production engine and no browser parity — not a production dependency nor a new surface. `engine/**` scaffold (P6-04) has `unsafe` only in `rowser-ffi` with a safety comment; crate `rowser-engine` (P6-05) is `#![deny(unsafe_code)]` and `ContentEngine::launch` **fails closed** without a host. No new path touches a secret: corpus without login/without captcha solving, no live relay/operator browser/OpenBao in the lanes. Detail in [`P6-ENGINE.md`](research/P6-ENGINE.md) §8 and [`CEF-RUNTIME-SPIKE.md`](research/CEF-RUNTIME-SPIKE.md). |
 
 ## 7. Rowser profile tools
 
@@ -212,7 +212,8 @@ as they were** — the new tools enable none of that on their own. The real E2E
 - **OTP (P5-07) is a library, not a new tool:** `rowser-vault/src/otp/` resolves
   code from HTTP webhook/IMAP before Flare (`resolve_before_flare`) with
   closed errors and zeroizing `OtpCode`; the mailbox credential is `vault://`/`SecretValue`
-  and the real mailbox is a human gate `handoff` (parked). The wiring in
+  and the real mailbox is a human gate `handoff` (parked). IMAP implicit TLS 993 is
+  available via `TlsImapTransport` (2026-12-16, verification always on). The wiring in
   `request_flare`/fill is still API/doc ([`OTP.md`](OTP.md)).
 - **`OpenBaoSecretResolver` is opt-in:** it does not change the production default (HTTP panel
   resolver) nor the tool surface; when installed, it refuses refs/origins
@@ -324,7 +325,7 @@ as they were** — the new tools enable none of that on their own. The real E2E
   cursor without dispatch; explicit touch with emulation; metrics metadata only (no payload).
 - **Limits/residues:** the real `FactorBackend` in the flow and `apply` are delivered with limits
   (automatic path e2e with profile ON not exercised; pre-checks conservative); durable replay is
-  opt-in by env; OTP TLS/mailbox, UI/client (coalescedEvents/cursor render) and journal downgrade
+  opt-in by env; OTP mailbox, UI/client (coalescedEvents/cursor render) and journal downgrade
   v2→v1 with active flow remain P1/P2; rollback = legacy profile (35/36; `human_control`/`vault_totp` disappear).
 
 ### 8.2 Audit and logs

@@ -15,6 +15,13 @@
 > Limitation: JPEG presentation source — soft edges at large sizes, detail is lost
 > at 16 px; a vector/standalone high-resolution version must come from the brand owner before
 > print/large-format use. Official palette unchanged (D-VD1).
+>
+> **2026-12-16 update (`f8-brand-icon`):** the V1 swarm PNG derivatives (16–512, maskable,
+> tile-dark) were regenerated from the same crop with supersampled cleanup (no redraw, no
+> letters, same palette) and saved to Drive `drive:rowser/brand/swarm-icons-f8-20261216/` via
+> the backup-drive rclone (the browser Drive and Gemini were signed out). The vector or
+> high-resolution standalone of the swarm symbol remains an operator/brand-owner gate, and the
+> raster source limit above is unchanged.
 
 ## Assets
 

@@ -2,8 +2,8 @@
 
 > **Status:** measured-state note, documentation only. Rowser is **pilot 0.0.1** (initial
 > version, in evolution, to be tested); this is **not GA** and not a formal acceptance.
-> Formal acceptance belongs to the **operator**. **§12-6 is not closed** (no `//content`/CEF
-> runtime executed) — see [`P6-ENGINE.md`](research/P6-ENGINE.md) and [`V1-CONSOLIDATION.md`](history/V1-CONSOLIDATION.md).
+> Formal acceptance belongs to the **operator**. **§12-6 is not closed** (no `//content`
+> runtime; the 2026-12-16 CEF runtime spike is not a production engine) — see [`P6-ENGINE.md`](research/P6-ENGINE.md) and [`V1-CONSOLIDATION.md`](history/V1-CONSOLIDATION.md).
 >
 > Unless noted, capacity numbers were measured on **one shared x86_64 host** (Chrome for
 > Testing 159, Linux, `--no-sandbox`, `--disable-gpu`) running inside a shared container
@@ -33,9 +33,9 @@ A Raptor is one headless Chromium process tree with its own temporary profile.
 
 | Bound | Value | Reading |
 |---|---|---|
-| **Safely measured concurrently** | **4 Raptors** | `[C]` the wave of 8 burst the shared pid cgroup; 4 is the measured safe ceiling. |
-| Practical ceiling by the shared pid cgroup | **~6 Raptors** | `[C]` `pids.max=1000` ÷ ~153 tasks/Raptor; fewer if other lanes run Chrome. |
-| Capacity by memory, 8 GB budget | **22 Raptors** | `[C]` [`P6-01-CORPUS.md`](research/P6-01-CORPUS.md) §5. |
+| **Safely measured concurrently** | **4 Raptors** | `[C]` the 2026-12-16 real-Chrome bench completed waves 1 and 4 cleanly (1/1 and 4/4; PSS wave peak 351,662 / 975,937 KB; per-Raptor p50 221,578 / 134,914 KB, p95 351,662 / 282,523 KB; fds 443 / 1,934; zombies 0; 0 leftovers); 4 remains the measured safe ceiling. |
+| Arithmetic ceiling by the shared pid cgroup | **~6 Raptors** | `[C]` `pids.max=1000` ÷ ~153 tasks/Raptor; **not a capacity number** — wave 6 actually failed (2/6) at sampled `pids.current` 957/1000 (Chrome `failed to spawn thread ... Resource temporarily unavailable`; 3 transient zombies reaped; 0 leftovers), reproduced in an earlier run (1/6). Fewer if other lanes run Chrome. |
+| Capacity by memory, 8 GB budget | **22 Raptors** | `[C]` [`P6-01-CORPUS.md`](research/P6-01-CORPUS.md) §5 (memory-only estimate); planning with a 400 MB/Raptor p95 guard + 2 GB reserve gives **15** ([`RESEARCH-INFRA-HOSTING.md`](research/RESEARCH-INFRA-HOSTING.md) §14). |
 | Capacity at 25% of available memory (~30 GB of 121,624 MB available) | **81 Raptors** | `[C]` same. |
 | **>100 Raptors/host** | **Not demonstrated** | `[C]` never reached; the pid cap prevents measuring it here. |
 
@@ -43,14 +43,18 @@ The practical limit in this container is **not memory**: it is the shared pid cg
 host without that cap, memory would allow ~22 Raptors under an 8 GB budget and ~81 at 25% of
 available memory `[C]`. Neither number was run to completion, and neither is a product
 claim. The 8-Raptor burst failed with `fork: Resource temporarily unavailable` in Chrome's
-crashpad `[C]` (`P6-01-CORPUS.md` §5).
+crashpad `[C]` (`P6-01-CORPUS.md` §5), and the dedicated wave-6 attempt failed the same way.
+The relay `hunt` now refuses overload with a typed error before spawning any Raptor
+(weighted admission + bounded queue; `OPENCODE_BROWSER_HUNT_MAX_RAPTORS`,
+`OPENCODE_BROWSER_HUNT_MAX_INFLIGHT`, `OPENCODE_BROWSER_HUNT_MAX_QUEUE`, clamped 1–8 / 1–8 /
+0–8, defaults 8/8/8; [`CAPACITY-ADMISSION.md`](research/CAPACITY-ADMISSION.md) §4.1).
 
 ### 1.3 Latency and throughput under the same host
 
 | Metric | Value | Source / caveat |
 |---|---|---|
 | AX end-to-end p95, 5k nodes | **375 ms** O2 / **613 ms** debug; final Phase 3 gate re-run **462 ms** (p50 381 / max 492, n=30) | `[C]` [`PERCEPTION.md`](PERCEPTION.md)-related gate in [`ROADMAP.md`](ROADMAP.md) §12 |
-| AX e2e p95 under contention | attempt 1 **FAIL 518.75 ms**, attempt 2 **PASS 481 ms** (loadavg ~30) | `[C]` finding M3, [`V1-BACKLOG.md`](V1-BACKLOG.md) §1 |
+| AX e2e p95 under contention | dedicated isolated run 2026-12-16 @ `9f14af6`: debug p95 **741 / 674 / 868 ms** (3 sequential runs; p50 600 / 583 / 619) — all pass the debug budget (<1000 ms), **none below the 500 ms O2 budget**; historical release attempts 518.75 ms FAIL / 481 ms PASS (loadavg ~30) | `[C]` finding M3 (**still open**), [`V1-BACKLOG.md`](V1-BACKLOG.md) §1 |
 | AX prune CPU p95, 5k | 5.20 ms (no regression vs baseline) | `[C]` [`V1-CONSOLIDATION.md`](history/V1-CONSOLIDATION.md) §4.1 |
 | Token reduction, 12-page corpus | median **92.30%** (`o200k`, provisional target) | `[C]` [`P6-01-CORPUS.md`](research/P6-01-CORPUS.md) neighbours; [`V1-CONSOLIDATION.md`](history/V1-CONSOLIDATION.md) §1 |
 | HumanControl input→paint p95 | **66.9 ms** in the stress lane (gate ≤250 ms); 54–71 ms in three earlier rounds | `[C]` [`V1-CONSOLIDATION.md`](history/V1-CONSOLIDATION.md) §4.1; [`ARCHITECTURE.md`](ARCHITECTURE.md) §5 |
@@ -58,8 +62,10 @@ crashpad `[C]` (`P6-01-CORPUS.md` §5).
 | 1 h soak (Phase 1 harness) | requested 3600 s, elapsed 3600.16957 s; RSS slope −0.1 kB/s; fds 10→10; threads 6→6; zombies 0→0; 7 passed / 0 failed | `[C]` [`ROADMAP.md`](ROADMAP.md) §12 Phase 1 — **not re-run** in the Phase 7 stress lane. |
 | MCP surface | 35/36 tools OFF, 46/47 ON (Labs off/on), protocol v3 intact | `[C]` [`V1-CONSOLIDATION.md`](history/V1-CONSOLIDATION.md) §5 |
 
-A performance number is only valid with its environment named. The same AX test flipped
-between FAIL and PASS on the same host depending on neighbouring load `[C]` (M3).
+A performance number is only valid with its environment named: the same AX test flipped
+between FAIL and PASS on the same host depending on neighbouring load `[C]` (M3), and the
+dedicated 2026-12-16 runs under loadavg 21–32 produced only debug numbers, so no 500 ms pass is
+claimed.
 
 ### 1.4 Why these numbers are not a product promise
 
@@ -162,6 +168,20 @@ and startup, not CPU), 0.5–1.5 vCPU for a streamed Raptor from earlier interna
 
 ### 4.2 Pilot deployment
 
+> **Superseded for V1 cost (2026-12-16, operator directive; lane `f8-infra-lowcost`):** Rowser
+> is a pluggable control plane/engine consumed by external agents and models
+> (Codex/GPT/Claude/local/BYO key) via MCP/CLI/API/adapters; V1 does **not** embed OpenCode and
+> provisions no OpenCode server/DB/volume, OpenBao, panel, Postgres or OTel. The recommended P0
+> is **one scoped x86 host 4/8 GB** (≤8/16) with the relay co-located, admission 4–8 + bounded
+> queue, a BYO external agent and €0–3.20 encrypted backup: **≈ €6–20/month excl. VAT**
+> (typical €8–15) instead of the CPX42+CAX11 baseline below (€65.98–76.48), saving
+> ≈ €46–71/month. Dated prices, trade-offs and P1/P2 triggers:
+> [`RESEARCH-INFRA-HOSTING.md`](research/RESEARCH-INFRA-HOSTING.md) §14 and
+> [`LOW-COST-V1.md`](research/LOW-COST-V1.md). **No purchase or provisioning was done**;
+> provider/plan and the monthly ceiling are operator gates.
+
+Historical baseline (pre-2026-12-16 research; kept for comparison):
+
 | Item | Price | Source |
 |---|---|---|
 | Worker: Hetzner **CPX42** (8 vCPU / 16 GB / 320 GB, x86_64) | **€59.49/month** HEL1 · €69.99 NBG1 | `[E]` vendor list price 2026-12-16 |
@@ -180,14 +200,14 @@ Planning arithmetic `[P]` ([`RESEARCH-INFRA-HOSTING.md`](research/RESEARCH-INFRA
 - By CPU for active headless browsing: `floor(8 × 0.8 / 0.3)` ≈ **21**.
 - By CPU for streamed live view: `floor(8 × 0.8 / 1.0)` ≈ **6**.
 
-**35** is a planning number, not a measurement; a heavy page can exceed 400 MB. **Admission on
-the pilot worker should be 4–8 concurrent Raptors**: 4 is the measured safe ceiling, 8
-requires a real pids budget and a dedicated host measurement. A bounded queue, not the OOM
-killer, must reject a Hunt.
+**35** is a planning number, not a measurement; a heavy page can exceed 400 MB. **Admission is
+4–8 concurrent Raptors** (implemented as a bounded admission gate in the relay): 4 is the
+measured safe ceiling, 8 requires a real pids budget and a dedicated-host measurement. A
+bounded queue, not the OOM killer, must reject a Hunt.
 
 ### 4.4 Cost per Raptor and per Hunt
 
-`[P]` arithmetic on `[E]` prices:
+`[P]` arithmetic on `[E]` prices (node-class comparison; for V1 cost see the low-cost P0 in §4.2):
 
 | Node | €/Raptor-month (memory column) |
 |---|---:|
@@ -267,7 +287,7 @@ exists**: the human resolves, Rowser relays crop + input.
 | Replay caches | In memory by default; durable metadata-only store opt-in by env (`OPENCODE_BROWSER_TOTP_REPLAY_PATH`/`OPENCODE_BROWSER_OTP_REPLAY_PATH`), not wired to the relay by default. |
 | Imprint key | Environment variable only; no KMS/rotation; no real IndexedDB. |
 | OpenBao | Resolver opt-in; real OpenBao/TLS not measured; no env/plaintext fallback. |
-| OTP mailbox | Crate-level; the real mailbox is a human `handoff`. |
+| OTP mailbox | IMAP TLS 993 transport delivered 2026-12-16 (`TlsImapTransport`, verification always on); the real mailbox is a human `handoff` and the relay wiring is not done. |
 | Extension path | Debugger infobar visible; enterprise policy can block `chrome.debugger`. |
 | MCP client | Receives page content; it is not a trusted display. |
 | Flare transport | WS loopback/JPEG; WebRTC/QUIC not started; UI is spec. |
@@ -305,8 +325,8 @@ item has an observable acceptance; none of them is promised as delivered.
 | # | Goal | Experiment | Acceptance evidence |
 |---|---|---|---|
 | P0-1 | **Attribute the P6-01 block rate (controlled egress)** | Re-run the same 216-session corpus from a clean proxy + fresh profile vs the current egress, same Chrome/config. | Per-tell and per-site comparison published; the block is attributed to tells or to reputation, or explicitly declared undecidable. No stealth claim in either direction. Feeds §12-6 trigger 2 only with attribution. |
-| P0-2 | **Measure real capacity and admission** | Capacity waves on a dedicated host without the shared pid cap: 1, 2, 4, 8, 16, 32… until the memory or pids limit; record PSS p50/p95, startup, pids/Raptor, failures. | A published table and an admission formula (`memory`, `pids`, queue). Replaces "4 safe / ~6 / 22 / 81" with measured limits for that host. >100 only if measured. |
-| P0-3 | **CEF runtime spike** | Run the pinned prebuilt CEF `156.0.35+…8078.149` in a minimal host and drive one page through `ContentEngine` (load, JS, AX snapshot, act). | Either a working CEF host with measured startup/RSS/AX/parity, or a documented blocker. Updates the item-by-item §12-6 table; it does **not** by itself promise `//content`. |
+| P0-2 | **Measure real capacity and admission** | Capacity waves on a dedicated host without the shared pid cap: 1, 2, 4, 8, 16, 32… until the memory or pids limit; record PSS p50/p95, startup, pids/Raptor, failures. | **PARTIAL 2026-12-16** ([`CAPACITY-ADMISSION.md`](research/CAPACITY-ADMISSION.md)): admission implemented (weighted gate + bounded queue, env-clamped) and waves 1/4/6 measured on the shared host (4 clean and safe; wave 6 partial failure at the pid cap, not a number). A dedicated host without the shared pid cap is still due; replaces "4 safe / ~6 / 22 / 81" only when measured there. >100 only if measured. |
+| P0-3 | **CEF runtime spike** | Run the pinned prebuilt CEF `156.0.35+…8078.149` in a minimal host and drive one page through `ContentEngine` (load, JS, AX snapshot, act). | **DELIVERED with limits 2026-12-16** ([`CEF-RUNTIME-SPIKE.md`](research/CEF-RUNTIME-SPIKE.md)): minimal C++ CEF host headless without X11 speaking HostOp JSONL v1, driven through `ContentEngine`/`HostBackend`; handshake 93 ms, navigate 43 ms, smoke 737 ms; open/read/fill/click/close real, **AX honestly `Unsupported`**, no parity measurement. §12-6 remains open; no `//content` promise. |
 | P0-4 | **Rowser profile default ON + daemon/doctor** | **DELIVERED 2026-12-16** (`p9-rowser-profile`, `p9-daemon-doctor`): `rowser` profile ON, legacy OFF, overrides `--profile`/`ROWSER_PROFILE`/boolean envs; read-only `rowser doctor [--json]` + `deploy/` artifacts. | Counts per profile preserved (35/36 legacy and 46/47 Rowser), tests for both profiles, one-env rollback, doctor metadata with zero writes. Relay `:19988` untouched; live switch = operator gate. |
 | P0-5 | **Documentation canon** | One current truth per canonical doc; dated history moved to an index under `docs/rowser/history/`; no session-scratch paths or superseded truths. | Link check passes; claims scan finds no `//content`/GA/stealth/fake-number claim; no superseded truth in the same document. |
 

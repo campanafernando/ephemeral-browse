@@ -5,7 +5,8 @@
 //! over fresh Raptors built by an injectable [`RaptorFactory`]:
 //! bounded concurrency via a supervised `JoinSet`, separate semaphores
 //! for Raptor processes / browser contexts / in-flight CDP commands
-//! ([`PackLimiters`], RAII permits), `CollectAll` or `FailFast` modes, a
+//! ([`PackLimiters`], RAII permits), bounded admission with a typed
+//! refusal ([`AdmissionController`]), `CollectAll` or `FailFast` modes, a
 //! global timeout that cancels without orphaning Raptors, and a token
 //! tree hunt -> raptor -> task (`rowser_raptor::CancellationToken`).
 //!
@@ -16,6 +17,7 @@
 
 #![deny(unsafe_code)]
 
+pub mod admission;
 #[cfg(feature = "fail")]
 pub mod failpoints;
 pub mod hunt;
@@ -23,6 +25,7 @@ pub mod limits;
 pub mod scheduler;
 pub mod telemetry;
 
+pub use admission::{AdmissionController, AdmissionError, AdmissionLimits, AdmissionPermit, AdmissionSnapshot};
 #[cfg(feature = "fail")]
 pub use failpoints::{FailpointRegistry, ReplacementPolicy, SupervisedReport, run_supervised};
 

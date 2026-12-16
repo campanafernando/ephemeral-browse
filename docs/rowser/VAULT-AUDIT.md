@@ -173,7 +173,8 @@ below; G1 closed with limits in §6):
   order, `resolve_before_flare(hook)` calling Flare **only 1×** on failure,
   `OtpCode` zeroizing without `Display`/`Clone`, single-use cache per truncated
   digest (never the code), HTTP webhook (body ≤256 KiB zeroized,
-  redirect off) and IMAP over injectable `ImapTransport`, closed errors without
+  redirect off) and IMAP over injectable `ImapTransport` (implicit TLS 993
+  transport `TlsImapTransport` delivered 2026-12-16, `f8-otp-tls` `0bac305`), closed errors without
   URL/credential/body/code. Proof: `otp_imap` 6, `otp_resolve` 5,
   `otp_webhook` 6, `rowser-vault` 89/0, F/G1 0 (report `p5-otp-report.md`).
   **Real mailbox = human gate `handoff` (parked)**; wiring in
@@ -295,17 +296,20 @@ closed (formal operator acceptance pending).
   the JSON/URL forms on the live path (proven in `vault_wiring`); non-UTF-8
   values remain impossible in the core text registry (`&str`).
 - **G7:** P5-08 parked (§4); P5-07 crate-level with real mailbox parked
-  (`handoff`); OpenBao resolver opt-in, no real OpenBao/TLS measured; P6-03
-  untouched; Phase 5 **not** declared closed (§12-5 measured technically with
+  (`handoff`); OpenBao resolver opt-in, no real OpenBao/TLS measured; P6-03 is a
+  recorded operator directive for Phase 6 (a CEF runtime spike ran 2026-12-16,
+  §12-6 still open); Phase 5 **not** declared closed (§12-5 measured technically with
   reservations; formal acceptance = operator).
 
 ## 7. Next step
 
 What remains depends on the operator or future integration, not this lane: (1)
 operator decision on P5-08 (`proxyRef` fail-closed); (2) real mailbox
-credential for P5-07 via `handoff` + TLS adapter via `ImapTransport`; (3)
+credential for P5-07 via `handoff` (the IMAP TLS 993 adapter is delivered; public-server
+trust and webhook signature remain); (3)
 install `OpenBaoSecretResolver` at an explicit wiring point (default remains
 the panel) and smoke with real OpenBao (token only via vault/`fill_secret`);
 (4) OTP wiring in `request_flare`/fill when there is a product decision.
 The isolated final gate of the phase stays in the §5/orchestrator slot; no formal
-acceptance is declared here and Phase 6 does not start (P6-03 untouched).
+acceptance is declared here. Phase 6 runs only under the recorded P6-03 operator directive
+(a CEF runtime spike ran 2026-12-16; §12-6 remains open).

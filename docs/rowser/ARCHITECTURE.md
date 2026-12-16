@@ -78,7 +78,7 @@ agent (MCP stdio) ──► rowser mcp (stdio) ──HTTP──► rowser serve 
 | 2 Raptor isolation & Imprint | Tabs in the same profile via `chrome.debugger`; no cookie/storage isolation | No isolated Raptor, no state snapshot/restore | `Target.createBrowserContext` (or process per identity), `Storage.*` + localStorage JS; IndexedDB custom dump/profile | `StoragePartition`, native CoW serialize/hydrate |
 | 3 C++↔Rust bridge | Extension protocol v3 + WS; `browse-cdp`; `backendNodeId` internal only | No `cxx::bridge`/lock-free callbacks | CDP/BiDi adapters; expose `backendNodeId` as a stable ref in the AX snapshot | Bidirectional bridge + native callbacks |
 | 4 Perception | Compact DOM/aria `snapshot`; `Accessibility.getFullAXTree` allowed but unused | No filtered AXTree with bounds/IDs, no SoM, no token measurement | Implement `ax_snapshot` in `browse-page` via CDP AXTree + `DOM.getBoxModel` | `ui::AXTreeUpdate` filtered in Rust in-process |
-| 5 Zero-trust vault | `fill_secret`, HMAC capability, HTTP/OpenBao resolver, lease, zeroize in the core | OTP IMAP/webhook delivered in the crate (P5-07, real mailbox = `handoff`, not wired into Flare); TOTP in the Rowser profile (`vault_totp`); capability default off; injection via CDP/JS | Current resolver/capability + `rowser-vault` with TOTP RFC 6238/OTP IMAP/webhook ([`OTP.md`](OTP.md)) | `RenderWidgetHost` native channel |
+| 5 Zero-trust vault | `fill_secret`, HMAC capability, HTTP/OpenBao resolver, lease, zeroize in the core | OTP IMAP/webhook delivered in the crate (P5-07, IMAP TLS 993 transport 2026-12-16, real mailbox = `handoff`, not wired into Flare); TOTP in the Rowser profile (`vault_totp`); capability default off; injection via CDP/JS | Current resolver/capability + `rowser-vault` with TOTP RFC 6238/OTP IMAP/webhook ([`OTP.md`](OTP.md)) | `RenderWidgetHost` native channel |
 | 6 Flare | Per-tab `handoff`, `hitl` (rect/crop/click), `demonstrate`, stream + single-use token | No WebRTC/QUIC, no `PausedForHuman`, no per-Raptor tunnel | Per-tab/Raptor pause + current transport; evolve the stream | Native E2E framebuffer/input |
 
 ## 3. Decisions already made (do not reopen)
@@ -93,6 +93,11 @@ agent (MCP stdio) ──► rowser mcp (stdio) ──HTTP──► rowser serve 
    dedicated user-data-dir). Do not promise partition CoW without a fork.
 5. Future hosting: Hetzner CAX11 + CPX42 ≈ US$ 81/month (control on CAX11, Rowser on CPX42);
    fallback exe.dev US$ 35–75 or Netcup ≈ US$ 38. Railway will be abandoned; nothing new on Railway.
+   **Cost baseline superseded 2026-12-16** (operator directive): low-cost pluggable V1 ≈ €6–20/month
+   on one scoped x86 host with the relay co-located, without embedding OpenCode or paying for the
+   dev stack — see [`CAPACITY-AND-TRUST.md`](CAPACITY-AND-TRUST.md) §4.2,
+   [`RESEARCH-INFRA-HOSTING.md`](research/RESEARCH-INFRA-HOSTING.md) §14 and
+   [`LOW-COST-V1.md`](research/LOW-COST-V1.md). The Railway-abandonment decision stands.
 6. Telegram leaves the priority list: `bot-gateway` frozen; do not evolve.
 7. Live relay (`/root/.local/bin/ephemeral-browse`, port 19988) and extension are not touched in Phase 0.
 8. **Human control is a native actor of the engine** (operator decision, 2026-12-15, ADDENDUM §7.2):
@@ -141,13 +146,17 @@ Proof of concept in `rust/crates/browse-cdp/tests/browser_context.rs` (2 tests, 
 |---|---|---|
 | (1) Production requirement impossible via CDP/headless after ≥1 cycle attempted with evidence | No lane measured an impossible requirement on the current CDP path | **Not proven** |
 | (2a) >30% of sessions blocked **by** CDP/headless tells | Corpus of 216 sessions: **40.1% blocked** (121 ok × 81 blocked, 0 inconclusive); tells (`webdriver`, headless UA, 800×600 screen, WebGL absent) in 202/202, **equal in ok and blocked**; single egress, no clean proxy | Number exceeded, **attribution not proven ⇒ trigger undefined**, not satisfied ([`P6-01-CORPUS.md`](research/P6-01-CORPUS.md)) |
-| (2b) >100 Raptors/host unreachable within budget | By memory: 22 (8 GB) / 81 (25% of available); practical ceiling of the shared cgroup `pids.max=1000` ~6, measured safe maximum 4 (wave of 8 blew the cgroup) | **Not demonstrated** on this host |
+| (2b) >100 Raptors/host unreachable within budget | By memory: 22 (8 GB) / 81 (25% of available); shared cgroup `pids.max=1000`: measured safe maximum 4, wave 6 failed at `pids.current` 957/1000 (2026-12-16), so ~6 is arithmetic only (wave of 8 also blew the cgroup) | **Not demonstrated** on this host |
 | (3) ≥1 senior C++/Chromium + build/QA for ≥2 quarters approved | No evidence in the Wave 1 lanes (the P6-03 directive is a go to execute the phase, not staffing evidence) | **Not evidenced** — do not invent |
 
 Beyond the triggers, §12-6 also requires honest CEF/bridge/parity/rollback:
 **CEF evaluated with numbers and recommended, not superseded** (letter
 of the criterion not met; prebuilt `156.0.35+…8078.149` measured, wrapper
-179/179 in 19.0 s, **no CEF binary executed**); `cxx` bridge
+179/179 in 19.0 s, and a **CEF runtime spike executed 2026-12-16**
+(`f8-cef-host`, [`CEF-RUNTIME-SPIKE.md`](research/CEF-RUNTIME-SPIKE.md)): a minimal C++ host
+speaking HostOp JSONL v1, driven through `ContentEngine`/`HostBackend`, AX honestly
+`Unsupported` — still **no production engine and no browser parity**; the operator
+decision/amendment on "CEF evaluated and passed over" is pending); `cxx` bridge
 hello-world **standalone 5/5** without a Chromium tree (P6-04, re-measured 5/5
 by `p6-05b` **without** linking to the workspace, Path B CEF recommended);
 `ContentEngine` over a **host process** via closed JSONL v1 (`HostBackend`,
@@ -292,7 +301,7 @@ Source of truth: [`INTEGRATION.md`](INTEGRATION.md). Summary of the real state:
 | Phase 3 (prototype + integration) | AXTree proven in prototype (−90% on the fixture, `ea7337c`); **`ax_snapshot` integrated** (`compact`/`aria`/`ax`, without `value` or textual value descendants) and **`act` integrated** by `ref`/`backendNodeId` with `DOM.describeNode` recheck (no name/id CSS, no JS/`secret_ref`, text never echoed); OOPIF outside the main session; real E2E covers canary and action. **§12-3 measured (2026-12-15):** 12-page corpus median 92.30% o200k (`2a20502`), round-trip 58/58 (`67d0eb5`), p95 5k 375 ms O2/613 ms debug + caps (`a269f65`), `mode:"aria"` byte-identical, OOPIF measured limitation, SoM `screenshot{som:true}` with B10 (`30a189a`) — consolidated in [`PERCEPTION.md`](PERCEPTION.md) |
 | Phase 4 (prototype + integration) | Crate `rowser-flare` proven (token + 3-Raptor pause); **integrated @ `8304a9c`:** `request_flare` unified into `HumanControl` (`FlareActor`), integrated audit, durable reaper, B10 in the stream and `protocol_send` gate in dispatch ([`FLARE-AUDIT-TUNNEL.md`](FLARE-AUDIT-TUNNEL.md) §8); **p4-core @ `00ddb3e`:** driver/`check_lease` gate (nested `execute`), single-use token renewal on expired `Paused` (`view:"renewed"`/`token_renewed`) and track reconciliation; **p4-acceptance @ `b19010c`:** 4 formal §12-4 tests (Hunt of 3 real Chrome, token replay/expired/origin, tunnel, audit) green. WebRTC/QUIC **not started**; **phase not declared closed** (criteria technically measured, formal acceptance = operator) |
 | Phase 5 (prototype + integration) | Crate `rowser-vault` proven (RFC 6238 vectors); integrated as a lib; **`vault_fill` delegates `fill_secret` (with mirrored `outputSchema`, LA-P0-01), `vault_totp` fills a TOTP code (6/30/SHA-1) and `flank.proxyRef` resolves a proxy credential in the Rowser profile**; **p5-wiring @ `0c1df3b`:** `ScopedSecretRegistry` zeroize/quotas/shapes/B10 live and `VaultAuditRecord` emitted in dispatch with ids/`tab_hash` without value; **p5-residual `eb72999`:** G1-a/b/c and G2-a/b/c closed with limits (real Raptor/clear paths, `jti_hash`, provenance, `execute` audit, structural reason); **p5-otp `4bccc44`:** OTP IMAP/webhook crate-level (mailbox = `handoff`); **p5-openbao `1330317`:** `VaultUnavailable` end to end on a fake (opt-in resolver). §12-5 technically measured with caveats, formal acceptance = operator ([`VAULT-AUDIT.md`](VAULT-AUDIT.md)); phase **not** declared closed (P5-07 mailbox/P5-08 parked) |
-| Phase 6 | **Active by recorded operator directive (P6-03, 2026-12-15); Wave 1 @ `b6398f3` + `p6-05b` integrated @ `2716885`** — P6-01 corpus 216 sessions/40.1% blocked without proven attribution to tells and pid ceiling ~6 (memory 22–81); P6-02 CEF prebuilt measured and **recommended** (not superseded, no runtime); P6-04 scaffold `engine/**` + `cxx` hello-world bridge 5/5 standalone **without** Chromium build (re-measured 5/5 by `p6-05b`, not linked); P6-05 `trait Engine`+`CdpEngine`+seam (17 tests); **`p6-05b`**: `ContentEngine` over JSONL host process (`HostBackend`, crate 26 tests) with **contract parity and rollback proven over a host double** — no real CEF/Chromium host. **§12-6 not closed** (triggers 1/2/3 without complete evidence) — see [`P6-ENGINE.md`](research/P6-ENGINE.md) |
+| Phase 6 | **Active by recorded operator directive (P6-03, 2026-12-15); Wave 1 @ `b6398f3` + `p6-05b` integrated @ `2716885`** — P6-01 corpus 216 sessions/40.1% blocked without proven attribution to tells and pid arithmetic ~6 that wave 6 did not meet (memory 22–81); P6-02 CEF prebuilt measured and **recommended** (not superseded), and a **CEF runtime spike executed 2026-12-16** with AX unsupported (no production engine, no parity); P6-04 scaffold `engine/**` + `cxx` hello-world bridge 5/5 standalone **without** Chromium build (re-measured 5/5 by `p6-05b`, not linked); P6-05 `trait Engine`+`CdpEngine`+seam (17 tests); **`p6-05b`**: `ContentEngine` over JSONL host process (`HostBackend`, crate 26 tests) with **contract parity and rollback proven over a host double** — no real CEF/Chromium host. **§12-6 not closed** (triggers 1/2/3 without complete evidence) — see [`P6-ENGINE.md`](research/P6-ENGINE.md) and [`CEF-RUNTIME-SPIKE.md`](research/CEF-RUNTIME-SPIKE.md) |
 
 Evidence: `browse-cdp/tests/raptor.rs` (6 tests, real Chrome, driver level) +
 `browse-cdp/tests/flank_hardening.rs` (5 tests, real Chrome) +
@@ -304,9 +313,11 @@ tests of crates `rowser-vault`/`rowser-flare`/`rowser-raptor`/`rowser-pack`
 multi-context pool (discarded by the P1-11 measurement), real IndexedDB (today
 `PartialCapture`), imprint persistence **without** env key, SOCKS5/Digest/NTLM auth
 not measured and public egress/DNS formal pending (407 HTTP+CONNECT via tool closed —
-[`EGRESS-MEASUREMENTS.md`](research/EGRESS-MEASUREMENTS.md)), OOPIF in Flank/AX, Flare transport (WebRTC/QUIC), remaining RA-STREAM-05 (`browse-bidi/src/capture.rs` unbounded),
-nested `execute` outside the human-pause gate (the dispatch `protocol_send` gate was closed in
-`8304a9c`; `browse-core`'s `GuardedTabDriver` remains) and causal attribution of the P6-01 corpus (216 sessions measured in Phase 6, without attribution to tells — [`P6-01-CORPUS.md`](research/P6-01-CORPUS.md)).
+[`EGRESS-MEASUREMENTS.md`](research/EGRESS-MEASUREMENTS.md)), OOPIF in Flank/AX, Flare transport (WebRTC/QUIC), RA-STREAM-05/07 (closed/applied: `browse-bidi` capture/transport and the other paths are bounded since M2; `StreamMetrics` since `1f7f178`),
+nested `execute` in the human-pause gate (dispatch `protocol_send` closed in `8304a9c`;
+`GuardedTabDriver::check_paused` and `RelayBrowser::check_lease` closed in `00ddb3e`;
+residual: the real `browse-script` is not linked in relay tests and `foreground`/`bringToFront`
+stay outside `check_lease`) and causal attribution of the P6-01 corpus (216 sessions measured in Phase 6, without attribution to tells — [`P6-01-CORPUS.md`](research/P6-01-CORPUS.md)).
 The **P0 `execute` gap is closed with qualification** (P0-R3:
 `eval`/`page.evaluate`/`locator.evaluate`/`query`/`$$eval`/`evaluateAll` refused
 on a tab with a secret, before attach; see [`SECURITY.md`](SECURITY.md)).
@@ -400,9 +411,12 @@ Raptor (TabDriver, Flank, lease)
   Swarm ids/outcome/duration (no free text); it still needs wiring into the relay/production
   audit (`raptor_id/session_id/hunt_id/imprint_id`, never a value). The relay logs
   `tool.error|outcome|slow` without a ref per fill.
-- **Future infra:** Hetzner CAX11 + CPX42 (K3s/control + Rowser node), phased migration F0–F5 with
-  rollback; nothing new on Railway. Details in
-  `ephemeral-opencode/docs/infra-hosting-research-2026-12-15.md`.
+- **Future infra:** the 2026-12-16 low-cost P0 is one scoped x86 host (4/8 GB, relay co-located,
+  admission 4–8, BYO external agent) ≈ €6–20/month excl. VAT; the older CAX11 + CPX42
+  (K3s/control + Rowser node) plan with phased migration F0–F5 and rollback remains historical /
+  P1–P2 on triggers. Nothing new on Railway. Details in
+  [`CAPACITY-AND-TRUST.md`](CAPACITY-AND-TRUST.md) §4.2 and
+  [`RESEARCH-INFRA-HOSTING.md`](research/RESEARCH-INFRA-HOSTING.md) §14.
 
 ## 7. Operator decision (2026-12-15): native HumanControl and Human Relay
 

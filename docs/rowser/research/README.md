@@ -16,6 +16,10 @@ commit named in the note, `[P]` proposal, `[M]` measured locally.
 | [`ENGINE-EVAL.md`](ENGINE-EVAL.md) | P6-02: prebuilt CEF vs `//content` evaluation (recommended, no runtime). |
 | [`P6-ENGINE.md`](P6-ENGINE.md) | Phase 6 consolidation: P6-01..P6-05 evidence and the honest §12-6 table. |
 | [`P6-01-CORPUS.md`](P6-01-CORPUS.md) | Detection matrix over 216 Raptor sessions and Raptors/host capacity. |
+| [`CAPACITY-ADMISSION.md`](CAPACITY-ADMISSION.md) | Hunt admission control (weighted bounded queue, env limits) and real-Chrome capacity waves 1/4/6 with the pid-ceiling reading. |
+| [`CEF-RUNTIME-SPIKE.md`](CEF-RUNTIME-SPIKE.md) | CEF runtime spike: headless CEF host speaking HostOp JSONL v1 driven through `ContentEngine`; measurements and limits (§12-6 still open). |
+| [`OTP-TLS.md`](OTP-TLS.md) | IMAP implicit TLS 993 transport for the OTP resolver (rustls, verification always on) with loopback TLS test evidence. |
+| [`P6-01-EGRESS.md`](P6-01-EGRESS.md) | Controlled-egress readiness for attribution (opt-in harness, host egress inventory, protocol, operator gate). |
 | [`P6-01-HEADLESS-TELLS.md`](P6-01-HEADLESS-TELLS.md) | Headless/CDP tells baseline on one host. |
 | [`PERCEPTION-TOKENS.md`](PERCEPTION-TOKENS.md) | Token measurements over a 12-page corpus (LA-P0-03 / P3-09). |
 | [`PF-P0-BASELINE.md`](PF-P0-BASELINE.md) | Performance baseline PF-P0-01/PF-P0-02 (dhat blocked) and P6-01 state. |
@@ -47,4 +51,5 @@ commit named in the note, `[P]` proposal, `[M]` measured locally.
 | Note | Subject |
 |---|---|
 | [`RESEARCH-INFRA-HOSTING.md`](RESEARCH-INFRA-HOSTING.md) | Dated vendor prices, capacity model, Rust build/CI and hosting recommendation. |
+| [`LOW-COST-V1.md`](LOW-COST-V1.md) | One-page low-cost pluggable V1 hosting brief (P0 single x86 host, ≈ €6–20/month; operator gate). |
 | [`RESEARCH-MODERN-BROWSERS-AGENTIC.md`](RESEARCH-MODERN-BROWSERS-AGENTIC.md) | Dated survey of modern browsers, agentic automation products and orchestration frameworks. |

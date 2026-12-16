@@ -17,7 +17,10 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use browse_core::{Arg, CallOptions, Evaluated, Realm, Receiver, TabDriver, Tool, ToolContext, ToolOutput, ToolSpec, World};
+use browse_core::{
+    Arg, Browser, CallOptions, Evaluated, HandoffResult, Realm, Receiver, TabDriver, TabId, TabInfo, TabOptions, TabPolicy, TabState, Tool, ToolContext,
+    ToolOutput, ToolSpec, World,
+};
 use rowser_flare::{EventContext, EventLog, FlareEventKind, JournalEntry, PauseJournal};
 use rowser_stream::WebhookNotifier;
 use rowser_stream::auth::{
@@ -780,11 +783,112 @@ impl RelayToolInvoker {
     }
 }
 
+/// The browser a factor tool call sees: the caller's relay browser for everything, except that
+/// the tab held by the human-control lease is driven through a policy that keeps every relay
+/// guard but the agent pause. The pause exists to keep the *agent* out of a tab the human
+/// controls; it must not refuse the lease's authorized factor fill (which would otherwise be
+/// impossible: `apply` requires the pause and the pause refuses the fill's typing). Only this
+/// one tool call's context is affected.
+struct FactorBrowser {
+    relay: Arc<Relay>,
+    inner: Arc<dyn Browser>,
+    tab: i64,
+}
+
+/// The lease tab's relay policy with `check_paused` lifted for one factor call: read-only,
+/// navigation allowlist and handoff guards still run.
+struct FactorTabPolicy(crate::browser::RelayTabPolicy);
+
+#[async_trait]
+impl TabPolicy for FactorTabPolicy {
+    fn is_read_only(&self) -> bool {
+        self.0.is_read_only()
+    }
+    async fn check_navigation(&self, url: &str) -> Result<(), String> {
+        self.0.check_navigation(url).await
+    }
+    fn check_input(&self, action: &str) -> Result<(), String> {
+        self.0.check_input(action)
+    }
+    fn check_paused(&self, _action: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl Browser for FactorBrowser {
+    async fn open_tab(&self, url: Option<&str>, options: &TabOptions) -> anyhow::Result<TabInfo> {
+        self.inner.open_tab(url, options).await
+    }
+    async fn tabs(&self) -> anyhow::Result<Vec<TabInfo>> {
+        self.inner.tabs().await
+    }
+    async fn close_tab(&self, tab: TabId) -> anyhow::Result<()> {
+        self.inner.close_tab(tab).await
+    }
+    async fn tab_driver(&self, tab: TabId) -> anyhow::Result<Arc<dyn TabDriver>> {
+        if tab == self.tab {
+            let (_, driver) = crate::rowse::raptor_for_tab(&self.relay, tab)?;
+            let policy = Arc::new(FactorTabPolicy(crate::browser::RelayTabPolicy { relay: self.relay.clone(), tab }));
+            return Ok(browse_core::GuardedTabDriver::new(driver, policy));
+        }
+        self.inner.tab_driver(tab).await
+    }
+    async fn state(&self, tab: TabId) -> anyhow::Result<Arc<TabState>> {
+        self.inner.state(tab).await
+    }
+    async fn handoff(&self, tab: TabId, message: &str) -> anyhow::Result<HandoffResult> {
+        self.inner.handoff(tab, message).await
+    }
+    async fn bring_to_front(&self, tab: TabId) -> anyhow::Result<()> {
+        self.inner.bring_to_front(tab).await
+    }
+    async fn human_input(&self, tab: TabId) -> bool {
+        self.inner.human_input(tab).await
+    }
+    async fn connected_locally(&self, tab: TabId) -> bool {
+        self.inner.connected_locally(tab).await
+    }
+    async fn lab_enabled(&self, tab: TabId, lab: &str) -> bool {
+        self.inner.lab_enabled(tab, lab).await
+    }
+    async fn read_only(&self, tab: TabId) -> bool {
+        self.inner.read_only(tab).await
+    }
+    async fn check_input(&self, tab: TabId, action: &str) -> Result<(), String> {
+        self.inner.check_input(tab, action).await
+    }
+    async fn check_lease(&self, tool: &str, tab: TabId) -> anyhow::Result<()> {
+        self.inner.check_lease(tool, tab).await
+    }
+    fn secret_resolver(&self) -> Option<Arc<dyn browse_core::secrets::SecretResolver>> {
+        self.inner.secret_resolver()
+    }
+    fn raptor_id(&self, tab: TabId) -> Option<String> {
+        self.inner.raptor_id(tab)
+    }
+    fn secret_resolver_error(&self) -> Option<String> {
+        self.inner.secret_resolver_error()
+    }
+    async fn check_secret_target(&self, tab: TabId, frame_url: &str, origins: &[String]) -> anyhow::Result<()> {
+        self.inner.check_secret_target(tab, frame_url, origins).await
+    }
+    fn set_busy(&self, tab: TabId, key: &str, busy: bool) {
+        self.inner.set_busy(tab, key, busy)
+    }
+    fn resolve_tab(&self, value: &Value) -> anyhow::Result<TabId> {
+        self.inner.resolve_tab(value)
+    }
+}
+
 #[async_trait]
 impl FactorToolInvoker for RelayToolInvoker {
     async fn invoke(&self, tool: &'static str, args: Value) -> anyhow::Result<ToolOutput> {
         let tools: Vec<Arc<dyn Tool>> = self.relay.tools.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-        crate::rowse::delegate_tool(&tools, tool, self.ctx.clone(), args).await
+        let tab = args.get("tab").and_then(Value::as_i64).unwrap_or_default();
+        let browser = Arc::new(FactorBrowser { relay: self.relay.clone(), inner: self.ctx.browser.clone(), tab });
+        let context = ToolContext { browser, file_roots: self.ctx.file_roots.clone() };
+        crate::rowse::delegate_tool(&tools, tool, context, args).await
     }
 }
 

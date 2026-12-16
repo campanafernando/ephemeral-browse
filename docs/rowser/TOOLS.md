@@ -43,7 +43,7 @@ General conventions:
 > `rowser-engine` (`trait Engine`/`CdpEngine`, P6-05) is a library boundary
 > **not registered** in the relay/MCP and the `engine/**` scaffold (P6-04)
 > is standalone: counts **35/36 OFF and 46/47 ON intact** by construction
-> (the phase's final gate re-measures). Contracts below unchanged; see
+> (measured intact at the final gate @ `9f14af6`). Contracts below unchanged; see
 > [`P6-ENGINE.md`](research/P6-ENGINE.md).
 
 | Target tool | Real status | Key difference vs the original contract |
@@ -233,6 +233,14 @@ probe: connected entry + tab + bounded `frames()`) is replaced ≤1× with the r
 deadline and a new `raptor_id` (`replaced:true`, `previous_error:"driver_lost"`);
 a refused URL is not retried. Proven in a single test with real Chrome killed mid-Hunt
 (`hunt_kill_supervisor`); sibling continues, cleanup 0 processes/profiles. 1 h soak of the `hunt`/pack harness measured @ `9bef366` (485524 hunts/3884192 tasks, RSS slope -0.1 kB/s, 7 passed EXIT:0) — see `INTEGRATION.md` §7.
+**Admission control (2026-12-16):** the relay `hunt` now uses one relay-wide weighted
+bounded admission gate (queue) and refuses overload with `hunt refused: admission busy: …`
+**before any Raptor/Chrome spawns**. Limits are env-clamped and never panic:
+`OPENCODE_BROWSER_HUNT_MAX_RAPTORS` (1..=8, default 8), `OPENCODE_BROWSER_HUNT_MAX_INFLIGHT`
+(1..=8, default = Raptor cap), `OPENCODE_BROWSER_HUNT_MAX_QUEUE` (0..=8, default 8). The
+default hunt contract/schema is unchanged. Real-Chrome bench on the shared host: waves 1/4
+clean (4 concurrent Raptors measured safe), wave 6 partial failure at the pid cap (not a
+capacity number); no >100/host claim ([`CAPACITY-ADMISSION.md`](research/CAPACITY-ADMISSION.md)).
 
 ---
 

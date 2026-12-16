@@ -44,6 +44,7 @@ Related variables (all optional, names only — never values in the repo):
 | `OPENCODE_BROWSER_CHROME_NO_SANDBOX` | Forces `--no-sandbox` (also automatic with euid 0). |
 | `OPENCODE_BROWSER_IMPRINT_KEY` | Base64 32-byte key for imprints (§4); without it, a random process-local key. |
 | `OPENCODE_BROWSER_TOOLS=plain\|execute\|all` | MCP surface (§6); independent of the Rowser profile. |
+| `OPENCODE_BROWSER_HUNT_MAX_RAPTORS` · `OPENCODE_BROWSER_HUNT_MAX_INFLIGHT` · `OPENCODE_BROWSER_HUNT_MAX_QUEUE` | Hunt admission limits (1..=8 default 8 · 1..=8 default Raptor cap · 0..=8 default 8); overload is a typed refusal before spawning. |
 
 ## 2. New tools (10 from the relay) + `vault_totp` + existing `navigate` on a Raptor
 
@@ -337,7 +338,7 @@ for non-Raptor/extension tabs; `mint_flare_token` was removed.
 > additive metrics/histograms and a synthetic real-Chrome fixture. **Counts OFF 35/36 and ON
 > 46/47 and MCP protocol v3 preserved; no new tool.** **P1 (`p8-auth-p1`, 2026-12-16):** real
 > `FactorBackend` via the relay tool invoker + driver evidence, and the `apply` action, are
-> delivered; durable replay is opt-in by env, OTP TLS/mailbox and client
+> delivered; durable replay is opt-in by env, the OTP mailbox and client
 > UI/cursor/coalescedEvents remain P1 (see [`HUMAN-CONTROL.md`](HUMAN-CONTROL.md) §14).
 
 - Implemented in `browse-relay/src/human_control.rs` (separate module so as not to bloat
@@ -543,8 +544,9 @@ memory pressure.
   `ContentEngine` drives a host process over JSONL (`HostBackend`) with
   contract/rollback parity proven over a **host double** (crate
   26 tests) — `launch()` without a host remains fail-closed and no real
-  CEF/Chromium host was measured. The `engine/**` scaffold (P6-04) is standalone
+  CEF/Chromium host is wired in this integration (the 2026-12-16 CEF runtime spike is a
+  standalone host experiment, [`CEF-RUNTIME-SPIKE.md`](research/CEF-RUNTIME-SPIKE.md)). The `engine/**` scaffold (P6-04) is standalone
   (hello-world bridge 5/5 re-measured by `p6-05b`, without a Chromium build).
   Production surface/parity remain on the current CDP path; counts
-  35/36 OFF and 46/47 ON intact (the final gate re-measures). Detail and caveats
+  35/36 OFF and 46/47 ON intact (measured at the final gate @ `9f14af6`). Detail and caveats
   in [`P6-ENGINE.md`](research/P6-ENGINE.md).

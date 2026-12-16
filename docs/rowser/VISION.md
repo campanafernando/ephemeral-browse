@@ -3,7 +3,8 @@
 > **Status:** positioning note, documentation only. Rowser is **pilot 0.0.1** — an initial
 > version, in evolution and to be tested. This is **not GA** and not a formal acceptance;
 > formal acceptance always belongs to the **operator**. **§12-6 is not closed**: no
-> `//content` or CEF runtime has been executed, and the engine gate stays governed by
+> `//content` runtime exists and the 2026-12-16 CEF runtime spike is not a production engine
+> (AX unsupported), and the engine gate stays governed by
 > [`P6-ENGINE.md`](research/P6-ENGINE.md) and [`V1-CONSOLIDATION.md`](history/V1-CONSOLIDATION.md).
 >
 > This document states the ambition **and** separates it from what exists: Horizon A is
@@ -168,16 +169,18 @@ What exists today, with the Rowser profile where noted `[C]`:
   pump, multi-operator arbitration.
 - Vault: blind fill, TOTP RFC 6238, capability/lease/replay, zeroizing registry, closed
   audit fields; durable metadata-only replay store opt-in by env.
-- Measured capacity: 4 concurrent Raptors safe on the shared host; ~6 by the shared pid
-  cgroup; PSS p50 ~231–245 MB, p95 ~372–381 MB per Raptor.
+- Measured capacity: 4 concurrent Raptors safe on the shared host; wave 6 failed on the
+  shared pid cgroup (so ~6 is not a capacity number); PSS p50 ~231–245 MB, p95 ~372–381 MB
+  per Raptor; hunt admission control is bounded (4–8 + queue).
 - Measured detection: 216 sessions, **40.1% blocked**, attribution to tells **not proven**.
 - Product profile: the `rowser` binary runs the Rowser profile by default (46/47 tools) while
   the legacy `browse`/`ephemeral-browse` aliases keep 35/36; read-only `rowser doctor [--json]`
   and the `deploy/` artifacts exist. Installing the daemon and switching the live relay remain
   operator gates.
-- The last measured full gate was the Phase 7 final gate @ `7e2767c`: 1347 passed / 0 failed /
-  2 ignored. Phase 8/9 fixes landed after it, so a new final gate is pending and is not
-  declared green by this document.
+- The last measured full gate is @ `9f14af6` (2026-12-16): F 0 / G1 0 / G2 EXIT 0 1439 passed /
+  0 failed / 2 ignored / DOC 0 (14 real warnings, 0 fatal), MCP counts 35/36 OFF and 46/47 ON,
+  protocol v3. A green gate is not formal acceptance: acceptance is the operator's and is
+  not declared by this document.
 
 Horizon A is a working, measured browser control plane. It is **not** a finished product:
 no UI, no GA, no `//content`, no demonstrated >100 Raptors/host.
@@ -188,8 +191,8 @@ Each item below is a question with a measurable answer, not a feature promise.
 
 | Track | Question | Gate / current evidence |
 |---|---|---|
-| **Engine depth (CEF / `//content`)** | Does an embedded engine measurably beat the CDP/headless path on the things that matter (tells, parity, AX, RSS)? | §12-6 **not closed**. CEF prebuilt `156.0.35+…8078.149` measured and recommended, **no CEF binary executed**; `//content` not built; `ContentEngine` has contract parity only over a host double ([`P6-ENGINE.md`](research/P6-ENGINE.md), [`ENGINE-EVAL.md`](research/ENGINE-EVAL.md)). Next honest step is a CEF runtime spike, not a promise. |
-| **Scale** | What is the real Raptors/host ceiling without a shared pid cap, and what admission policy keeps it safe? | Today 4 safe / ~6 pid ceiling; **>100 never demonstrated**; memory planning says 22 (8 GB) to 81 (25% of host) ([`P6-01-CORPUS.md`](research/P6-01-CORPUS.md)). Measure on a dedicated host before claiming any number. |
+| **Engine depth (CEF / `//content`)** | Does an embedded engine measurably beat the CDP/headless path on the things that matter (tells, parity, AX, RSS)? | §12-6 **not closed**. CEF prebuilt `156.0.35+…8078.149` measured and recommended; a **CEF runtime spike was executed on 2026-12-16** (headless host speaking HostOp JSONL v1, driven through `ContentEngine`/`HostBackend`; AX unsupported) but there is still **no production engine and no browser parity**, and `//content` is not built ([`CEF-RUNTIME-SPIKE.md`](research/CEF-RUNTIME-SPIKE.md), [`P6-ENGINE.md`](research/P6-ENGINE.md), [`ENGINE-EVAL.md`](research/ENGINE-EVAL.md)). The next honest step is the operator decision on the §12-6 criterion, not a promise. |
+| **Scale** | What is the real Raptors/host ceiling without a shared pid cap, and what admission policy keeps it safe? | Today 4 measured safe; wave 6 failed at the shared pid cgroup; **>100 never demonstrated**; memory planning says 22 (8 GB) to 81 (25% of host) ([`P6-01-CORPUS.md`](research/P6-01-CORPUS.md), [`CAPACITY-ADMISSION.md`](research/CAPACITY-ADMISSION.md)). Measure on a dedicated host before claiming any number. |
 | **Egress and anti-bot** | How much of the 40.1% is IP reputation and how much is headless tells? | Single egress; the same tells appear in blocked and ok sessions; curl from the same host already got 403 from several sites. Needs controlled egress, never stealth. |
 | **Product surface** | Can Rowser be the default profile, a daemon and a real UI rather than a flag? | Profile default ON and the read-only `doctor` are delivered (2026-12-16); the daemon install/live relay switch is an operator gate and the UI is spec only ([`V1-BACKLOG.md`](V1-BACKLOG.md)). |
 
@@ -217,7 +220,8 @@ Anti-claims, kept in sync with [`LIMITATIONS.md`](LIMITATIONS.md):
 
 - **Not GA.** Pilot 0.0.1; V1 consolidation ≠ general availability; acceptance is the
   operator's.
-- **No `//content` runtime.** No Chromium embedder was built; CEF was evaluated, not run.
+- **No `//content` runtime and no CEF production engine.** No Chromium embedder was built; a
+  CEF runtime spike ran on 2026-12-16 (AX unsupported), which is not browser parity.
 - **§12-6 is not closed.** The three triggers are not all proven or signed.
 - **No >100 Raptors/host claim.** The measured ceiling on the shared host was 4 safe.
 - **No stealth claim.** 40.1% blocked is a measurement, not a bypass result; Rowser does not

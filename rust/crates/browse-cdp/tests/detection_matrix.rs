@@ -283,6 +283,48 @@ fn flank(executable: PathBuf) -> FlankConfig {
     FlankConfig { executable: Some(executable), ..Default::default() }
 }
 
+/// Opt-in controlled-egress arm for P6-01 (attribution): every session runs through a clean proxy
+/// (`BROWSE_TEST_P6_PROXY`) with the fresh-profile arm marked explicitly
+/// (`BROWSE_TEST_P6_PROFILE_FRESH=1`). The values are never recorded: a record only says whether a
+/// proxy was configured. Each Raptor already gets its own temporary profile per session, so the
+/// fresh flag marks the arm instead of changing profile behaviour. Loopback fixtures stay direct
+/// (Chrome's implicit loopback bypass), so the proxy applies to the public corpus only.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct P6Egress {
+    proxy: Option<String>,
+    profile_fresh: bool,
+}
+
+impl P6Egress {
+    fn from_env() -> Self {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// Reads the two opt-in variables through `lookup` so the parsing is testable without mutating
+    /// the process environment (`set_var` is unsafe in edition 2024).
+    fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let proxy = lookup("BROWSE_TEST_P6_PROXY").map(|value| value.trim().to_string()).filter(|value| !value.is_empty());
+        let profile_fresh = lookup("BROWSE_TEST_P6_PROFILE_FRESH").is_some_and(|value| value == "1");
+        Self { proxy, profile_fresh }
+    }
+
+    fn apply(&self, mut flank: FlankConfig) -> FlankConfig {
+        if let Some(proxy) = &self.proxy {
+            flank.proxy = Some(proxy.clone());
+        }
+        flank
+    }
+
+    /// Per-session metadata: the proxy is only ever "configured"/"direct", never its value or any
+    /// credential.
+    fn metadata(&self) -> Value {
+        json!({
+            "proxy": if self.proxy.is_some() { "configured" } else { "direct" },
+            "profile_fresh": self.profile_fresh,
+        })
+    }
+}
+
 fn env_usize(name: &str, default: usize) -> usize {
     std::env::var(name).ok().and_then(|value| value.parse().ok()).unwrap_or(default)
 }
@@ -424,14 +466,14 @@ fn classify(probe: &Value) -> (&'static str, Vec<String>, Vec<String>) {
 }
 
 /// Runs one full session: fresh Raptor, one tab, one URL, probe, shutdown.
-async fn run_session(executable: &std::path::Path, config: &str, url: &str, label: String) -> Value {
+async fn run_session(executable: &std::path::Path, config: &str, url: &str, label: String, egress: &P6Egress) -> Value {
     let raptor_start = Instant::now();
     let launch = if config == "flank" {
         FlankConfig { timezone: Some("America/Sao_Paulo".into()), locale: Some("pt-BR".into()), viewport: Some((1366, 768)), ..flank(executable.to_path_buf()) }
     } else {
         flank(executable.to_path_buf())
     };
-    let driver = launch_raptor_typed(launch).await.expect("a Raptor launches with the pinned Chrome");
+    let driver = launch_raptor_typed(egress.apply(launch)).await.expect("a Raptor launches with the pinned Chrome");
     let raptor_ms = raptor_start.elapsed().as_millis();
     let pid = driver.process_id();
     let started = Instant::now();
@@ -447,6 +489,7 @@ async fn run_session(executable: &std::path::Path, config: &str, url: &str, labe
         "raptor_pid": pid,
         "raptor_ms": raptor_ms,
         "load_ms": elapsed_ms,
+        "egress": egress.metadata(),
     });
     match outcome {
         Err(_) => {
@@ -602,13 +645,17 @@ async fn detection_matrix_over_a_raptor_corpus() {
     let repeats = env_usize("BROWSE_TEST_CORPUS_REPEATS", DEFAULT_PUBLIC_REPEATS);
     let offline = std::env::var("BROWSE_TEST_CORPUS_OFFLINE").is_ok_and(|value| value == "1");
     let jsonl = std::env::var_os("BROWSE_TEST_CORPUS_JSONL").map(PathBuf::from);
+    let egress = P6Egress::from_env();
+    if egress.proxy.is_some() || egress.profile_fresh {
+        eprintln!("P6 egress arm: {}", egress.metadata());
+    }
     let mut records = Vec::new();
 
     // Fixtures: deterministic ground truth for the classifier (default and Flank).
     for (path, expected) in FIXTURE_EXPECTATIONS {
         for (repeat, config) in ["default", "flank"].into_iter().enumerate() {
             let url = format!("{fixture_base}{path}");
-            let record = run_session(&executable, config, &url, format!("fixture{path}#{repeat}")).await;
+            let record = run_session(&executable, config, &url, format!("fixture{path}#{repeat}"), &egress).await;
             assert_eq!(record["classification"], json!(expected), "fixture {path} under {config} must classify as {expected}: {record}");
             records.push(record);
         }
@@ -618,12 +665,12 @@ async fn detection_matrix_over_a_raptor_corpus() {
     if !offline {
         for url in PUBLIC_CORPUS {
             for repeat in 0..repeats {
-                records.push(run_session(&executable, "default", url, format!("public:{url}#{repeat}")).await);
+                records.push(run_session(&executable, "default", url, format!("public:{url}#{repeat}"), &egress).await);
             }
         }
         for url in FLANK_SUBSET {
             for repeat in 0..FLANK_REPEATS {
-                records.push(run_session(&executable, "flank", url, format!("public-flank:{url}#{repeat}")).await);
+                records.push(run_session(&executable, "flank", url, format!("public-flank:{url}#{repeat}"), &egress).await);
             }
         }
     } else {
@@ -834,4 +881,89 @@ async fn raptor_footprint_is_measured_on_this_host() {
     println!("P6-01 raptor footprint: {}", serde_json::to_string_pretty(&summary).unwrap_or_default());
     assert!(summary["rss_kb"]["p95"].as_u64().unwrap_or(0) > 0, "no Raptor RSS was measured");
     assert!(summary["startup_ms"]["p95"].as_u64().unwrap_or(0) > 0, "no Raptor startup was measured");
+}
+
+/// Non-Chrome: the P6 egress arm is opt-in, defaults to the unchanged direct path, and its metadata
+/// never carries the proxy value.
+#[test]
+fn p6_egress_arm_is_opt_in_and_never_records_the_proxy() {
+    let direct = P6Egress::from_lookup(|_| None);
+    assert_eq!(direct, P6Egress::default());
+    assert_eq!(direct.apply(flank(PathBuf::from("/chrome"))).proxy, None);
+    assert_eq!(direct.metadata(), json!({ "proxy": "direct", "profile_fresh": false }));
+
+    let proxy = "http://127.0.0.1:3128";
+    let controlled = P6Egress::from_lookup(|name| match name {
+        "BROWSE_TEST_P6_PROXY" => Some(proxy.to_string()),
+        "BROWSE_TEST_P6_PROFILE_FRESH" => Some("1".to_string()),
+        _ => None,
+    });
+    assert_eq!(controlled.apply(flank(PathBuf::from("/chrome"))).proxy.as_deref(), Some(proxy));
+    assert_eq!(controlled.metadata(), json!({ "proxy": "configured", "profile_fresh": true }));
+    let recorded = controlled.metadata().to_string();
+    assert!(!recorded.contains(proxy), "the egress metadata must never record the proxy value: {recorded}");
+
+    // Only an explicit "1" claims the fresh-profile arm; any other value stays off.
+    let other = P6Egress::from_lookup(|name| (name == "BROWSE_TEST_P6_PROFILE_FRESH").then(|| "0".to_string()));
+    assert!(!other.profile_fresh);
+    assert_eq!(other.metadata(), json!({ "proxy": "direct", "profile_fresh": false }));
+}
+
+/// One loopback HTTP proxy for the egress fixture: answers every request itself with a fixed page
+/// and records the absolute targets it saw (never credentials or headers).
+async fn serve_recording_proxy() -> (String, Arc<std::sync::Mutex<Vec<String>>>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("proxy fixture binds");
+    let addr = listener.local_addr().expect("proxy fixture address");
+    let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut socket, _)) = listener.accept().await else { return };
+            let recorded = recorded.clone();
+            tokio::spawn(async move {
+                let mut request = [0u8; 8192];
+                let read = socket.read(&mut request).await.unwrap_or(0);
+                let text = String::from_utf8_lossy(&request[..read]).to_string();
+                let target = text.lines().next().and_then(|line| line.split_whitespace().nth(1)).unwrap_or_default().to_string();
+                if let Ok(mut log) = recorded.lock() {
+                    log.push(target);
+                }
+                let body = "<!doctype html><title>p6 egress proxy fixture</title><p>answered by the proxy</p>";
+                let response =
+                    format!("HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            });
+        }
+    });
+    (format!("http://{addr}"), seen)
+}
+
+/// Chrome: proves the opt-in egress path reaches the proxy. The target host (`.invalid`) never
+/// resolves locally, so the page can only load if the request went through the configured proxy.
+/// The default gate run only skips (no Chrome, no ignored test): it executes when
+/// `BROWSE_TEST_P6_EGRESS_FIXTURE=1` is set in an isolated Chrome window:
+/// `BROWSE_TEST_P6_EGRESS_FIXTURE=1 cargo test -p browse-cdp --test detection_matrix p6_egress_proxy_fixture -- --test-threads=1`.
+#[tokio::test]
+async fn p6_egress_proxy_fixture_reaches_the_proxy() {
+    if std::env::var("BROWSE_TEST_P6_EGRESS_FIXTURE").as_deref() != Ok("1") {
+        eprintln!("skipping p6 egress proxy fixture: set BROWSE_TEST_P6_EGRESS_FIXTURE=1 in an isolated Chrome window to run it");
+        return;
+    }
+    let Some(executable) = chrome() else {
+        eprintln!("skipping p6 egress proxy fixture: no Chromium/Chrome found (set OPENCODE_BROWSER_CHROME)");
+        return;
+    };
+    let (proxy_url, seen) = serve_recording_proxy().await;
+    // The same `P6Egress` the environment feeds; the process env is not mutated (`set_var` is
+    // unsafe in edition 2024).
+    let egress = P6Egress::from_lookup(|name| (name == "BROWSE_TEST_P6_PROXY").then(|| proxy_url.clone()));
+    let driver = launch_raptor_typed(egress.apply(flank(executable))).await.expect("a Raptor launches with the pinned Chrome");
+    let outcome = tokio::time::timeout(SESSION_TIMEOUT, observe(driver.as_ref(), "http://p6-egress.invalid/")).await;
+    driver.shutdown().await;
+    let targets = seen.lock().map(|log| log.clone()).unwrap_or_default();
+    assert!(!targets.is_empty(), "the configured P6 proxy saw no request: {outcome:?}");
+    assert!(targets.iter().any(|target| target.contains("p6-egress.invalid")), "the Raptor request did not reach the proxy: {targets:?}");
+    let probe = outcome.expect("the session finishes").expect("the proxied page loads");
+    assert_eq!(probe["title"], json!("p6 egress proxy fixture"));
 }

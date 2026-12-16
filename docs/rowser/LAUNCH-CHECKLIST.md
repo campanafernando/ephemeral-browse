@@ -13,23 +13,33 @@
 
 ## 2. Technical gate
 
-- [x] Phase 7 final gate @ `7e2767c`: F 0; G1 0; G2 **1347 passed / 0 failed / 2 ignored**
-      (`--test-threads=1`, pinned Chrome, no new skips); DOC 0 (13 real warnings); secret/PII
-      scan clean; MCP tools measured **35/36 OFF and 46/47 ON**; protocol v3 intact.
-- [ ] **New final gate** for the Phase 8/9 tree (this continuation) — F/G1/G2/DOC/scan/counts,
-      isolated from other Chrome lanes. M3 (AX p95 under contention) must be recorded with
-      its attempts, not hidden.
+- [x] Phase 7 final gate @ `7e2767c` (historical): F 0; G1 0; G2 1347 passed / 0 failed /
+      2 ignored; DOC 0 (13 real warnings). Superseded by the final gate below.
+- [x] **Final gate @ `9f14af6`** (2026-12-16, isolated, no other Chrome lane,
+      `chrome_processes=0`, `status_porcelain_lines=0`): F 0; G1 0; G2 EXIT 0 **1439 passed /
+      0 failed / 2 ignored** (136 result lines incl. 15 doc-tests; `--test-threads=1`, pinned
+      Chrome, no new skips; the only 2 ignored are pre-existing; +26 passed/+3 result lines vs
+      `240fabf` 1413/0/2); DOC 0 (14 real warnings, 0 fatal); MCP tools measured **35/36 OFF
+      and 46/47 ON**; protocol v3 intact. Logs: `/tmp/opencode/final-gate-f8/logs/`.
+      M3 and the other open gates are recorded in [`V1-BACKLOG.md`](V1-BACKLOG.md) §1.
 
 ## 3. Security / release
 
 - [x] **A2 fixed and locally validated** (2026-12-16) — `-p rowser` workflows, `release.yml`
       dispatch dry run, `@ephemeral/rowser`, per-target binary-size script. No GitHub Actions
-      run executed yet.
+      run executed yet: the workflows are not published because the current `gh` token lacks
+      the `workflow` scope (operator gate).
 - [x] A1 (imprint cap) fixed and tested (`p8-imprint-fixes`).
-- [x] M1/M2/B1/B2/B3/B4 fixed with their lane tests; B5 tooling fixed (baseline empty).
-- [ ] M3 (AX p95) re-measured at the isolated final gate.
-- [ ] Auth P1 residues recorded as known limitations (automatic path e2e with flag ON, real
-      `OtpResolver`, client UI) — never promised in current copy.
+- [x] M1/M2/B1/B2/B3/B4 fixed with their lane tests; B5 tooling fixed (baseline empty,
+      seeded from a real CI run once workflows can be published).
+- [ ] M3 (AX p95): a dedicated isolated run on `9f14af6` measured debug p95 **741 / 674 /
+      868 ms** (3 sequential runs; shared host loadavg 21–32, cgroup 8 CPU/8 GB). All pass the
+      debug budget (<1000 ms) but **none is below the 500 ms §12 budget** (defined for O2) —
+      no 500 ms pass is claimed. Still open pending an O2/release measurement on an idle host;
+      historical attempts kept (518.75 ms FAIL / 481 ms PASS under shared load).
+- [x] Auth P1 automatic path exercised end-to-end with the Rowser profile ON (2026-12-16,
+      `factor_p1_e2e.rs`); residues recorded as known limitations (real OTP mailbox, OTP relay
+      wiring, durable replay not wired by default, client UI) — never promised in current copy.
 - [x] No captcha bypass/solver; no secret/PII in docs/logs/commits; B10 respected.
 
 ## 4. Launch docs
@@ -59,8 +69,10 @@
       history** (2026-12-16, `p9-rowser-sanitize`): single root commit, GitHub noreply
       author/committer, no personal data in tree or history; backup bundle preserved outside
       the repo. Public `ephemeral-co/rowser-mcp` fork `dev`, `rowser-integration` @ `a765724`,
-      `ephemeral-v1` resolved; private tombstones applied; redacted G-scan executed.
-      Publishing the full code+docs tree to `ephemeral-co/rowser` is the post-gate push step.
+      `ephemeral-v1` resolved; private tombstones applied; redacted G-scan executed. The
+      code+docs tree is published to the private `ephemeral-co/rowser`; the three
+      `.github/workflows/*.yml` files remain unpublished until the `gh` token has the
+      `workflow` scope (operator gate).
 - [ ] **Operator:** D2/D3/D5/D6/D7/D8 (visibility, open-core license, archive, destination
       of the private repos, branches/human review of fixtures, default branch) — documented assumptions today.
 - [ ] Before changing `rowser` visibility: final G-scan and a fresh remote check
@@ -69,10 +81,13 @@
 
 ## 7. Operation (Railway/OpenCode — does not block the code, blocks calm operation)
 
-- [ ] `opencode-data` volume 93%: alert ≥85% + guarded prune with snapshot (operator gate).
-- [ ] Railway cost: estimate USD 37.54 > hard 30 — operator financial decision.
-- [ ] OpenCode DB `VACUUM` in a window (~165 MB recoverable); receiver retention 2500→48 after verifying Drive.
+- [x] `/root` relieved from 95% (271 MB free) to 55% (2.1 GB free) by preserved moves (sha256
+      manifests + symlinks; nothing deleted; 2026-12-16).
+- [ ] `opencode-data` volume **93.8%** (4689.3/5000 MB): alert ≥85% + guarded prune with snapshot (operator gate).
+- [ ] Railway cost: **$15.91 current / $39.85 estimated > hard 30** (soft 15 exceeded) — operator financial decision.
+- [ ] OpenCode DB `VACUUM` in a window (~167 MB recoverable; latest hourly backup restore-tested); receiver retention 2500→48 after verifying Drive.
 - [ ] Inert automations removed/evaluated via official UI; 1m watchdog evaluated.
+- [ ] Deploy the local hardening (`69dcb84`: mirror-forwarder bounded CDP queue + session semaphore, panel cache purge) and follow the R5 healthcheck order in an operator window.
 
 ## 8. Daemon / installer
 
@@ -82,7 +97,8 @@
 - [ ] **Operator:** install the unit / switch the live relay `:19988` to Rowser, decide port and
       profile, pair the extension and approve 2FA/captcha custody.
 - [ ] Pinned managed Chrome runtime, artifact signing and release channel (installer plan Q3/Q4/Q5).
-- [ ] Per-target size baseline seeded from a real CI run (the script exists; the baseline is empty).
+- [ ] Per-target size baseline seeded from a real CI run (the script exists; the baseline is
+      empty until the workflows can be published with the `workflow` scope).
 
 Links: [`README.md`](README.md) · [`V1-BACKLOG.md`](V1-BACKLOG.md) · [`LIMITATIONS.md`](LIMITATIONS.md) ·
 [`V1-LAUNCH-VISUAL.md`](V1-LAUNCH-VISUAL.md) §7 · [`history/V1-CONSOLIDATION.md`](history/V1-CONSOLIDATION.md)

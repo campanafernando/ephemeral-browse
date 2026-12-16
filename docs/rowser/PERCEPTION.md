@@ -278,8 +278,10 @@ dir; logs in `/tmp/opencode/p3-*-logs/`.
   `ax_prune` 5k p50 3.037 ms/p95 5.968 ms release); **PF-P0-02 dhat blocked** (dhat outside the
   offline cache; labeled proxy only, never called dhat); P6-01 baseline re-measured at the time.
   Later phases: P6-01 corpus of 216 sessions measured (**40.1% blocked**, attribution not
-  proven), CEF evaluated and recommended **without a runtime**, P6-03 registered by operator
-  directive, and §12-6 remains **not closed** ([`P6-ENGINE.md`](research/P6-ENGINE.md)).
+  proven), CEF evaluated and recommended and a **CEF runtime spike executed 2026-12-16**
+  (no production engine; AX unsupported), P6-03 registered by operator
+  directive, and §12-6 remains **not closed** ([`P6-ENGINE.md`](research/P6-ENGINE.md),
+  [`CEF-RUNTIME-SPIKE.md`](research/CEF-RUNTIME-SPIKE.md)).
 
 ## 5. Gaps, limitations and risks (all)
 

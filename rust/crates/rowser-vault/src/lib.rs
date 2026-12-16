@@ -34,9 +34,10 @@ pub use fill::{BlindFillTarget, CapabilityGate, FieldHandle, FieldIdentity, Fill
 pub use lease::{Lease, LeaseError, LeaseRegistry, LeaseScope, Operation};
 pub use openbao::{OpenBaoClient, OpenBaoConfig, OpenBaoError, RetryPolicy};
 pub use otp::{
-    CodePolicy, DEFAULT_CACHE_ENTRIES, DEFAULT_OTP_TIMEOUT, DEFAULT_TOTAL_DEADLINE, FlareReason, ImapClient, ImapConfig, ImapTransport, MAX_CACHE_ENTRIES,
-    MAX_CODE_DIGITS, MAX_OTP_TIMEOUT, MAX_TOTAL_DEADLINE, MIN_CODE_DIGITS, OTP_CACHE_DURABILITY, OtpCode, OtpCredential, OtpError, OtpResolution, OtpResolver,
-    OtpRetry, OtpSecretProvider, OtpSource, OtpSourceKind, OtpUseCache, TcpImapTransport, WebhookAuth, WebhookClient, WebhookConfig, WebhookMethod,
+    CodePolicy, DEFAULT_CACHE_ENTRIES, DEFAULT_IMAPS_PORT, DEFAULT_OTP_TIMEOUT, DEFAULT_TOTAL_DEADLINE, FlareReason, ImapClient, ImapConfig, ImapTransport,
+    MAX_CACHE_ENTRIES, MAX_CODE_DIGITS, MAX_OTP_TIMEOUT, MAX_TOTAL_DEADLINE, MIN_CODE_DIGITS, OTP_CACHE_DURABILITY, OtpCode, OtpCredential, OtpError,
+    OtpResolution, OtpResolver, OtpRetry, OtpSecretProvider, OtpSource, OtpSourceKind, OtpUseCache, TcpImapTransport, TlsImapTransport, WebhookAuth,
+    WebhookClient, WebhookConfig, WebhookMethod,
 };
 pub use registry::{MAX_ENTRIES_PER_TAB, MAX_SCOPES, REGISTRY_DURABILITY, REGISTRY_REDACTED, RegistryError, ScopedSecretRegistry};
 pub use replay::{DEFAULT_TOTP_REPLAY_ENTRIES, MAX_STORE_BYTES, MAX_STORE_ENTRIES, OTP_REPLAY_ENV, ReplayStore, ReplayStoreError, TOTP_REPLAY_ENV};

@@ -3,6 +3,8 @@
 > Lane `p5-otp` (Phase 5). Base `6956257` (`rowser-integration`). No push/deploy.
 > Library in `rust/crates/rowser-vault/src/otp/`; no new tool/schema.
 > English; ids EN; no secret/PII.
+> **2026-12-16 update:** the IMAP **TLS 993** transport is delivered (`f8-otp-tls`,
+> commit `0bac305`); the real mailbox remains the human `handoff` gate.
 
 ## Contract
 
@@ -66,9 +68,14 @@ ON 46/47 intact by construction).
 
 - **Real mailbox = human gate `handoff` (parked):** no real IMAP server
   or real credential was used; tests only with fake/loopback transport.
-- `TcpImapTransport` is **plaintext** TCP: implicit TLS IMAP (993) needs a
-  TLS adapter injected via `ImapTransport` (not delivered; `rustls` is not a
-  direct dep of this crate).
+- **IMAP TLS 993 transport delivered (2026-12-16, `f8-otp-tls` `0bac305`):**
+  `TlsImapTransport` (rustls over tokio `TcpStream`, certificate verification
+  always on with platform roots, SNI, no insecure flag and no plaintext
+  fallback; custom roots only in `#[cfg(test)]`) + `ImapClient::connect_tls`;
+  7 offline loopback TLS tests with a synthetic test PKI; `rowser-vault`
+  116 passed / 0 failed. `TcpImapTransport` remains explicit plaintext for
+  loopback/local. Limits: platform roots were not exercised against a public
+  server, no STARTTLS, and the real mailbox is still the `handoff` gate.
 - The single-use cache is **memory only** (`OTP_CACHE_DURABILITY`): restart
   loses burned codes.
 - Webhook accepts only JSON string fields (JSON number loses leading zeros and

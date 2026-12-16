@@ -8,10 +8,10 @@ zero-trust `vault://` secrets and minimal human intervention (Flare). Org:
 evolution and to be tested; inherited internal numbering `0.4.0`).
 
 > **Pilot, not GA.** Formal acceptance is the operator's, and **§12-6 remains open**
-> (CEF recommended without a runtime, `ContentEngine` only with contract parity over a host
-> double, no `//content`). The last measured full gate is the Phase 7 final gate @ `7e2767c`:
-> F 0 / G1 0 / G2 **1347 passed / 0 failed / 2 ignored** / DOC 0 / scan clean / 35-36 OFF and
-> 46-47 ON intact. Phase 8/9 fixes landed after it, so **a new final gate is pending**.
+> (CEF runtime spike only: no production CEF engine, no browser parity of `ContentEngine`,
+> no `//content`). The last measured full gate is @ `9f14af6` (2026-12-16):
+> F 0 / G1 0 / G2 EXIT 0 **1439 passed / 0 failed / 2 ignored** / DOC 0 (14 real warnings,
+> 0 fatal) / 35-36 OFF and 46-47 ON intact / protocol v3.
 > Read [`docs/rowser/LIMITATIONS.md`](docs/rowser/LIMITATIONS.md) before trusting a capability.
 
 > **What this is:** the Rust control plane that drives Chrome-family via extension

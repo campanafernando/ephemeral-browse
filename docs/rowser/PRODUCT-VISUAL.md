@@ -335,8 +335,10 @@ Automated Workflows                                   [+ New Pack]
 
 - **C9 — `Chromium //content` is false today.** Tab 2 footer promises instances on
   `Chromium //content`. Phases 0–5 use **headless Chromium process-per-Raptor via
-  CDP/extension** (`browse-cdp`, `spawn_raptor`); `//content`/CEF is only **Phase 6, gated
-  P6-03 untouched**. Do not promise `//content` in the UI nor in product copy.
+  CDP/extension** (`browse-cdp`, `spawn_raptor`); `//content`/CEF is only **Phase 6**: P6-03 is
+  a recorded operator directive to execute the phase, a CEF runtime spike ran on 2026-12-16,
+  but §12-6 is **not closed** and there is no `//content` runtime. Do not promise
+  `//content` in the UI nor in product copy.
 - **C10 — `PACK #HUNT-741` mixes the taxonomy.** Hunt = synchronized parallel wave of
   N Raptors; Pack = control plane/collection of automations. Tab 2 header should read
   `HUNT #741` (or separate Pack × Hunt explicitly). `Automated Packs`/`Workflows` as
@@ -373,7 +375,7 @@ Automated Workflows                                   [+ New Pack]
 | `PACK #HUNT-741 · ACTIVE`, `0m42s`, `65%` | `hunt_id`, `CollectAll`/`FailFast` modes, Raptor states | C10/C15: label mixes Pack×Hunt; no progress/time aggregation |
 | Raptor 01–04 cards (role/state/Flank) | `spawn_raptor`/`destroy_raptor`, `RaptorSession` actor, Phase 3 AX/SoM, Phase 2 Imprint | Roles = copy over real capabilities (§4); C14 for Flank IDs |
 | `vault://airline/auth` on the card | Blind `vault_fill`/`fill_secret`, OpenBao refs | Displayable ref only; value never rendered; Vault tab absent on desktop |
-| Footer `Chromium //content` | Headless Chromium CDP process-per-Raptor (Phases 0–5) | **C9: `//content` is Phase 6/P6-03 untouched — false today** |
+| Footer `Chromium //content` | Headless Chromium CDP process-per-Raptor (Phases 0–5) | **C9: `//content` is Phase 6 (P6-03 recorded as a directive, CEF runtime spike only) — false today** |
 | Footer `0 Flares` | `request_flare`/`human_control` (Phase 4/7), metadata-only audit | C11: no counter/metric exposed today |
 | Tab 3 scheduled/triggered Packs + `+ New Pack` | Pack taxonomy = control plane/scheduler; on-demand `hunt` | Automatic Packs do not exist — private cloud backlog (§4/§5) |
 | *(absent)* Vault / Metrics tabs | Vault refs/audit exist in the engine; P1-13 telemetry | Desktop gap: decide tabs (§8.1/§8.6); UI does not exist |

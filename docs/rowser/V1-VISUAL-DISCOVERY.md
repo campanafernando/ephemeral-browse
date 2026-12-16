@@ -93,7 +93,7 @@ perception, zero-trust vault and WebRTC/QUIC Flare.
 
 | SPEC-GEMINI claim | Reality read in this lane | Marker |
 |---|---|---|
-| `//content` embedder | Phases 0–5 run Chromium headless process-per-Raptor over CDP/extension; `//content`/CEF is Phase 6, gated by P6-03 (intact) | [C] |
+| `//content` embedder | Phases 0–5 run Chromium headless process-per-Raptor over CDP/extension; `//content`/CEF is Phase 6: P6-03 recorded as an operator directive, a CEF runtime spike ran 2026-12-16, but §12-6 is open and there is no `//content` runtime | [C] |
 | BrowserContext pool / StoragePartition | Relay/extension has no `Target.createBrowserContext` (`-32000 Not allowed`); isolation is process-per-Raptor | [C] |
 | WebRTC/QUIC Flare | Transport today is WS/JPEG loopback; WebRTC only with a measured trigger + ADR (H7-08) | [C] |
 | Extension protocol | v3, 35 MCP tools on legacy (36 registered) / 46–47 on Rowser profile | [C] |

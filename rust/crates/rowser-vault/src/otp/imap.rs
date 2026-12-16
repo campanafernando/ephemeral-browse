@@ -8,11 +8,12 @@
 //! runs under one timeout.
 //!
 //! IO goes through the injected [`ImapTransport`] trait: tests script fakes or
-//! a loopback TCP server, and a TLS adapter can be plugged in by the caller.
-//! [`TcpImapTransport`] is deliberately **plaintext TCP**: implicit TLS on port
-//! 993 needs a TLS stream adapter and is not shipped here. Credentials, message
-//! bodies and codes never reach an error or `Debug`; `LOGIN` lines are zeroized
-//! after being written.
+//! a loopback TCP server, and [`TlsImapTransport`](super::imap_tls::TlsImapTransport)
+//! (implicit TLS, IMAPS 993) plugs in through [`ImapClient::connect_tls`].
+//! [`TcpImapTransport`] is deliberately **plaintext TCP**, for loopback and
+//! explicitly local servers only: there is no silent fallback to it. Credentials,
+//! message bodies and codes never reach an error or `Debug`; `LOGIN` lines are
+//! zeroized after being written.
 //!
 //! The real mailbox is a human gate (`handoff`): no test or caller here
 //! contacts a real server, and the credential comes from a `vault://` ref (or
@@ -211,6 +212,16 @@ impl ImapClient {
     /// credential provider.
     pub fn new(config: ImapConfig, transport: impl ImapTransport + 'static, provider: Arc<dyn OtpSecretProvider>) -> Result<Self, OtpError> {
         Ok(Self { config, transport: Box::new(transport), provider, tag_counter: 0 })
+    }
+
+    /// Connects to `config.host():config.port()` over implicit TLS (IMAPS; the
+    /// usual port is [`DEFAULT_IMAPS_PORT`](super::imap_tls::DEFAULT_IMAPS_PORT))
+    /// with platform certificate verification, then builds the client. TCP
+    /// connect and TLS handshake share the config timeout; there is no insecure
+    /// mode and no plaintext fallback.
+    pub async fn connect_tls(config: ImapConfig, provider: Arc<dyn OtpSecretProvider>) -> Result<Self, OtpError> {
+        let transport = super::imap_tls::TlsImapTransport::connect_with_timeout(config.host(), config.port(), config.timeout()).await?;
+        Self::new(config, transport, provider)
     }
 
     /// Runs the bounded IMAP conversation and returns one fresh code. The

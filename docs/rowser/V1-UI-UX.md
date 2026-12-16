@@ -382,7 +382,7 @@ No fake numbers in copy: no “64 idle”, no “0 Flares”, no “65%”, no �
 | Packs scheduler | Control plane only [C] | [P] |
 | Metrics aggregation | Raw audit/counters only [C] | [P] |
 | Mobile/PWA | — | [P] |
-| `//content` | Phase 6, gated P6-03 intact [C] | Must not be promised |
+| `//content` | Phase 6; P6-03 recorded as a directive, CEF runtime spike only, §12-6 open [C] | Must not be promised |
 
 ## 12. Decisions needed (operator)
 

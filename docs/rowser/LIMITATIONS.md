@@ -10,15 +10,24 @@
 
 - **No `//content`:** the product uses headless Chromium process-per-Raptor via
   CDP/extension (protocol v3) and Firefox via BiDi (beta). `//content`/CEF is gated phase 6
-  (§12-6 **not closed**: CEF recommended ≠ passed over and no runtime executed; `cxx` bridge
-  only standalone hello-world; `ContentEngine` with **contract** parity over a host double, no
-  real CEF/Chromium host). Evidence: [`research/P6-ENGINE.md`](research/P6-ENGINE.md),
+  (§12-6 **not closed**: a CEF runtime spike was executed on 2026-12-16 (prebuilt CEF
+  `156.0.35+gee5e2fa` / Chromium `156.0.8078.149`, headless without X11, AX unsupported) but
+  there is **no production CEF engine**, no `//content` runtime and no **browser** parity of
+  `ContentEngine`; the operator decision/amendment on "CEF evaluated and passed over" is
+  pending; `cxx` bridge only standalone hello-world; `ContentEngine` with **contract** parity
+  over a host double). Evidence: [`research/CEF-RUNTIME-SPIKE.md`](research/CEF-RUNTIME-SPIKE.md),
+  [`research/P6-ENGINE.md`](research/P6-ENGINE.md),
   [`research/ENGINE-EVAL.md`](research/ENGINE-EVAL.md). See C9 in
   [`PRODUCT-VISUAL.md`](PRODUCT-VISUAL.md) §8.4.
-- **Limited capacity per host:** practical ceiling measured by the pid cgroup (~6;
-  safe 4 per wave) and PSS/Raptor ~231–245 MB p50. By memory 22–81 would fit depending on
-  budget; **>100 Raptors/host not demonstrated**. No idle-slots endpoint (C12: "64 slots" is
-  illustrative).
+- **Limited capacity per host:** the shared pid cgroup binds first: 4 concurrent Raptors are
+  the measured safe ceiling; wave 6 failed (2/6, `pids.current` 957/1000, transient zombies
+  reaped, 0 leftovers) in the 2026-12-16 real-Chrome bench, so ~6 is arithmetic that does not
+  hold at a ~150 pid baseline. PSS/Raptor ~231–245 MB p50. By memory 22–81 would fit depending
+  on budget; **>100 Raptors/host not demonstrated**. The relay `hunt` now has weighted
+  admission control with a bounded queue (`OPENCODE_BROWSER_HUNT_MAX_RAPTORS` /
+  `_MAX_INFLIGHT` / `_MAX_QUEUE`, clamped 1–8 / 1–8 / 0–8; typed refusal before any spawn) —
+  [`research/CAPACITY-ADMISSION.md`](research/CAPACITY-ADMISSION.md). No idle-slots endpoint
+  (C12: "64 slots" is illustrative).
 - **No UI:** [`V1-UI-UX.md`](V1-UI-UX.md)/prototype are spec/wireframe over real primitives;
   hostname/auth/tenancy (C13), Vault/Metrics on desktop, C3 banner and UX-03 policy are open
   operator decisions. C11/C12/C15 counters (Flares, slots, progress/time) have **no**
@@ -33,9 +42,14 @@
 
 - **OOPIF:** main session outside the main AX tree (measured limitation); same-origin iframe
   reachable via snapshot/aria, not covered in AX.
-- **P95 under contention:** AX e2e 5k oscillated around the 500 ms budget on a
-  shared host (M3: 518.75 ms FAIL in one attempt, 481 ms PASS in another); a perf number
-  is only valid at the isolated gate, with the environment named. Not re-measured since.
+- **P95 under contention:** M3 is still open. A dedicated isolated run on the merged tree
+  `9f14af6` (2026-12-16; shared host loadavg 21–32, cgroup 8 CPU/8 GB, `chrome_processes` 0
+  before/after) measured **debug-build p95 741 / 674 / 868 ms** (p50 600 / 583 / 619): all
+  three pass the debug budget (<1000 ms) but **none is below the 500 ms §12 budget**, which is
+  defined for an optimized (O2) build and was not re-measured. Historical release attempts
+  remain 518.75 ms FAIL / 481 ms PASS (loadavg ~30; O2 baseline 375 ms, debug 613 ms). A perf
+  number is only valid with the environment named; no 500 ms pass is claimed pending an O2
+  run on an idle host ([`V1-BACKLOG.md`](V1-BACKLOG.md) §1).
 - **Egress:** local evidence via tool (loopback/127.0.0.2, local STUN); public egress,
   public STUN and formal DNS leak **not measured**. WebRTC does not follow the HTTP proxy.
   A TLS page via authenticated CONNECT does not load without an insecure flag (stub cert).
@@ -56,9 +70,14 @@
   again. Do not promise single-use across restarts by default. FIFO eviction and the lack of a
   cross-process lock are documented limits.
 - **Auth P1 residues:** real `FactorBackend` (relay tool invocation + driver evidence) and
-  `human_control` action `apply` are delivered, but the automatic path with the flag ON was
-  not exercised end to end; real `OtpResolver` (IMAP TLS/webhook; real mailbox = `handoff`)
-  remains open; client UI for coalesced events/cursor is spec. See backlog §2.
+  `human_control` action `apply` are delivered, and the automatic P1 path is now **exercised
+  end to end with the Rowser profile ON** (2026-12-16, `factor_p1_e2e.rs`: real registry,
+  `vault_totp`/`fill_secret`/`apply`, closed boolean evidence ≥2, replay rejected, no
+  ref/seed/code in output/audit/journal); the flag-OFF child remains `handoff`. OTP IMAP
+  **TLS 993 transport is delivered** (`TlsImapTransport`, verification always on, no insecure
+  flag, no plaintext fallback); the **real mailbox is still a human `handoff`**, the OTP relay
+  wiring is not done and the webhook has no provider signature; client UI for coalesced
+  events/cursor is spec. See backlog §2 and [`OTP.md`](OTP.md).
 - **OpenBao:** opt-in resolver proved in fake loopback; no real OpenBao/TLS measured;
   no env/plaintext fallback (fail-closed).
 - **B10:** a revealed password (`type=text`) is never captured until masked; pixels are not
@@ -72,26 +91,34 @@
 ## 4. Release, CI and operation
 
 - **CI/release:** A2 is fixed (workflows `-p rowser`, `release.yml` dispatch dry run,
-  `@ephemeral/rowser`, per-target size script) and locally validated; no GitHub Actions run
-  was executed and the binary-size baseline is empty until a real CI run seeds it (B5). The
-  last measured full gate is Phase 7 @ `7e2767c` (1347/0/2); **a new final gate is pending**
-  for the current tree.
+  `@ephemeral/rowser`, per-target size script) and locally validated; the workflows are **not
+  published to GitHub** because the current `gh` token lacks the `workflow` scope
+  (`gist, read:org, repo`), so no GitHub Actions run was executed and the binary-size baseline
+  is empty until a real CI run seeds it (B5). The last measured full gate is @ `9f14af6`
+  (2026-12-16): F 0 / G1 0 / G2 EXIT 0 1439 passed / 0 failed / 2 ignored (136 result lines
+  incl. 15 doc-tests); DOC 0 (14 real warnings, 0 fatal).
 - **Daemon/doctor:** `rowser doctor [--json]` is implemented read-only (it never starts,
   stops or switches the relay) and the deploy artifacts exist under `deploy/`. Switching the
   live relay `:19988` to Rowser, installing the unit and pairing/2FA remain operator gates.
   Pinned managed runtime and signing are still plan.
-- **Operation of this host (measured 2026-12-16, may change):** `/root` volume at ~93%,
-  estimated Railway cost above the hard limit in the period, OpenCode DB with internal free pages,
-  receiver backup retention not converged. Detail and plan in backlog §4 — these are
-  operational risks of the development environment, **not** claims about the product on
-  another host.
+- **Operation of this host (measured 2026-12-16, may change):** `/root` was relieved from 95%
+  (271 MB free) to 55% (2.1 GB free) by moving preserved caches/artifacts to
+  `/tmp/opencode/root-moved/` (sha256 manifests + symlinks; nothing deleted); 36 backup
+  tarballs are preserved under `/tmp/opencode/backups-moved/`. Railway read-only:
+  `opencode-data` volume 4689.3/5000 MB = 93.8%, `opencode` service 1 h memory max ~88% of
+  8 GB, cost **$15.91 current / $39.85 estimated > hard 30** (soft 15 exceeded) = operator
+  financial decision. OpenCode DB has ~167 MB recoverable by `VACUUM` (operator window with a
+  backup+restore round first); receiver backup retention not converged. Detail and plan in
+  backlog §4 — these are operational risks of the development environment, **not** claims
+  about the product on another host.
 - **Supply chain:** prebuilt CEF without verified signature; `Cargo.lock` without `cxx`
   (standalone bridge outside the workspace); new dependencies require trigger+bench/ADR.
 
 ## 5. What NOT to trust (anti-claim summary)
 
-`//content` at runtime · CEF executed · browser parity of `ContentEngine` ·
+`//content` at runtime · a CEF production engine or browser parity of `ContentEngine` (the
+2026-12-16 CEF runtime spike is a spike; AX unsupported) ·
 >100 Raptors/host · 64 slots / 0 Flares / 65% as metrics · existing mobile/web UI ·
 browser-context pool via extension · WebRTC in Flare · single-use across restarts without the
 replay envs · binary size from another target · shared-host perf numbers as a production
-promise · a green final gate for the current tree (the last one was @ `7e2767c`).
+promise · the green final gate as formal acceptance or GA (it is measured @ `9f14af6`; acceptance is the operator's).

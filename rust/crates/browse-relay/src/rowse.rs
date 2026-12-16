@@ -27,8 +27,8 @@ use browse_core::{
 };
 use futures_util::StreamExt;
 use rowser_pack::{
-    BarrierExecutor, FactoryError, Hunt, HuntMode, HuntStatus, HuntTask, LimitedExecutor, PackLimiters, PackLimits, PackScheduler, RaptorFactory, RaptorSpec,
-    TaskOutcome, Telemetry,
+    AdmissionController, AdmissionLimits, AdmissionPermit, BarrierExecutor, FactoryError, Hunt, HuntMode, HuntStatus, HuntTask, LimitedExecutor, PackLimiters,
+    PackLimits, PackScheduler, RaptorFactory, RaptorSpec, TaskOutcome, Telemetry,
 };
 use rowser_raptor::{CancellationToken, RaptorConfig, RaptorHandle, Task, TaskError, TaskExecutor, TaskOutput};
 use serde_json::{Value, json};
@@ -3052,6 +3052,11 @@ impl Tool for VaultFillTool {
 // - Everything is validated BEFORE any Raptor spawns (shape, ids, urls, concurrency,
 //   timeout, mode, barrier): an invalid hunt creates zero Raptors/processes/tabs.
 //   A *reachable* URL that fails at load time is per-task `ok:false`, not a validation error.
+// - Admission: every hunt of this tool set shares one relay-wide Raptor budget
+//   (`OPENCODE_BROWSER_HUNT_MAX_INFLIGHT`, default the hunt Raptor cap) and holds one
+//   slot per concurrent Raptor for its whole run. When the budget is saturated, up to
+//   `OPENCODE_BROWSER_HUNT_MAX_QUEUE` hunts wait (bounded queue) and further calls are
+//   refused with a typed error before any Raptor spawns.
 // - Each task runs on its own freshly spawned isolated Raptor process/profile
 //   (`spawn_raptor_inner`), optionally opened at `url`, and the Raptor is destroyed when
 //   the task ends — on success, failure, FailFast cancellation and global timeout alike.
@@ -3091,13 +3096,58 @@ pub const MAX_HUNT_TIMEOUT_SECONDS: u64 = 3600;
 /// hunt contract above). Bounded at 1: a second fresh Chrome for the same task after a
 /// kill is a caller decision (re-run the hunt), not an automatic loop.
 pub const MAX_HUNT_REPLACEMENTS_PER_TASK: usize = 1;
+/// Default Raptor cap across all admitted hunts (one admission slot per concurrent
+/// Raptor): the pilot's hunt task cap. Lower it on a smaller host.
+pub const DEFAULT_HUNT_MAX_RAPTORS: usize = MAX_HUNT_TASKS;
+/// Default number of hunts allowed to wait for admission (bounded queue).
+pub const DEFAULT_HUNT_MAX_QUEUE: usize = MAX_HUNT_TASKS;
+
+/// A positive `usize` env override, clamped into `min..=max`; unset, blank or
+/// unparsable values fall back to `default` (never a panic).
+fn hunt_env_usize(name: &str, default: usize, min: usize, max: usize) -> usize {
+    std::env::var(name).ok().and_then(|raw| raw.trim().parse::<usize>().ok()).map(|value| value.clamp(min, max)).unwrap_or(default)
+}
+
+/// The Raptor cap for hunts on this host: `OPENCODE_BROWSER_HUNT_MAX_RAPTORS`
+/// (1..=[`MAX_HUNT_TASKS`], default [`DEFAULT_HUNT_MAX_RAPTORS`]).
+#[must_use]
+pub fn hunt_max_raptors() -> usize {
+    hunt_env_usize("OPENCODE_BROWSER_HUNT_MAX_RAPTORS", DEFAULT_HUNT_MAX_RAPTORS, 1, MAX_HUNT_TASKS)
+}
 
 /// The Pack limits a hunt runs under: one Raptor process and one context per task slot,
 /// and one in-flight CDP slot per concurrent task (the executor holds it from barrier
-/// release until its Raptor is destroyed).
+/// release until its Raptor is destroyed). `OPENCODE_BROWSER_HUNT_MAX_RAPTORS` lowers
+/// the Raptor/context cap for a smaller host (default [`MAX_HUNT_TASKS`]).
 #[must_use]
 pub fn hunt_limits() -> PackLimits {
-    PackLimits { max_raptors: MAX_HUNT_TASKS, max_contexts: MAX_HUNT_TASKS, max_cdp_inflight: MAX_HUNT_CONCURRENCY }
+    let raptors = hunt_max_raptors();
+    PackLimits { max_raptors: raptors, max_contexts: raptors, max_cdp_inflight: MAX_HUNT_CONCURRENCY.min(raptors) }
+}
+
+/// Admission limits for hunts: `max_in_flight` Raptor slots shared by every admitted
+/// hunt and `max_waiters` hunts allowed to queue. From
+/// `OPENCODE_BROWSER_HUNT_MAX_INFLIGHT` (1..=[`MAX_HUNT_TASKS`], default = the hunt
+/// Raptor cap) and `OPENCODE_BROWSER_HUNT_MAX_QUEUE` (0..=[`MAX_HUNT_TASKS`], default
+/// [`DEFAULT_HUNT_MAX_QUEUE`]; 0 refuses instead of queueing).
+#[must_use]
+pub fn hunt_admission_limits() -> AdmissionLimits {
+    let max_in_flight = hunt_env_usize("OPENCODE_BROWSER_HUNT_MAX_INFLIGHT", hunt_max_raptors(), 1, MAX_HUNT_TASKS);
+    let max_waiters = hunt_env_usize("OPENCODE_BROWSER_HUNT_MAX_QUEUE", DEFAULT_HUNT_MAX_QUEUE, 0, MAX_HUNT_TASKS);
+    AdmissionLimits { max_in_flight, max_waiters }
+}
+
+/// The admission gate for one relay's hunt tool, from the environment. Hunting more
+/// Raptors than the host safely holds is refused (or queued within the bound) before
+/// any Chrome spawns, instead of overcommitting the pid cgroup or memory.
+#[must_use]
+pub fn hunt_admission_controller() -> Arc<AdmissionController> {
+    match AdmissionController::new(hunt_admission_limits()) {
+        Ok(controller) => Arc::new(controller),
+        // The limits come from clamped env values (>= 1 slot), so this is unreachable;
+        // a strict gate refuses rather than admitting unbounded work if it ever changes.
+        Err(_) => Arc::new(AdmissionController::strict()),
+    }
 }
 
 /// One validated hunt task: its slug id, optional URL and merged flank. The flank's
@@ -3762,7 +3812,32 @@ pub async fn run_hunt_request_with_parent(request: HuntRequest, factory: Arc<dyn
     run_hunt_with_factory(request, factory, limiters, parent).await
 }
 
-struct HuntTool;
+/// Takes `slots` admission units for a hunt (one per concurrent Raptor), mapping the
+/// typed refusal into the tool error before any Raptor exists.
+async fn admit_hunt(admission: &AdmissionController, slots: usize, cancel: &CancellationToken) -> anyhow::Result<AdmissionPermit> {
+    admission.admit(slots, cancel).await.map_err(|error| anyhow!("hunt refused: {error}"))
+}
+
+/// Runs a validated hunt under an explicit admission gate: overload of the Raptor
+/// budget is answered with a typed refusal (or a bounded wait) before any Raptor
+/// spawns. The `hunt` tool holds its relay-wide gate; tests and the capacity bench
+/// pass their own.
+pub async fn run_hunt_request_admitted(
+    request: HuntRequest,
+    factory: Arc<dyn RaptorFactory>,
+    admission: &AdmissionController,
+    parent: CancellationToken,
+) -> anyhow::Result<Value> {
+    let _admission = admit_hunt(admission, request.concurrency, &parent).await?;
+    let limiters = Arc::new(PackLimiters::new(hunt_limits()).map_err(|_| anyhow!("the hunt pack limits are invalid"))?);
+    run_hunt_with_factory(request, factory, limiters, parent).await
+}
+
+struct HuntTool {
+    /// Relay-wide admission shared by every hunt call of this tool set: a hunt holds
+    /// one slot per concurrent Raptor for its whole run.
+    admission: Arc<AdmissionController>,
+}
 
 #[async_trait]
 impl Tool for HuntTool {
@@ -3770,7 +3845,7 @@ impl Tool for HuntTool {
         ToolSpec {
             name: "hunt".into(),
             description: format!(
-                "Run a validated batch of parallel hunt tasks, each on its own freshly spawned isolated Rowser Raptor (its own headless Chromium process and profile), then destroy every Raptor when its task ends. Tasks (1 to {MAX_HUNT_TASKS}) take only `id` (optional unique slug, generated when omitted), `url` (optional http/https or about:blank; javascript:, data:, credential-bearing and vault:// URLs are refused before anything spawns) and `flank` (optional per-Raptor isolation, merged over a hunt-level `flank`; a proxy is only ever reported as \"configured\"). There is no eval/script/steps and no secret field in a hunt task: each task only spawns its Raptor, opens `url` and reports the committed url/title. `concurrency` (default 1, max {MAX_HUNT_CONCURRENCY}) bounds tasks in flight; `mode` is \"collectAll\" (default; partial failures come back per task with ok:false) or \"failFast\" (first failure cancels siblings and spawns nothing more); `timeoutSeconds` (default {DEFAULT_HUNT_TIMEOUT_SECONDS}, 1..={MAX_HUNT_TIMEOUT_SECONDS}) is the global deadline that cancels and drains the hunt; `barrier: true` starts all tasks together (needs concurrency >= tasks). `supervise` (default true, collectAll only) replaces a task whose Raptor driver was lost mid-task (Chrome killed/disconnected): it retries once on a fresh Raptor (new raptor_id) within the remaining deadline and marks the result `replaced` with `previous_raptor_id`/`previous_error: \"driver_lost\"`. Navigation failures (e.g. a refused URL) and failFast hunts are never retried. Everything is validated before any Raptor spawns. Returns {{hunt_id, status, mode, concurrency, barrier, supervise, replacements, replacementAttempts, results: [{{id, raptor_id, tab?, ok, outcome, error, url?, title?, flank?, replaced?, previous_raptor_id?, previous_error?, durationMs}}], durationMs}}; the tab/raptor no longer exists once its task has ended."
+                "Run a validated batch of parallel hunt tasks, each on its own freshly spawned isolated Rowser Raptor (its own headless Chromium process and profile), then destroy every Raptor when its task ends. Tasks (1 to {MAX_HUNT_TASKS}) take only `id` (optional unique slug, generated when omitted), `url` (optional http/https or about:blank; javascript:, data:, credential-bearing and vault:// URLs are refused before anything spawns) and `flank` (optional per-Raptor isolation, merged over a hunt-level `flank`; a proxy is only ever reported as \"configured\"). There is no eval/script/steps and no secret field in a hunt task: each task only spawns its Raptor, opens `url` and reports the committed url/title. `concurrency` (default 1, max {MAX_HUNT_CONCURRENCY}) bounds tasks in flight; hunts share a relay-wide Raptor budget, so a saturated relay queues a hunt (bounded) or refuses it before spawning anything; `mode` is \"collectAll\" (default; partial failures come back per task with ok:false) or \"failFast\" (first failure cancels siblings and spawns nothing more); `timeoutSeconds` (default {DEFAULT_HUNT_TIMEOUT_SECONDS}, 1..={MAX_HUNT_TIMEOUT_SECONDS}) is the global deadline that cancels and drains the hunt; `barrier: true` starts all tasks together (needs concurrency >= tasks). `supervise` (default true, collectAll only) replaces a task whose Raptor driver was lost mid-task (Chrome killed/disconnected): it retries once on a fresh Raptor (new raptor_id) within the remaining deadline and marks the result `replaced` with `previous_raptor_id`/`previous_error: \"driver_lost\"`. Navigation failures (e.g. a refused URL) and failFast hunts are never retried. Everything is validated before any Raptor spawns. Returns {{hunt_id, status, mode, concurrency, barrier, supervise, replacements, replacementAttempts, results: [{{id, raptor_id, tab?, ok, outcome, error, url?, title?, flank?, replaced?, previous_raptor_id?, previous_error?, durationMs}}], durationMs}}; the tab/raptor no longer exists once its task has ended."
             ),
             input_schema: object(
                 json!({
@@ -3831,6 +3906,10 @@ impl Tool for HuntTool {
                 bail!("hunt Raptor id `{raptor_id}` is already in use in this relay; destroy that Raptor first, then retry");
             }
         }
+        // Admission before any Raptor exists: one slot per concurrent Raptor, held for
+        // the whole hunt. A saturated relay refuses (bounded queue) instead of piling
+        // up Chrome processes past the host's safe capacity.
+        let _admission = admit_hunt(&self.admission, request.concurrency, &CancellationToken::new()).await?;
         let limiters = Arc::new(PackLimiters::new(hunt_limits()).map_err(|_| anyhow!("the hunt pack limits are invalid"))?);
         let specs: Arc<HashMap<String, HuntTaskSpec>> = Arc::new(request.tasks.iter().map(|task| (task.id.clone(), task.clone())).collect());
         let factory: Arc<dyn RaptorFactory> =
@@ -3852,7 +3931,7 @@ pub fn rowse_tools() -> Vec<Arc<dyn Tool>> {
         Arc::new(ImprintCloneTool),
         Arc::new(RequestFlareTool),
         Arc::new(VaultFillTool),
-        Arc::new(HuntTool),
+        Arc::new(HuntTool { admission: hunt_admission_controller() }),
         crate::human_control::human_control_tool(),
     ]
 }

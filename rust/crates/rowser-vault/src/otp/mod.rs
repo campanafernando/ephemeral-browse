@@ -41,6 +41,7 @@
 //! injected by the caller (see [`imap`] docs) until the mailbox gate is opened.
 
 pub mod imap;
+pub mod imap_tls;
 pub mod webhook;
 
 use std::collections::VecDeque;
@@ -57,6 +58,7 @@ use crate::replay::{OTP_REPLAY_ENV, ReplayStore};
 use crate::secret::SecretValue;
 
 pub use imap::{ImapClient, ImapConfig, ImapTransport, TcpImapTransport};
+pub use imap_tls::{DEFAULT_IMAPS_PORT, TlsImapTransport};
 pub use webhook::{CodePolicy, WebhookAuth, WebhookClient, WebhookConfig, WebhookMethod};
 
 /// Default timeout of one OTP source call (webhook request or whole IMAP flow).
