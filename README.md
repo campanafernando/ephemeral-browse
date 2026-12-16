@@ -1,6 +1,6 @@
 # Rowser (`rowser`)
 
-![Rowser — pack of raptors (preferred brand)](docs/rowser/assets/v1/swarm-icon-hq-512.png)
+![Rowser — pack of raptors (preferred brand)](docs/rowser/assets/v1/swarm-icon-gemini-512.png)
 
 **The agent-native browser for parallel swarms** — a Rust control plane (MCP/relay/CLI) with
 zero-trust `vault://` secrets and minimal human intervention (Flare). Org:
