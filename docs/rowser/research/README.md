@@ -53,3 +53,9 @@ commit named in the note, `[P]` proposal, `[M]` measured locally.
 | [`RESEARCH-INFRA-HOSTING.md`](RESEARCH-INFRA-HOSTING.md) | Dated vendor prices, capacity model, Rust build/CI and hosting recommendation. |
 | [`LOW-COST-V1.md`](LOW-COST-V1.md) | One-page low-cost pluggable V1 hosting brief (P0 single x86 host, ≈ €6–20/month; operator gate). |
 | [`RESEARCH-MODERN-BROWSERS-AGENTIC.md`](RESEARCH-MODERN-BROWSERS-AGENTIC.md) | Dated survey of modern browsers, agentic automation products and orchestration frameworks. |
+
+## Platform, coupling and decoupling
+
+| Note | Subject |
+|---|---|
+| [`OPENCODE-DECOUPLING.md`](OPENCODE-DECOUPLING.md) | Read-only OpenCode coupling inventory at `78754c5`: fork/upstream compatibility to keep (browse-* crates, protocol v3, extension, MCP env), direct OpenCode product assumptions to decouple (`opencode.json`, client surface, session metadata, dev-env paths, npm identity), and agent-first MCP → optional CLI seams. |

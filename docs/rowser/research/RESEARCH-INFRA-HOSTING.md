@@ -646,7 +646,7 @@ agent/provider account (Codex, GPT, Claude, local model, BYO-key API, etc.).
 
 | Component | State measured 2026-12-16 | In V1 low-cost budget? |
 |---|---|---|
-| Embedded OpenCode server / daemon / DB / volume | Existing operator development deployment on Railway (`opencode-data` volume 93% used, ~108 MB `openbao-volume`, OpenCode DB ~431 MB with free pages) `[C]` [`../LIMITATIONS.md`](../LIMITATIONS.md) §4, [`../V1-BACKLOG.md`](../V1-BACKLOG.md) §4, [`../ARCHITECTURE.md`](../ARCHITECTURE.md) §3 decision 5 | **No.** Not embedded, not provisioned, not paid in V1; Railway abandoned — nothing new on Railway `[C]`. |
+| Embedded OpenCode server / daemon / DB / volume | Existing operator development deployment on Railway (`opencode-data` volume 93% used, ~108 MB `openbao-volume`, OpenCode DB ~431 MB with free pages) `[C]` [`../LIMITATIONS.md`](../LIMITATIONS.md) §4, [`../V1-BACKLOG.md`](../V1-BACKLOG.md) §4, [`../ARCHITECTURE.md`](../ARCHITECTURE.md) §3 decision 5 | **No.** Not embedded, not provisioned, not paid in V1. **Operator decision 2026-12-16:** Railway is **kept for now** as the development/operator environment (OpenCode/browser/panel/Postgres/OpenBao/backups) — no migration/cancel required now; it remains outside product V1 cost and no new Rowser product workload or mutation is placed on Railway `[C]`. |
 | OpenBao, panel, Postgres, OTel/Grafana/Prometheus/Loki/Tempo | Existing development/operator stack; OpenBao resolver is opt-in and real OpenBao/TLS was not measured `[C]` [`../CAPACITY-AND-TRUST.md`](../CAPACITY-AND-TRUST.md) §5.6 | **No.** Not in P0 V1 cost. Optional external/operator-managed at P1/P2 if a real need appears. |
 | Separate control-plane VPS (old CAX11/CPX22) | Old §12 baseline reserved a second node for relay/OpenBao/panel/Postgres/OTel `[C]` | **No at P0.** Relay/control plane co-locates with the engine on the single host; add a second node only at P1. |
 | CI runner, CEF build host, dedicated proxy pool, paid LLM gateway | Dev/build/on-demand or future gated work `[C]` | **No.** Excluded from the V1 monthly floor; proxies/CI/CEF host only on a real trigger. |
@@ -885,3 +885,15 @@ external agent/model via MCP/CLI, admission 4–8, small encrypted backup** at *
 (typical **€8–15**), pending the operator's choice of provider/plan and all gates above.
 Nothing here changes pilot 0.0.1 status, formal acceptance (operator), §12-6 openness, the
 35/36 OFF and 46/47 ON tool counts, or protocol v3.
+
+
+## 15. Addendum 2026-12-16 — Railway kept for now (operator decision)
+
+The operator decided on 2026-12-16 to **keep Railway for now** as the development/operator
+environment (OpenCode, browser, panel, Postgres, OpenBao, backup services). This does not
+change the product V1 low-cost recommendation in §14: Railway is still outside V1 product
+cost, no new Rowser product workload is provisioned there, and the P0 pluggable single x86
+host remains the V1 target. Operational pending items (cost limit, volume, VACUUM, retention,
+automations, healthchecks, hardening deploy, OpenBao audit, `totp_secret`) remain operator
+gates; see `f10-railway-ledger-report.md` for the measured read-only ledger. No mutation or
+deploy was performed.

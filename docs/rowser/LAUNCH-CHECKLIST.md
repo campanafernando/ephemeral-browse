@@ -83,8 +83,8 @@
 
 - [x] `/root` relieved from 95% (271 MB free) to 55% (2.1 GB free) by preserved moves (sha256
       manifests + symlinks; nothing deleted; 2026-12-16).
-- [ ] `opencode-data` volume **93.8%** (4689.3/5000 MB): alert ≥85% + guarded prune with snapshot (operator gate).
-- [ ] Railway cost: **$15.91 current / $39.85 estimated > hard 30** (soft 15 exceeded) — operator financial decision.
+- [ ] `opencode-data` volume: Railway API **93.8%** (4689.3/5000 MB) vs local `df /root` **56% / 2.1G free** after relief (platform metric lagging/high-water; local df is current truth). Railway is **kept for now** as dev/operator env; prune/alert only as operator gate.
+- [ ] Railway cost: **$16.38 current / $40.43 estimated > hard 30** (soft 15 exceeded; opencode 1h memory max 8.00/8 GB) — operator financial decision; Railway kept for now.
 - [ ] OpenCode DB `VACUUM` in a window (~167 MB recoverable; latest hourly backup restore-tested); receiver retention 2500→48 after verifying Drive.
 - [ ] Inert automations removed/evaluated via official UI; 1m watchdog evaluated.
 - [ ] Deploy the local hardening (`69dcb84`: mirror-forwarder bounded CDP queue + session semaphore, panel cache purge) and follow the R5 healthcheck order in an operator window.

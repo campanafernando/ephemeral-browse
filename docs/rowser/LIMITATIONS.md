@@ -60,7 +60,7 @@
   metadata authentication (B1) are fixed (2026-12-16); the limits above remain.
 - **Tokenizer:** tokens median measured with provisional target `o200k`; `chars/4` errs
   42.88% on AX — LA-P1-03 (real tokenizer of the target model) open
-  ([`research/PERCEPTION-TOKENS.md`](research/PERCEPTION-TOKENS.md)).
+  ([`research/PERCEPTION-TOKENS.md`](research/PERCEPTION-TOKENS.md)). A 2026-12-16 release-profile re-measure (`--release`, `opt-level="z"`, loadavg 28–38, budget 500 ms) gave **FAIL 586.7 ms / FAIL 610.3 ms / PASS 491.0 ms** — only 1/3 under the budget, so no repeatable pass is claimed; an idle-host O2 run is still due.
 
 ## 3. Secrets, auth and humans in the loop
 

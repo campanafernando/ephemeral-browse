@@ -157,3 +157,18 @@ cargo test -p browse-cdp --test detection_matrix detection_matrix_over_a_raptor_
 - Prior measurements: [`P6-01-CORPUS.md`](P6-01-CORPUS.md),
   [`EGRESS-MEASUREMENTS.md`](EGRESS-MEASUREMENTS.md), [`P6-ENGINE.md`](P6-ENGINE.md).
 - Lane report: `f8-p6-01-egress-report.md` (Rowser session handoff directory, Phase 8).
+
+
+## 9. Update 2026-12-16 — loopback fixture validated
+
+Lane `f10-m3-release-egress` (isolated Chrome window, Chrome 0 before/after) ran the opt-in
+loopback proxy fixture:
+
+```
+BROWSE_TEST_P6_EGRESS_FIXTURE=1 cargo test -p browse-cdp --test detection_matrix p6_egress_proxy_fixture_reaches_the_proxy --locked -- --test-threads=1 --nocapture
+```
+
+Result: **PASS** (1 passed, 0 failed, 3 filtered out; 0.57 s test). The local recording proxy
+saw a request for `p6-egress.invalid`, the page title was `p6 egress proxy fixture`; no
+credentials or real external egress used. The controlled public-corpus arm with a clean proxy
+and fresh profile remains the **operator gate** (this host has no clean second egress).
