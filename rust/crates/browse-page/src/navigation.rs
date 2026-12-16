@@ -79,7 +79,9 @@ pub fn normalize_url(url: &str) -> Result<String> {
             // Other schemes hand the URL to another app (mailto:, tel:, sms:, intent:, zoommtg:, …), which takes
             // over the tab or the user's desktop.
             if !WEB_SCHEMES.contains(&scheme.as_str()) {
-                bail!("navigate only opens web pages (http, https, about:blank, data:, blob:, file:, view-source:); {scheme}: URLs open another app, so browse doesn't follow them");
+                bail!(
+                    "navigate only opens web pages (http, https, about:blank, data:, blob:, file:, view-source:); {scheme}: URLs open another app, so browse doesn't follow them"
+                );
             }
             return Ok(url.to_string());
         }
@@ -89,7 +91,8 @@ pub fn normalize_url(url: &str) -> Result<String> {
     }
     let host = url.split(['/', '?', '#']).next().unwrap_or("");
     let bare = host.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map(|(h, _)| h).unwrap_or(host);
-    if bare == "localhost" || bare.ends_with(".localhost") || bare == "127.0.0.1" || bare == "[::1]" || bare.starts_with("192.168.") || bare.starts_with("10.") {
+    if bare == "localhost" || bare.ends_with(".localhost") || bare == "127.0.0.1" || bare == "[::1]" || bare.starts_with("192.168.") || bare.starts_with("10.")
+    {
         return Ok(format!("http://{url}"));
     }
     Ok(format!("https://{url}"))
@@ -105,12 +108,7 @@ fn ready_state_matches(state: &str, target: LoadState) -> bool {
 
 /// Waits for a lifecycle state of the main frame's current document (`navigation` when known), falling back to
 /// document.readyState for documents restored from the back/forward cache, which fire no lifecycle events.
-pub async fn wait_lifecycle(
-    page: &Arc<TabPage>,
-    target: LoadState,
-    navigation: Option<&NavigationId>,
-    deadline: Instant,
-) -> bool {
+pub async fn wait_lifecycle(page: &Arc<TabPage>, target: LoadState, navigation: Option<&NavigationId>, deadline: Instant) -> bool {
     let mut last_probe = Instant::now();
     loop {
         if page.blocking_dialog().is_some() {
@@ -125,9 +123,10 @@ pub async fn wait_lifecycle(
             if right_document && last_probe.elapsed() >= Duration::from_millis(400) {
                 last_probe = Instant::now();
                 if let Ok(Ok(info)) = tokio::time::timeout(Duration::from_millis(500), page.call_value(&main, "frameInfo", vec![], false)).await
-                    && ready_state_matches(info["readyState"].as_str().unwrap_or(""), target) {
-                        return true;
-                    }
+                    && ready_state_matches(info["readyState"].as_str().unwrap_or(""), target)
+                {
+                    return true;
+                }
             }
         }
         if Instant::now() >= deadline {
@@ -209,10 +208,9 @@ pub async fn goto(page: &Arc<TabPage>, url: &str, wait: WaitUntil, timeout: Dura
                 "Navigation to the data: URL failed ({}): browsers block some top-level data: URL navigations. Serve the content from a real URL, or set it with eval (document.body.innerHTML = …)",
                 nav_err.detail
             ),
-            NavigationErrorKind::Aborted => bail!(
-                "Navigation to {url} was aborted ({}): the response may be a download (check downloads), or the page cancelled it",
-                nav_err.detail
-            ),
+            NavigationErrorKind::Aborted => {
+                bail!("Navigation to {url} was aborted ({}): the response may be a download (check downloads), or the page cancelled it", nav_err.detail)
+            }
             NavigationErrorKind::Failed => {
                 // Chrome still commits its error page for a failed navigation, a moment after the failure: wait for
                 // it, so its commit isn't taken for a navigation (or a redirect) of the next command.
@@ -395,7 +393,9 @@ pub async fn wait_for(page: &Arc<TabPage>, tab_state: &PageTab, conditions: &Wai
         // A navigation in flight: wait for its document rather than the one it is replacing.
         if let Some(pending) = page.pending_navigation() {
             let committed = page
-                .wait_until(deadline.saturating_duration_since(Instant::now()), Duration::from_millis(50), |page| page.pending_navigation().is_none() || page.blocking_dialog().is_some())
+                .wait_until(deadline.saturating_duration_since(Instant::now()), Duration::from_millis(50), |page| {
+                    page.pending_navigation().is_none() || page.blocking_dialog().is_some()
+                })
                 .await;
             if !committed {
                 bail!("Timed out after {} ms waiting for {load}: the navigation to {pending} has not committed yet", timeout.as_millis());
@@ -426,26 +426,21 @@ pub async fn wait_for(page: &Arc<TabPage>, tab_state: &PageTab, conditions: &Wai
         page.ensure_no_dialog()?;
         let mut ok = true;
         let main = page.main_frame();
-        if ok
-            && let Some(pattern) = &conditions.url {
-                ok = url_matches(pattern, &page.main_url())?;
-            }
-        if ok
-            && let Some(regex) = &conditions.url_regex {
-                ok = regex_matches(regex, "", &page.main_url())?;
-            }
-        if ok
-            && let Some(text) = &conditions.text {
-                ok = page.call_value(&main, "hasText", vec![v(text), v(conditions.exact)], false).await.map(|v| v.as_bool() == Some(true)).unwrap_or(false);
-            }
-        if ok
-            && let Some(text) = &conditions.text_gone {
-                ok = page.call_value(&main, "hasText", vec![v(text), v(conditions.exact)], false).await.map(|v| v.as_bool() == Some(false)).unwrap_or(false);
-            }
-        if ok
-            && let Some(spec) = &conditions.spec {
-                ok = element_state(page, tab_state, spec, &conditions.state).await?;
-            }
+        if ok && let Some(pattern) = &conditions.url {
+            ok = url_matches(pattern, &page.main_url())?;
+        }
+        if ok && let Some(regex) = &conditions.url_regex {
+            ok = regex_matches(regex, "", &page.main_url())?;
+        }
+        if ok && let Some(text) = &conditions.text {
+            ok = page.call_value(&main, "hasText", vec![v(text), v(conditions.exact)], false).await.map(|v| v.as_bool() == Some(true)).unwrap_or(false);
+        }
+        if ok && let Some(text) = &conditions.text_gone {
+            ok = page.call_value(&main, "hasText", vec![v(text), v(conditions.exact)], false).await.map(|v| v.as_bool() == Some(false)).unwrap_or(false);
+        }
+        if ok && let Some(spec) = &conditions.spec {
+            ok = element_state(page, tab_state, spec, &conditions.state).await?;
+        }
         if ok {
             return Ok(waiting_for.join(", "));
         }
@@ -473,9 +468,10 @@ pub fn parse_wait_for(args: &Value) -> Result<WaitFor> {
         regex_lite::Regex::new(regex).map_err(|e| anyhow!("Invalid urlRegex {regex:?}: {e}"))?;
     }
     if let Some(url) = string("url")
-        && let Some((body, flags)) = as_regex(&url) {
-            regex_matches(body, flags, "")?;
-        }
+        && let Some((body, flags)) = as_regex(&url)
+    {
+        regex_matches(body, flags, "")?;
+    }
     Ok(WaitFor {
         text: string("text"),
         text_gone: string("textGone"),

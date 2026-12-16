@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// The `browse` command of the npm package @opencode/browse: finds the native browse binary npm installed for this
-// computer (the optional dependency @opencode/browse-<target>) and runs it with the same arguments, stdio and exit
+// The `rowser` command of the npm package @ephemeral/rowser: finds the native Rowser binary npm installed for this
+// computer (the optional dependency @ephemeral/rowser-<target>) and runs it with the same arguments, stdio and exit
 // code. Shipped as dist/cli.mjs, the path installs of the TypeScript CLI wrote into agent configs
 // (`node .../dist/cli.mjs mcp`), so those keep working after `npm install -g` moves them to this package.
 import { spawn } from "node:child_process"
@@ -25,8 +25,8 @@ function musl() {
 
 function binary() {
   if (!os || !arch) return undefined
-  const executable = os === "windows" ? "browse.exe" : "browse"
-  const base = `@opencode/browse-${os}-${arch}`
+  const executable = os === "windows" ? "rowser.exe" : "rowser"
+  const base = `@ephemeral/rowser-${os}-${arch}`
   // The libc npm picked may not be the one detected (npm before 10.4 ignores `libc`), so the other is a fallback.
   const names = os === "linux" ? (musl() ? [`${base}-musl`, base] : [base, `${base}-musl`]) : [base]
   for (const name of names) {
@@ -41,8 +41,8 @@ function binary() {
 const file = binary()
 if (!file) {
   console.error(
-    `browse: no browse binary for ${process.platform}-${process.arch} is installed. Reinstall without --omit=optional ` +
-      "or --no-optional, or install the binary instead: curl -fsSL https://opencode.ai/browse/install | bash",
+    `rowser: no rowser binary for ${process.platform}-${process.arch} is installed. Reinstall without --omit=optional ` +
+      "or --no-optional, or install the binary instead: set OPENCODE_BROWSER_RELEASE_SERVICE for a Rowser release service",
   )
   process.exit(1)
 }
@@ -66,7 +66,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
   })
 }
 child.on("error", (error) => {
-  console.error(`browse: couldn't start ${file}: ${error.message}`)
+  console.error(`rowser: couldn't start ${file}: ${error.message}`)
   process.exit(1)
 })
 child.on("exit", (code, signal) => {

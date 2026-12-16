@@ -3,11 +3,11 @@
 //   extension zip  no `update_url`, no relay-pairing.json, no source maps, no test-only hooks, the default relay port,
 //                  the release version, and exactly the capabilities in store/permissions.json; the store zip (stable)
 //                  has no manifest `key`, the dev zip (loaded unpacked) has the checkout's key and a build.json
-//   npm tarball    @opencode/browse at the release version: the launcher dist/cli.mjs and package metadata, an optional
+//   npm tarball    @ephemeral/rowser at the release version: the launcher dist/cli.mjs and package metadata, an optional
 //                  dependency on each platform package, no install scripts; with --platform-tarball, it installs with
 //                  npm next to that platform package and starts its relay and MCP server
-//   bun scripts/check-artifacts.ts --version 0.1.0 --zip release/browse-extension-0.1.0.zip --tarball release/opencode-browse-0.1.0.tgz \
-//     [--platform-tarball opencode-browse-linux-x64-0.1.0.tgz]
+//   bun scripts/check-artifacts.ts --version 0.1.0 --zip release/browse-extension-0.1.0.zip --tarball release/ephemeral-rowser-0.1.0.tgz \
+//     [--platform-tarball ephemeral-rowser-linux-x64-0.1.0.tgz]
 import { $ } from "bun"
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import net from "node:net"
@@ -17,7 +17,7 @@ import { parseArgs } from "node:util"
 import { manifestVersionFields } from "./version.ts"
 
 const root = path.resolve(import.meta.dir, "..")
-export const PACKAGE_NAME = "@opencode/browse"
+export const PACKAGE_NAME = "@ephemeral/rowser"
 const DEFAULT_RELAY_PORT = "19988"
 
 /** Strings that only development or test builds contain. */
@@ -154,7 +154,7 @@ export async function checkStoreZip(zip: string, version: string, allowlist?: Al
 }
 
 /**
- * @opencode/browse (scripts/npm-package.ts): only the launcher dist/cli.mjs and package metadata, the bins the
+ * @ephemeral/rowser (scripts/npm-package.ts): only the launcher dist/cli.mjs and package metadata, the bins the
  * TypeScript package had (agent configs it wrote run `node .../dist/cli.mjs mcp`), an exact optional dependency on
  * every platform package, no other dependencies and no install scripts.
  */
@@ -182,9 +182,9 @@ export async function checkPackageTarball(tarball: string, version: string): Pro
     if (pkg.scripts && Object.keys(pkg.scripts).length) problems.push(`${label}: has scripts; installs must not run code`)
     if (pkg.dependencies && Object.keys(pkg.dependencies).length) problems.push(`${label}: has dependencies; the launcher needs only Node`)
     if (Object.keys(pkg.publishConfig ?? {}).some((key) => key !== "access")) problems.push(`${label}: sets publishConfig beyond access`)
-    for (const bin of ["browse", "opencode-browser", "opencode-browser-cli"]) if (pkg.bin?.[bin] !== "dist/cli.mjs") problems.push(`${label}: bin ${bin} should be dist/cli.mjs`)
+    for (const bin of ["rowser", "ephemeral-browse", "opencode-browser", "opencode-browser-cli"]) if (pkg.bin?.[bin] !== "dist/cli.mjs") problems.push(`${label}: bin ${bin} should be dist/cli.mjs`)
     const { LAUNCHER_TARGETS } = await import("./npm-package.ts")
-    const expected = Object.fromEntries(LAUNCHER_TARGETS.map((item) => [`@opencode/browse-${item.name}`, version]))
+    const expected = Object.fromEntries(LAUNCHER_TARGETS.map((item) => [`@ephemeral/rowser-${item.name}`, version]))
     if (JSON.stringify(pkg.optionalDependencies ?? {}) !== JSON.stringify(expected))
       problems.push(`${label}: optionalDependencies are ${JSON.stringify(pkg.optionalDependencies ?? {})}, expected ${JSON.stringify(expected)}`)
     if (!names.includes("dist/cli.mjs")) problems.push(`${label}: missing dist/cli.mjs`)
@@ -198,7 +198,7 @@ export async function checkPackageTarball(tarball: string, version: string): Pro
 }
 
 /**
- * @opencode/browse installed the way users get it (`npm install`, no lockfile) together with this machine's platform
+ * @ephemeral/rowser installed the way users get it (`npm install`, no lockfile) together with this machine's platform
  * package from the same build (`platformTarball`: npm doesn't have it yet), then through the launcher: `--version`, the
  * relay started on a free port with a throwaway home, and its MCP server asked for its tools.
  */
@@ -222,7 +222,7 @@ export async function checkPackageInstall(tarball: string, version: string, plat
       TMPDIR: directory,
     }
     const reported = await $`node ${cli} --version`.cwd(directory).env(env).quiet().nothrow()
-    if (reported.exitCode !== 0) return [`${label}: \`browse --version\` through the launcher failed:\n${tail(reported.stderr.toString())}`]
+    if (reported.exitCode !== 0) return [`${label}: \`rowser --version\` through the launcher failed:\n${tail(reported.stderr.toString())}`]
     if (reported.stdout.toString().trim() !== version) return [`${label}: the launcher's binary reports version ${reported.stdout.toString().trim()}, expected ${version}`]
     const relay = Bun.spawn(["node", cli, "serve"], { cwd: directory, env, stdout: "ignore", stderr: "pipe" })
     const relayErrors = new Response(relay.stderr).text()
@@ -230,11 +230,11 @@ export async function checkPackageInstall(tarball: string, version: string, plat
       const running = await relayVersion(port, relay)
       if (running === undefined) {
         relay.kill("SIGTERM")
-        return [`${label}: after npm install, \`browse serve\` didn't start:\n${tail(await relayErrors)}`]
+        return [`${label}: after npm install, \`rowser serve\` didn't start:\n${tail(await relayErrors)}`]
       }
       if (running !== version) return [`${label}: the installed relay reports version ${running}, expected ${version}`]
       const tools = await mcpTools(cli, directory, env)
-      return typeof tools === "number" && tools > 0 ? [] : [`${label}: after npm install, \`browse mcp\` listed no tools:\n${tail(String(tools))}`]
+      return typeof tools === "number" && tools > 0 ? [] : [`${label}: after npm install, \`rowser mcp\` listed no tools:\n${tail(String(tools))}`]
     } finally {
       relay.kill("SIGTERM")
       await relay.exited
@@ -313,15 +313,15 @@ function freePort() {
 }
 
 /**
- * A platform package (scripts/npm-package.ts): @opencode/browse-<target> at the release version with exactly
- * package/bin/browse (browse.exe on Windows, mode 755), package.json and LICENSE, the os/cpu/libc npm installs by, and
- * no install scripts. The install script (../install) downloads it from npm and runs package/bin/browse.
+ * A platform package (scripts/npm-package.ts): @ephemeral/rowser-<target> at the release version with exactly
+ * package/bin/rowser (rowser.exe on Windows, mode 755), package.json and LICENSE, the os/cpu/libc npm installs by, and
+ * no install scripts. The install script (../install) downloads it from npm and runs package/bin/rowser.
  */
 export async function checkBinaryTarball(tarball: string, version: string, target: string): Promise<string[]> {
   const label = path.basename(tarball)
   const [os, arch, ...rest] = target.split("-")
   const musl = rest.includes("musl")
-  const executable = `package/bin/${os === "windows" ? "browse.exe" : "browse"}`
+  const executable = `package/bin/${os === "windows" ? "rowser.exe" : "rowser"}`
   const problems: string[] = []
   const listing = (await $`tar -tvzf ${tarball}`.quiet().text()).split("\n").filter(Boolean)
   const entries = new Map(listing.map((line) => [line.split(/\s+/).pop()!, line.slice(0, 10)]))
@@ -340,7 +340,7 @@ export async function checkBinaryTarball(tarball: string, version: string, targe
     scripts?: Record<string, string>
     publishConfig?: Record<string, unknown>
   }
-  const want = { name: `@opencode/browse-${target}`, version, os: [os === "windows" ? "win32" : os], cpu: [arch], libc: os === "linux" ? [musl ? "musl" : "glibc"] : undefined }
+  const want = { name: `@ephemeral/rowser-${target}`, version, os: [os === "windows" ? "win32" : os], cpu: [arch], libc: os === "linux" ? [musl ? "musl" : "glibc"] : undefined }
   for (const key of ["name", "version", "os", "cpu", "libc"] as const)
     if (JSON.stringify(pkg[key]) !== JSON.stringify(want[key])) problems.push(`${label}: ${key} is ${JSON.stringify(pkg[key])}, expected ${JSON.stringify(want[key])}`)
   if (pkg.scripts && Object.keys(pkg.scripts).length) problems.push(`${label}: has scripts; installs must not run code`)

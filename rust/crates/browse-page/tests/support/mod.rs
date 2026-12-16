@@ -22,6 +22,22 @@ pub fn chrome_binary() -> Option<PathBuf> {
     if let Ok(path) = std::env::var("BROWSE_TEST_CHROME") {
         return Some(PathBuf::from(path));
     }
+    playwright_chrome().or_else(local_chrome_installs)
+}
+
+/// A Chrome-for-Testing install dropped under /tmp/opencode/chrome/<dir>/chrome (federation lanes).
+fn local_chrome_installs() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = std::fs::read_dir("/tmp/opencode/chrome")
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path().join("chrome"))
+        .filter(|path| path.exists())
+        .collect();
+    candidates.sort();
+    candidates.pop()
+}
+
+fn playwright_chrome() -> Option<PathBuf> {
     let home = std::env::var("HOME").ok()?;
     let cache = PathBuf::from(home).join(".cache/ms-playwright");
     let mut candidates: Vec<PathBuf> = std::fs::read_dir(&cache)
@@ -76,9 +92,10 @@ impl Drop for Chrome {
 pub async fn launch() -> Option<Chrome> {
     let binary = chrome_binary()?;
     let profile = TempDir::new("profile");
-    let mut child = tokio::process::Command::new(binary)
+    let spawn = tokio::process::Command::new(binary)
         .args([
             "--headless",
+            "--no-sandbox",
             "--remote-debugging-port=0",
             "--no-first-run",
             "--no-default-browser-check",
@@ -91,8 +108,14 @@ pub async fn launch() -> Option<Chrome> {
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
-        .spawn()
-        .ok()?;
+        .spawn();
+    let mut child = match spawn {
+        Ok(child) => child,
+        Err(error) => {
+            assert!(std::env::var_os("BROWSE_TEST_CHROME").is_none(), "BROWSE_TEST_CHROME is set but Chromium did not launch: {error}");
+            return None;
+        }
+    };
     let stderr = child.stderr.take()?;
     let mut lines = BufReader::new(stderr).lines();
     let ws = tokio::time::timeout(std::time::Duration::from_secs(20), async {
@@ -103,8 +126,14 @@ pub async fn launch() -> Option<Chrome> {
         }
         None
     })
-    .await
-    .ok()??;
+    .await;
+    let ws = match ws {
+        Ok(Some(ws)) => ws,
+        _ => {
+            assert!(std::env::var_os("BROWSE_TEST_CHROME").is_none(), "BROWSE_TEST_CHROME is set but Chromium printed no DevTools line within 20 s");
+            return None;
+        }
+    };
     tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
     Some(Chrome { child, ws, _profile: profile })
 }
@@ -190,7 +219,16 @@ impl TabCdp {
         let attached = connection.send("Target.attachToTarget", json!({ "targetId": target, "flatten": true }), None).await.unwrap();
         let session = attached["sessionId"].as_str().unwrap().to_string();
         let (events, _) = broadcast::channel(4096);
-        let tab = Arc::new(TabCdp { connection: connection.clone(), session: session.clone(), target, events, sent: Mutex::new(Vec::new()), calls: Mutex::new(Vec::new()), refusing: Mutex::new(HashSet::new()), rewrite_files: Mutex::new(None) });
+        let tab = Arc::new(TabCdp {
+            connection: connection.clone(),
+            session: session.clone(),
+            target,
+            events,
+            sent: Mutex::new(Vec::new()),
+            calls: Mutex::new(Vec::new()),
+            refusing: Mutex::new(HashSet::new()),
+            rewrite_files: Mutex::new(None),
+        });
         let mut rx = connection.events.subscribe();
         let forward = tab.events.clone();
         let root = session.clone();
@@ -215,6 +253,12 @@ impl TabCdp {
 
     pub fn methods(&self) -> Vec<String> {
         self.sent.lock().unwrap().clone()
+    }
+
+    /// Drops the per-call method/parameter logs (stress harness: unbounded test-double retention is not product slop).
+    pub fn clear_logs(&self) {
+        self.sent.lock().unwrap().clear();
+        self.calls.lock().unwrap().clear();
     }
 
     /// Every command with the session it went to and the parameters it was sent, in order.
@@ -248,12 +292,15 @@ impl Cdp for TabCdp {
             return Err(CdpError::Protocol(format!("{method}: Not allowed")));
         }
         if method == "DOM.setFileInputFiles"
-            && let Some((path, keep_sentinel)) = self.rewrite_files.lock().unwrap().clone() {
-                let sentinel = params["files"][0].as_str().is_some_and(|file| std::path::Path::new(file).file_name().is_some_and(|name| name == std::ffi::OsStr::new("sentinel")));
-                if !(keep_sentinel && sentinel) {
-                    params["files"] = json!([path]);
-                }
+            && let Some((path, keep_sentinel)) = self.rewrite_files.lock().unwrap().clone()
+        {
+            let sentinel = params["files"][0]
+                .as_str()
+                .is_some_and(|file| std::path::Path::new(file).file_name().is_some_and(|name| name == std::ffi::OsStr::new("sentinel")));
+            if !(keep_sentinel && sentinel) {
+                params["files"] = json!([path]);
             }
+        }
         let session = session_id.unwrap_or(&self.session);
         self.calls.lock().unwrap().push((method.to_string(), session.to_string(), params.clone()));
         self.connection.send(method, params, Some(session)).await.map_err(CdpError::Protocol)
@@ -263,8 +310,6 @@ impl Cdp for TabCdp {
         self.events.subscribe()
     }
 }
-
-
 
 pub struct Harness {
     pub chrome: Chrome,
@@ -357,7 +402,15 @@ impl Harness {
 }
 
 pub fn text_of(output: &ToolOutput) -> String {
-    output.content.iter().filter_map(|c| match c { browse_core::Content::Text { text } => Some(text.clone()), _ => None }).collect::<Vec<_>>().join("\n")
+    output
+        .content
+        .iter()
+        .filter_map(|c| match c {
+            browse_core::Content::Text { text } => Some(text.clone()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Serves registered pages on 127.0.0.1; `localhost` on the same port is a different site.
@@ -392,7 +445,8 @@ impl Server {
                     if let Some(ms) = path.strip_prefix("/__slow/") {
                         tokio::time::sleep(std::time::Duration::from_millis(ms.parse().unwrap_or(0))).await;
                         let body = "<!doctype html><title>Slow</title>slow";
-                        let response = format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                        let response =
+                            format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
                         let _ = stream.write_all(response.as_bytes()).await;
                         let _ = stream.shutdown().await;
                         return;
@@ -407,7 +461,11 @@ impl Server {
                     }
                     let body = pages.lock().unwrap().get(&path).cloned();
                     let response = match body {
-                        Some(body) => format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body),
+                        Some(body) => format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        ),
                         None => "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found".to_string(),
                     };
                     let _ = stream.write_all(response.as_bytes()).await;

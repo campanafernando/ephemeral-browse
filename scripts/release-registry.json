@@ -1,6 +1,6 @@
 {
-  "app": "browse",
-  "description": "Browse, the browser extension and CLI that let agents drive your browser (anomalyco/browse). Its Release workflow publishes the extension and every CLI binary target on the dev channel from every push to dev, and on stable from a workflow_dispatch on dev, in environment release (no approval). npm and the Chrome Web Store are published separately, not through this service.",
+  "app": "rowser",
+  "description": "Rowser, the browser control plane (ephemeral-co/rowser). Template only: the Release workflow in this tree is a dry run, so nothing publishes to this service yet. Before registering, fill in the publisher's real repository ids, refs and environment from the GitHub API (RELEASING.md).",
   "stages": [
     "production"
   ],
@@ -22,14 +22,11 @@
   },
   "publishers": [
     {
-      "repository": "anomalyco/browse",
-      "repository_id": "1435849068",
-      "repository_owner_id": "66570915",
+      "repository": "ephemeral-co/rowser",
       "workflow": ".github/workflows/release.yml",
       "refs": [
-        "refs/heads/dev"
+        "refs/heads/main"
       ],
-      "environment": "release",
       "artifacts": [
         "cli",
         "extension"

@@ -12,8 +12,8 @@ use std::time::Duration;
 use anyhow::{anyhow, bail};
 use async_trait::async_trait;
 use browse_core::{
-    Browser, BrowserDriver, BrowserEvent, GuardedTabDriver, HandoffResult, LoadState, PageEvent, TabDriver, TabId,
-    TabInfo, TabOptions, TabPolicy, TabState, TargetId,
+    Browser, BrowserDriver, BrowserEvent, GuardedTabDriver, HandoffResult, LoadState, PageEvent, TabDriver, TabId, TabInfo, TabOptions, TabPolicy, TabState,
+    TargetId,
 };
 use tokio::sync::broadcast;
 
@@ -76,9 +76,7 @@ impl TabPolicy for HarnessPolicy {
 
     async fn check_navigation(&self, url: &str) -> Result<(), String> {
         match &self.allowed_origins {
-            Some(allowed) if !origin_allowed(allowed, url) => {
-                Err(format!("browse blocked navigate to {url}: it is outside this tab's allowedOrigins"))
-            }
+            Some(allowed) if !origin_allowed(allowed, url) => Err(format!("browse blocked navigate to {url}: it is outside this tab's allowedOrigins")),
             _ => Ok(()),
         }
     }
@@ -209,14 +207,7 @@ impl Browser for HarnessBrowser {
                 bail!("Couldn't attach to the new tab: {error}");
             }
         };
-        let entry = Entry {
-            target,
-            raw: raw.clone(),
-            guarded: guard(raw.clone(), options),
-            state: Arc::default(),
-            options: options.clone(),
-            opener: None,
-        };
+        let entry = Entry { target, raw: raw.clone(), guarded: guard(raw.clone(), options), state: Arc::default(), options: options.clone(), opener: None };
         let tab = {
             let mut inner = self.inner.lock().unwrap();
             let tab = inner.next;

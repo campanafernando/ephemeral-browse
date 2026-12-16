@@ -182,10 +182,7 @@ async fn settle_recent_navigation(page: &Arc<TabPage>, deadline: Instant) {
     let left = deadline.saturating_duration_since(Instant::now());
     let cap = (left / 2).min(Duration::from_millis(1_000));
     let started = Instant::now();
-    page.wait_until(cap, Duration::from_millis(100), |page| {
-        page.lifecycle_has(&main, LoadState::NetworkIdle) || page.dialog().is_some()
-    })
-    .await;
+    page.wait_until(cap, Duration::from_millis(100), |page| page.lifecycle_has(&main, LoadState::NetworkIdle) || page.dialog().is_some()).await;
     let quiet_max = cap.saturating_sub(started.elapsed()).max(Duration::from_millis(150)).min(Duration::from_millis(400)).as_millis() as u64;
     if page.dialog().is_none() {
         let _ = tokio::time::timeout(Duration::from_millis(quiet_max + 200), page.call_value(&main, "quiet", vec![v(120), v(quiet_max)], false)).await;

@@ -39,18 +39,16 @@ pub async fn run(ctx: &ToolContext, payload: &Value) -> Result<Value> {
     let arg = payload.get("arg").cloned().unwrap_or(Value::Null);
     let timeout = Duration::from_millis(payload["timeout"].as_u64().unwrap_or(5_000));
     let tab = crate::host::tab_argument(ctx, payload)?;
+    // GAP-QUERY: the same guards eval has, before the page is attached or the caller's function runs. A
+    // revealed filled password refuses first (B10); then any filled secret refuses (G02): the function could
+    // read the field and transform its value past the exact-form redactor, so scrubbing the result is not a fix.
+    browse_page::refuse_if_password_revealed(ctx, tab).await?;
+    browse_page::refuse_if_secret_registered(ctx, tab, "query").await?;
     let page = browse_page::state::tab(ctx, tab).await?.page(ctx).await?;
     let (frame, rest) = browse_page::target::selector_frame(&page, selector, timeout).await?;
     let rest = browse_page::target::normalize_selector(if rest.trim().is_empty() { ":root" } else { rest.trim() });
     let declaration = format!(
         "async function (selector, argJson) {{\nconst elements = this.queryAll(selector);\nconst inj = this.inj;\nconst helpers = {{ visible: (el) => inj.elementState(el, 'visible').matches }};\nconst value = await ({function})(elements, JSON.parse(argJson), helpers);\nreturn ({SERIALIZE})(value) ?? null;\n}}"
     );
-    page.call_helpers_fn(
-        &frame,
-        &declaration,
-        &[Arg::Json(Value::String(rest)), Arg::Json(Value::String(arg.to_string()))],
-        true,
-        true,
-    )
-    .await
+    page.call_helpers_fn(&frame, &declaration, &[Arg::Json(Value::String(rest)), Arg::Json(Value::String(arg.to_string()))], true, true).await
 }

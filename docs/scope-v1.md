@@ -9,6 +9,13 @@
 inputs `code-research`, `web-research`, `limits-stress`, `rust-stack-research` reports. Status column updated to `bdd22a5` from orchestrator-verified lane reports
 (handoff README lane table). **DECISÃO** marks binding choices, not options. Release-prep update (docs-only commit on top of `bdd22a5`; Rust code/binary unchanged): §2.1/§10 record the executed F5/CP5 verdict; §11 records the selector-validation residual.
 
+> **Post-v1 addendum — federation `lease` (branch `federation-mcp`):** the v1
+> tool counts quoted below (e.g. §4: Plain 31 / Execute 5 / all_mcp 32, linked
+> 33) are historical and **superseded**: with the generic `lease` tool they are
+> linked 34 / Plain 32 / Execute 6 / all_mcp 33 (`pdf` off). The 26 upstream
+> tools remain intact; `lease` is the 6th fork addition. This note does not
+> rewrite the v1 record above — see §12 and `docs/federation-v0.md`.
+
 ## 0. Decisions in six lines
 
 | # | Decision | Reversibility |
@@ -222,3 +229,95 @@ Operator decisions at the F5 gate (2026-12-10):
 | `extract` **main css** | Passes Rust; `document.querySelectorAll(sel)` throws in page → actionable page error | No (throw path) |
 | `extract` **xpath-source css fields** | Rust structural check applies; in page `get()` rethrows (no `ferrs` in the xpath expr, `scrape.rs:914`) → actionable page error on throw; no `field_errors` output for xpath (`scrape.rs:953,982-990`) | **Yes in the no-throw case**: error-recovery without throwing → silent `null` |
 | `download` **`selector` arg** | **Not Rust-validated** (`parse_download`, `scrape.rs:1251`); resolved at the selection layer in page (`document.querySelector`, `scrape.rs:1342-1352`) → SyntaxError page error, or bail `selector … matched no element with an href` (`scrape.rs:1349`; recheck case 7: error + no destination file) | No silent success observed (recheck 7/7); error may read as no-match rather than invalid-selector |
+
+## 12. Post-v1 addendum — federation `lease` (one MCP, branch `federation-mcp`)
+
+Decision (2026-12-13): **one MCP only** — this fork's `browse mcp`. Federation
+is an adaptation of the same binary/config (no wrapper, service or Docker
+change; rebuild/replace the binary to ship), not a second MCP server. This
+addendum sits on top of the v1 record above; it does not rewrite it, and it
+makes no performance claim.
+
+The generic `lease` tool (`acquire`/`renew`/`release`/`status`/`list`) is the
+v0 primitive for one writer per tab among N workers — distinct from the
+internal scrape-job tab lease of D3 (§5), which still covers only the five
+scrape/job tools. TTL is 1–3600 s (default 60); `fencing` is monotonic per
+tab, incrementing only on a new grant. The lease is **advisory only** (no
+other tool checks it in v0), in relay memory (lost on relay restart, fencing
+resets), and `owner` is an explicit label with **no session identity** in v0.
+
+Superseded counts (`pdf` off): fork linked 33 → 34, Plain 31 → 32, Execute
+5 → 6, all_mcp 32 → 33. The 26 upstream tools remain intact; `lease` is the
+6th fork addition. Stress: the `lease-race` scenario runs only against the
+built Rust binary (`BROWSE_STRESS_BINARY=<built rust browse> node
+stress/run-scenarios.ts --only lease-race`); the default TS CLI has no
+`lease`. Local gate = cargo unit + MCP tests. Detail: `docs/federation-v0.md`.
+(Further superseded by §13 below.)
+
+## 13. Post-v1 addendum — session + `vault://`/`fill_secret` + HITL rect (2026-12-13)
+
+One MCP only (same `browse mcp` binary/config). This addendum sits on the v1
+record and §12 without rewriting either; it makes no performance claim.
+
+- **Session-bound lease owner:** MCP `params._meta["ai.opencode/sessionID"]`
+  per `tools/call` → validated → `OpenCode-Browser-Session` header (tool
+  calls only) → lease effective owner. Valid session = owner (explicit
+  mismatched `owner` refused generically); direct present-but-invalid header
+  refused on `acquire`/`renew`/`release`; absent = legacy explicit-owner
+  path (allowlisted ≤128). Session is **correlation, not authentication**,
+  never logged, and the lease **remains advisory** (no other tool checks it;
+  in-memory, fencing resets on relay restart). §12's "no session identity"
+  is superseded for this branch build only.
+- **`fill_secret` (7th fork addition):** generic `SecretResolver` +
+  `vault://` refs, **no provider/OpenBao client in the public fork**;
+  unset resolver = fail closed. Element-frame https explicit allowlist +
+  resolver origin↔ref pair binding, resolve-once, per-tab redaction
+  (snapshot/eval/HAR/extract, tab lifetime). The site still receives the
+  value; screenshots/recordings and cross-tab echoes are declared residuals.
+- **HITL rect (S4a):** challenge `Detection`/`Outcome` carry first-visible
+  `selector`/`frame`/`rect_css` (page CSS px, frame-owner chain; absent when
+  unknown) and origin-only `url`. Rect only — no clip/stream/click/resume.
+
+Superseded counts (`pdf` off, verified from `surface.rs`/`tools()`):
+linked 34 → 35, Plain 32 → 33, Execute 6 (unchanged; `fill_secret` is
+Plain/All only, `lease` is Plain+Execute), all_mcp 33 → 34. **The frozen
+ephemeral-v1 binary (`bdd22a5`) includes none of §12/§13.** Local gates and
+honest gaps (fake-driver `fill_secret`, Chromium-skipped HITL e2e, no
+session/`fill_secret` stress scenario yet): `docs/federation-v1.md`;
+OpenBao 2.7.3 lab evidence/corrections: `docs/openbao-lab.md`.
+
+## 14. Post-v1 addendum — federation close-out (S4b–S4d, enforcement, HTTP resolver)
+
+One MCP only (same `browse mcp` binary/config); this addendum sits on §13
+without rewriting it, and makes no performance claim.
+
+- **HITL S4b–S4d (`hitl`, 8th fork addition):** per-tab challenge session
+  with `start`/`frame`/`click`/`status`/`resume`. `frame` crops the challenge
+  element from a clip-less viewport capture (never a CDP clip on a visible
+  tab); `click` takes `fx`/`fy` fractions, re-resolves the rect and uses the
+  normal click path; a step that cannot complete returns
+  `fallback:"handoff"`. The session is in memory, expires (default 600 s),
+  has no cancel action, and the phone/PWA UI is **out of scope here** (private
+  by design). browse never solves a challenge; captcha/2FA/SMS/selfie/payment
+  remain operator gates via `handoff`.
+- **Opt-in lease enforcement:** `OPENCODE_BROWSER_LEASE_ENFORCE` (`write`/
+  `all`, default off) makes gated write tools refuse unless the caller holds
+  the tab's live lease; §13's "remains advisory" is the default, not the only
+  mode. It is a policy on a forgeable session header (correlation, not
+  authentication), has no mid-call re-check, and does not gate `hitl`.
+- **Generic HTTP resolver client:** the public fork now ships
+  `HttpSecretResolver` (`OPENCODE_BROWSER_SECRET_RESOLVER_URL`/`_TOKEN`),
+  still with **no provider-specific client**; the adapter/sidecar is a
+  private deployment. Unset = fail closed.
+- **Local OpenBao 5/3 drill:** config-mode Raft, real 5 shares/threshold 3,
+  seal/unseal, declarative audit, AppRole, snapshot/RPO, restart-sealed,
+  rotation, fresh restore, canary-clean audit (110/110). This closes local
+  Shamir evidence, not production deployment; the production host, TLS,
+  rekey and seal monitor stay out of scope.
+
+Superseded counts (`pdf` off, verified from `surface.rs`/`tools()`):
+linked 35 → 36, Plain 33 → 34, Execute 6 (unchanged; `hitl` and `fill_secret`
+are Plain/All only, `lease` is Plain+Execute), all_mcp 34 → 35. **The frozen
+ephemeral-v1 binary (`bdd22a5`) includes none of §12–§14.** Detail and
+residuals: `docs/federation-v1.md`, `docs/federation-close.md`,
+`docs/openbao-lab.md`.

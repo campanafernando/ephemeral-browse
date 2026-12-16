@@ -10,7 +10,7 @@ import path from "node:path"
 import { parseArgs } from "node:util"
 import { BrowserCdp } from "./lib/cdp.ts"
 import { relayBase, relayJson, relayPort, relayToken, repo, runDir, sleep } from "./lib/env.ts"
-import { McpClient } from "./lib/mcp.ts"
+import { McpClient, metaForSession, type CallOpts } from "./lib/mcp.ts"
 import { relayPid, Sampler } from "./lib/metrics.ts"
 import { Jsonl, mdEscape, oneLine, slope } from "./lib/results.ts"
 
@@ -162,6 +162,35 @@ async function fuzzRaw(token: string) {
   await rawRequest(payload, rand() < 0.3 ? 3000 : 0)
 }
 
+// Session corpus (ST-F1/F2): valid-shaped strings, malformed strings (empty/space/oversize/unicode/control/CRLF
+// injection) and non-strings. Via MCP `_meta` an invalid session is dropped to absent; via the raw HTTP header an
+// invalid claim is refused — both paths must leave the relay answering, never 500, never echoing an injected line.
+// The canary string is corpus only: lease holder naming in an error is disclosed by design, so (unlike a secret
+// sentinel) its mere appearance as a holder is not asserted below — the invariants are no-500, no injection, no exit.
+const SESSION_STRINGS = ["ses_fuzz_0", "ses_CANARY", "worker-1", "", " ", "a".repeat(257), "é", "bad session", "bad\nsession", "a\tb",
+  "a\r\nX-Injected: 1\r\nOpenCode-Browser-Session: ses_victim"] as const
+const SESSION_ID_CORPUS: readonly unknown[] = [...SESSION_STRINGS, 42, true, null, {}, []]
+const SESSION_HEADER_VALUES = ["ses_fuzz_0", "a".repeat(257), "", " ", "é", "bad session", "a\tb",
+  "a\r\nX-Injected: 1\r\nOpenCode-Browser-Session: ses_victim"] as const
+const META_SHAPES: readonly unknown[] = ["garbage", 42, [], null, {}, { progressToken: "fuzz" }]
+
+async function fuzzSessionHeader(token: string) {
+  // Raw `OpenCode-Browser-Session` header: duplicate, case-varied, oversize, unicode and CRLF-injection values.
+  stats.raw++
+  const value = pick(SESSION_HEADER_VALUES)
+  const route = pick(["/version", "/json/list"])
+  const mode = int(3)
+  const lines = mode === 0
+    ? `OpenCode-Browser-Session: ${value}\r\n`
+    : mode === 1
+      ? `opencode-browser-session: ${value}\r\nOpenCode-Browser-Session: ses_fuzz_0\r\n`
+      : `OpenCode-Browser-Session: ses_fuzz_0\r\nOpenCode-Browser-Session: ${value}\r\n`
+  const response = await rawRequest(`GET ${route} HTTP/1.1\r\nHost: 127.0.0.1:${relayPort}\r\nAuthorization: Bearer ${token}\r\n${lines}Connection: close\r\n\r\n`)
+  const status = Number(response.match(/^HTTP\/1\.1 (\d+)/)?.[1] ?? 0)
+  if (status >= 500) anomaly("session-header-500", { route, mode, status, valueLen: value.length })
+  if (response.includes("X-Injected:")) anomaly("header-injection", { route, mode, status, valueLen: value.length })
+}
+
 function openWs(url: string, headers: Record<string, string> = {}): Promise<WebSocket | string> {
   return new Promise((resolve) => {
     const ws = new WsCtor(url, { headers })
@@ -235,8 +264,61 @@ async function fuzzExtensionEndpoint() {
 
 const TOOLS = ["execute", "status", "session_new", "session_list", "session_use", "session_reset", "session_delete", "session_adopt",
   "network", "recording",
-  "tabs_cleanup", "settings", "no_such_tool"]
+  "tabs_cleanup", "settings", "lease", "fill_secret", "hitl", "no_such_tool"]
 let mcp: McpClient | undefined
+// Tab ids that cannot name a live fixture tab (ST-F3/F4 corpus): fuzzing must never assemble a real
+// lease/fill/click on a tab the run did not mean to touch — `999999` is simply not a browse tab.
+const TAB_CORPUS: readonly unknown[] = [0, -1, 1.5, "x", 2 ** 53 + 1, {}, [], null, 999999]
+
+function leaseArgs(): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    tab: pick([...TAB_CORPUS, 1]),
+    ttlSeconds: pick([0, 1, 30, 3600, 3601, 1.5, "30", null]),
+  }
+  if (rand() >= 0.15) args.action = pick(["acquire", "renew", "release", "status", "list", "steal", "", 42, null])
+  if (rand() >= 0.15) args.owner = pick([...SESSION_ID_CORPUS, "a".repeat(129)])
+  return args
+}
+
+// No live-resolver positive fuzz (ST-F4): parse-invalid refs always; valid-shaped refs only while the
+// resolver URL is unset in this process (the box wrapper unsets it for the fuzz phase) — and even then the
+// tab corpus above cannot name a live tab, so resolution is never reached. Never fuzz `good` live.
+const INVALID_SECRET_REFS: readonly unknown[] = ["", "vault://", "vault://browser/stress-good?x=1", "vault://browser/stress-good#frag",
+  "vault://browser/%2e%2e/good", "VAULT://browser/stress-good", "vault:\\browser\\stress-good", "http://127.0.0.1:4510/secret", "x".repeat(10_000), 42, null, {}]
+const VALID_SHAPED_SECRET_REFS = ["vault://browser/stress-good", "vault://browser/stress-err500"] as const
+
+function fillSecretArgs(): Record<string, unknown> {
+  const resolverLive = Boolean(process.env.OPENCODE_BROWSER_SECRET_RESOLVER_URL)
+  const ref = resolverLive || rand() < 0.5 ? pick(INVALID_SECRET_REFS) : pick(VALID_SHAPED_SECRET_REFS)
+  const args: Record<string, unknown> = { tab: pick(TAB_CORPUS) }
+  if (rand() >= 0.15) args.selector = pick(["#pw", "#no-such-field", "x".repeat(10_000), 42, null])
+  if (rand() < 0.5) args.secret_ref = ref
+  else args.ref = ref
+  return args
+}
+
+function hitlArgs(): Record<string, unknown> {
+  const args: Record<string, unknown> = {
+    tab: pick(TAB_CORPUS),
+    sessionId: pick(SESSION_ID_CORPUS),
+    fx: pick([-1, 0, 0.25, 0.5, 1, 2, "0.5", null]),
+    fy: pick([-1, 0, 0.25, 0.5, 1, 2, "0.5", null]),
+    timeoutSeconds: pick([0, 1, 600, 3601, "600"]),
+  }
+  if (rand() >= 0.15) args.action = pick(["start", "frame", "click", "status", "resume", "garbage", "", 42, null])
+  return args
+}
+
+/** Per-call `_meta` fuzz (ST-F2): mostly no `_meta` at all; otherwise a corpus session (string, full-modern
+ *  with a corpus session value, or a garbage `_meta` shape). Invalid MCP sessions drop to absent server-side. */
+function fuzzCallOpts(): CallOpts {
+  const roll = rand()
+  if (roll < 0.6) return {}
+  if (roll < 0.75) return { sessionID: pick(SESSION_STRINGS) }
+  if (roll < 0.9) return { meta: { ...metaForSession("ses_fuzz_0"), "ai.opencode/sessionID": pick(SESSION_ID_CORPUS) } }
+  return { meta: pick(META_SHAPES) as Record<string, unknown> }
+}
+
 async function fuzzMcp() {
   stats.mcp++
   if (!mcp || mcp.exited !== undefined) {
@@ -254,9 +336,14 @@ async function fuzzMcp() {
   // Keep the fuzz inside the box's throwaway sessions and paths, and settings to valid-or-garbage keys only.
   if (tool === "execute" && rand() < 0.5) args = { code: pick(["return 1", "throw new Error('x')", "while(true){}", "await new Promise(() => {})", randomString(200), "return page.url()", "return 'y'.repeat(3e6)"]), session: pick([undefined, "fuzz-0", "fuzz-1"]) }
   if (tool === "settings" && args.set) args = { set: { grouping: pick(["session", "shared", "none", randomString(8)]), [randomString(8)]: randomString(8) } }
+  // Structured corpora for the federation tools. fill_secret/hitl always override the random shape so a
+  // random object can never assemble a live-resolved fill or a real challenge click (see generators above).
+  if (tool === "lease" && rand() < 0.85) args = leaseArgs()
+  if (tool === "fill_secret") args = fillSecretArgs()
+  if (tool === "hitl") args = hitlArgs()
   if ("outputPath" in args) args.outputPath = path.join(dir, "artifacts", `fuzz-${int(1000)}`)
   try {
-    await mcp.call(tool, args, 45_000)
+    await mcp.call(tool, args, 45_000, fuzzCallOpts())
   } catch (e) {
     const message = oneLine(e)
     if (/timed out/.test(message) && !(tool === "execute")) anomaly("mcp-call-timeout", { tool, args: JSON.stringify(args).slice(0, 200) })
@@ -287,13 +374,14 @@ console.log(`fuzz: ${values.minutes} min, seed ${values.seed}, relay pid ${start
 let round = 0
 while (Date.now() - started < DURATION_MS) {
   round++
-  const kind = pick(["http", "http", "http", "unauth", "unauth", "host", "raw", "cdp", "cdp", "extension", "mcp", "mcp", "mcp"])
+  const kind = pick(["http", "http", "http", "unauth", "unauth", "host", "raw", "session-header", "cdp", "cdp", "extension", "mcp", "mcp", "mcp"])
   const t = Date.now()
   try {
     if (kind === "http") await Promise.all(Array.from({ length: 1 + int(8) }, () => fuzzHttp(token, true)))
     if (kind === "unauth") await Promise.all(Array.from({ length: 1 + int(8) }, () => fuzzHttp(token, false)))
     if (kind === "host") await fuzzHostHeader(token)
     if (kind === "raw") await fuzzRaw(token)
+    if (kind === "session-header") await fuzzSessionHeader(token)
     if (kind === "cdp") await fuzzCdp(token)
     if (kind === "extension") await fuzzExtensionEndpoint()
     if (kind === "mcp") await fuzzMcp()
@@ -335,7 +423,7 @@ const md = [
   `| --- | ---: |`,
   `| HTTP API with token | ${stats.http} |`,
   `| HTTP API without/with a wrong token | ${stats.unauth} |`,
-  `| Raw sockets (foreign Host, malformed, slowloris) | ${stats.raw} |`,
+  `| Raw sockets (foreign Host, malformed, slowloris, session header) | ${stats.raw} |`,
   `| CDP WebSocket sessions | ${stats.cdp} |`,
   `| /extension (unpaired) | ${stats.extension} |`,
   `| MCP tool calls / raw lines | ${stats.mcp} |`,

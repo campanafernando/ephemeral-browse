@@ -130,7 +130,9 @@ impl Relay {
         if st.reconnect_owners.values().any(|k| k.tab == tab) || st.restorable.values().any(|r| r.tab == tab) {
             bail!("Tab {tab} belongs to a browser that isn't connected right now. {}", self.not_connected_advice_for(&st));
         }
-        bail!("Tab {tab} isn't a browse tab: browse didn't open it and the user didn't lend it. Open one with navigate (without tab), or list the tabs you can use with tabs.")
+        bail!(
+            "Tab {tab} isn't a browse tab: browse didn't open it and the user didn't lend it. Open one with navigate (without tab), or list the tabs you can use with tabs."
+        )
     }
 
     /// The running call uses the tab: the tab counts as busy until the call ends, and the call's warnings include the
@@ -160,7 +162,16 @@ impl Relay {
             None => None,
         };
         let group = options.group.as_deref().and_then(crate::registry::clean_group);
-        Ok(TabOptions { group, allowed_origins, read_only: options.read_only, keep_visible: options.keep_visible, keep_open: options.keep_open, browser: options.browser.clone(), new_window: options.new_window, window_of: options.window_of.clone() })
+        Ok(TabOptions {
+            group,
+            allowed_origins,
+            read_only: options.read_only,
+            keep_visible: options.keep_visible,
+            keep_open: options.keep_open,
+            browser: options.browser.clone(),
+            new_window: options.new_window,
+            window_of: options.window_of.clone(),
+        })
     }
 
     /// Turns the idle-close exemption on or off for a tab, and tells the extension, which runs its own idle cleanup.
@@ -244,7 +255,9 @@ impl Relay {
     /// one back.
     pub fn warn_keep_open_unavailable(&self, tab: i64, link: &Link) {
         let version = link.version.as_deref().map(|v| format!(" ({v})")).unwrap_or_default();
-        let warning = format!("The connected browse extension{version} can't keep tabs open yet, so this tab still closes when idle. Update the extension to 0.1.2 or newer to keep it open.");
+        let warning = format!(
+            "The connected browse extension{version} can't keep tabs open yet, so this tab still closes when idle. Update the extension to 0.1.2 or newer to keep it open."
+        );
         if let Some(entry) = self.st().tabs.get_mut(&tab) {
             entry.add_warning(warning);
         }
@@ -260,14 +273,13 @@ impl Relay {
             // Only a browser browse knows (installed, or paired before) can be reconnecting; any other name fails at once.
             let pairings = crate::pairing::read_browser_pairings(&self.paths);
             let wanted = name.to_lowercase();
-            let paired = pairings.values().any(|p| {
-                p.id.as_deref().is_some_and(|id| id.to_lowercase() == wanted) || p.name.as_deref().is_some_and(|n| n.to_lowercase() == wanted)
-            });
-            let known = paired
-                || {
-                    let st = self.st();
-                    st.known.values().any(|k| k.id == wanted || k.name.to_lowercase() == wanted)
-                };
+            let paired = pairings
+                .values()
+                .any(|p| p.id.as_deref().is_some_and(|id| id.to_lowercase() == wanted) || p.name.as_deref().is_some_and(|n| n.to_lowercase() == wanted));
+            let known = paired || {
+                let st = self.st();
+                st.known.values().any(|k| k.id == wanted || k.name.to_lowercase() == wanted)
+            };
             let wait = if paired && self.age() < COLD_START_WAIT { self.cold_start_wait() } else { RECONNECT_WAIT };
             let found = known && self.wait_until(wait, |st| st.link_by_name(name).is_some_and(|l| l.connected())).await;
 
@@ -278,7 +290,10 @@ impl Relay {
                 Some(link) => bail!("Browser '{}' isn't ready yet; try again in a moment.", link.id),
                 None => {
                     let connected = st.links.iter().map(|l| format!("{} ({})", l.id, l.name)).collect::<Vec<_>>().join(", ");
-                    bail!("No connected browser is called \"{name}\". {}", if connected.is_empty() { "No browser is connected.".to_string() } else { format!("Connected: {connected}.") })
+                    bail!(
+                        "No connected browser is called \"{name}\". {}",
+                        if connected.is_empty() { "No browser is connected.".to_string() } else { format!("Connected: {connected}.") }
+                    )
                 }
             };
         }
@@ -309,7 +324,11 @@ impl Relay {
     }
 
     fn not_connected_advice_for(&self, st: &State) -> String {
-        if st.connected() { "Wait a moment for it to reconnect, then try again.".into() } else { "Ask the user to open that browser; browse picks the tab up again when it reconnects.".into() }
+        if st.connected() {
+            "Wait a moment for it to reconnect, then try again.".into()
+        } else {
+            "Ask the user to open that browser; browse picks the tab up again when it reconnects.".into()
+        }
     }
 
     pub fn tab_summaries(&self) -> Vec<Value> {
@@ -534,6 +553,16 @@ impl TabPolicy for RelayTabPolicy {
         }
         Ok(())
     }
+
+    /// A human lease on this tab pauses the agent: writes and raw protocol commands (AX/snapshot
+    /// reads included, since raw CDP is a write primitive) are refused until it is released. The
+    /// human's own stream input goes through the ungated raw driver, never this policy.
+    fn check_paused(&self, action: &str) -> Result<(), String> {
+        match crate::human_control::agent_pause_refusal(&self.relay, action, self.tab) {
+            Some(message) => Err(message),
+            None => Ok(()),
+        }
+    }
 }
 
 /// The relay as `browse_core::Browser`, handed to every tool.
@@ -673,11 +702,51 @@ impl Browser for RelayBrowser {
         tab_read_only(&self.0.st(), tab).unwrap_or(false)
     }
 
+    /// The lease check for a tool call made inside `execute`: the same refusal a dispatched call gets (the
+    /// session claim of the running call, no explicit owner), so an inner call cannot reach a tab leased by
+    /// another session. The outer `execute` check only covers the tab named on `execute` itself. The human
+    /// pause gate is the dispatch gate's twin here: page tools inside a script are refused on a paused tab
+    /// exactly as the same call would be at dispatch (the allowlisted bookkeeping tools stay usable).
+    async fn check_lease(&self, tool: &str, tab: TabId) -> anyhow::Result<()> {
+        let session = crate::serve::SESSION.try_with(|session| session.clone()).unwrap_or_default();
+        if let Some(message) = crate::tools::lease_call_refusal(&self.0, tool, tab, &session, None) {
+            anyhow::bail!(message);
+        }
+        if let Some(message) = crate::human_control::agent_pause_refusal(&self.0, tool, tab) {
+            anyhow::bail!(message);
+        }
+        Ok(())
+    }
+
     async fn check_input(&self, tab: TabId, action: &str) -> Result<(), String> {
         if self.0.st().handoffs.contains_key(&tab) {
             return Err(format!("browse blocked {action}: a handoff is waiting on the user in this tab"));
         }
         Ok(())
+    }
+
+    fn secret_resolver(&self) -> Option<Arc<dyn browse_core::secrets::SecretResolver>> {
+        crate::serve::current_secret_resolver()
+    }
+
+    /// The tab's Rowser Raptor id, from its direct driver key (`driver:cdp:<raptor_id>`): the real
+    /// component of the secret registry's scope (None for extension/profile tabs).
+    fn raptor_id(&self, tab: TabId) -> Option<String> {
+        let st = self.0.st();
+        st.tabs.get(&tab)?.direct()?.entry.key.strip_prefix("driver:cdp:").map(str::to_string)
+    }
+
+    fn secret_resolver_error(&self) -> Option<String> {
+        crate::serve::secret_resolver_error()
+    }
+
+    async fn check_secret_target(&self, tab: TabId, frame_url: &str, origins: &[String]) -> anyhow::Result<()> {
+        let patterns = {
+            let st = self.0.st();
+            let entry = st.tabs.get(&tab).context("The tab went away")?;
+            entry.options.allowed_origins.clone()
+        };
+        crate::domain::check_secret_target_patterns(frame_url, patterns.as_deref(), origins).map_err(anyhow::Error::msg)
     }
 
     /// A numeric tab id, or a caller-chosen id like `work-mail`.
@@ -693,7 +762,9 @@ impl Relay {
     /// The tab a caller-chosen id like `work-mail` stands for, or why it can't be used.
     pub fn resolve_chosen_tab(&self, chosen: &str) -> anyhow::Result<TabId> {
         if !browse_core::valid_chosen_id(chosen) {
-            bail!("tab must be a numeric tab id (from navigate or tabs) or a chosen id like `work-mail` (lowercase letters, digits and dashes, starting with a letter), not {chosen:?}");
+            bail!(
+                "tab must be a numeric tab id (from navigate or tabs) or a chosen id like `work-mail` (lowercase letters, digits and dashes, starting with a letter), not {chosen:?}"
+            );
         }
         let st = self.st();
         if let Some(tab) = st.tab_by_chosen(chosen) {
@@ -703,7 +774,10 @@ impl Relay {
             bail!("`{chosen}` is in a browser that isn't connected right now. Open that browser and try again; browse gives the tab back when it reconnects.");
         }
         if let Some(gone) = st.gone_tab_by_chosen(chosen) {
-            bail!("`{chosen}` is gone ({}). Open it again with tabs {{ action: \"new\", id: \"{chosen}\", url }}, or list the tabs you can use with tabs.", gone.why);
+            bail!(
+                "`{chosen}` is gone ({}). Open it again with tabs {{ action: \"new\", id: \"{chosen}\", url }}, or list the tabs you can use with tabs.",
+                gone.why
+            );
         }
         bail!("No tab has the id `{chosen}`. Open it with tabs {{ action: \"new\", id: \"{chosen}\", url }}; tabs lists the tabs you can use.")
     }

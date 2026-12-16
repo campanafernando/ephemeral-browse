@@ -21,8 +21,8 @@ async fn the_client_name_decides_tools_and_instructions() {
     };
     let get = |path: &'static str, client: &'static str| ask(path, client, None);
     let names = |tools: Value| tools.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
-    // This registry has no execute tool; the execute surface keeps status and tabs.
-    assert_eq!(names(get("/tools", "claude-code").await), ["status", "tabs"]);
+    // This registry has no execute tool; the execute surface keeps status, tabs and lease.
+    assert_eq!(names(get("/tools", "claude-code").await), ["status", "tabs", "lease"]);
     assert!(names(get("/tools", "opencode").await).contains(&"handoff".to_string()));
     let plain = get("/instructions", "opencode").await;
     assert!(plain["instructions"].as_str().unwrap().contains("Pass that `tab` to every other tool"), "{plain}");
@@ -30,7 +30,7 @@ async fn the_client_name_decides_tools_and_instructions() {
     assert!(scripted["instructions"].as_str().unwrap().contains("execute"), "{scripted}");
     // A client that asks for its tools (`browse mcp --tools`) gets them whatever its name.
     assert!(names(ask("/tools", "codex", Some("plain")).await).contains(&"handoff".to_string()));
-    assert_eq!(names(ask("/tools", "opencode", Some("execute")).await), ["status", "tabs"]);
+    assert_eq!(names(ask("/tools", "opencode", Some("execute")).await), ["status", "tabs", "lease"]);
     let asked = ask("/instructions", "codex", Some("plain")).await;
     assert!(asked["instructions"].as_str().unwrap().contains("Pass that `tab` to every other tool"), "{asked}");
 }

@@ -83,7 +83,8 @@ impl Tool for PdfTool {
         ToolSpec {
             name: "pdf".into(),
             description: "Save the tab as a PDF file, laid out as the browser prints it (print styles, pages, selectable \
-                text). Lengths are inches. Returns {path, bytes}."
+                text). Lengths are inches. Returns {path, bytes}. Refused on a tab where fill_secret filled a secret, \
+                and while a filled password field is shown in plain text: a printed page could carry the filled value."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -115,6 +116,14 @@ impl Tool for PdfTool {
         respond(
             async {
                 let tab = target_tab(&args)?;
+                // G03/B10: refuse before any print capture: a revealed filled password field (B10), and any
+                // filled secret at all (a printed page carries field values as selectable text, masked or not,
+                // and cannot be scrubbed afterwards). Both refusals are generic and name no value.
+                browse_page::refuse_if_password_revealed(&ctx, tab).await?;
+                let has_secret = browse_core::secrets::tab_registry(&ctx, tab).await.map(|registry| !registry.is_empty()).unwrap_or(false);
+                if has_secret {
+                    bail_user!("pdf export is refused on a tab where fill_secret filled a secret: a printed page could carry the filled value.");
+                }
                 if !ctx.browser.lab_enabled(tab, LAB).await {
                     bail_user!("{LAB_OFF}");
                 }

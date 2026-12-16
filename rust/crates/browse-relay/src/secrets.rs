@@ -5,15 +5,14 @@ use std::path::Path;
 use anyhow::anyhow;
 
 use browse_core::rand::{b64url, random_bytes, random_hex};
-use sha2::{Digest, Sha256};
 
 use crate::paths::{self, Paths};
 
 /// Constant-time comparison of two secrets of any length.
 pub fn secrets_equal(expected: &str, actual: Option<&str>) -> bool {
     let Some(actual) = actual else { return false };
-    let a = Sha256::digest(expected.as_bytes());
-    let b = Sha256::digest(actual.as_bytes());
+    let a = browse_core::sha256::sha256(expected.as_bytes());
+    let b = browse_core::sha256::sha256(actual.as_bytes());
     let same = a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0;
     same && expected.len() == actual.len()
 }
@@ -30,9 +29,10 @@ pub fn relay_token(paths: &Paths) -> anyhow::Result<String> {
         {
             use std::os::unix::fs::PermissionsExt;
             if let Ok(meta) = std::fs::metadata(file)
-                && meta.permissions().mode() & 0o077 != 0 {
-                    let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600));
-                }
+                && meta.permissions().mode() & 0o077 != 0
+            {
+                let _ = std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600));
+            }
         }
         std::fs::read_to_string(file).ok().map(|text| text.trim().to_string())
     };

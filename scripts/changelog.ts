@@ -11,7 +11,8 @@
 //   - One line each.
 //   ## Fixes
 //   - What works now.
-// The Release workflow writes it from the dispatch's release_notes (.github/release/tag-release.sh).
+// The Release workflow writes it from the dispatch's release_notes (.github/release/tag-release.sh) when a publish
+// pipeline exists; this tree's Release workflow is a dry run.
 // `bun scripts/changelog.ts check <version>` lints one; `notes <version>` prints the GitHub release body.
 import { existsSync, readFileSync } from "node:fs"
 import path from "node:path"

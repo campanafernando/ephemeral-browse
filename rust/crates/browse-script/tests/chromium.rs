@@ -141,9 +141,59 @@ return {{
     assert_eq!(caught, "TimeoutError");
 
     // Navigation, history and the aftermath.
-    let text = h.script(r###"await page.click("text=Next page"); await page.waitForURL("**/next"); const t = await page.title(); await page.goBack(); return t"###).await;
+    let text = h
+        .script(r###"await page.click("text=Next page"); await page.waitForURL("**/next"); const t = await page.title(); await page.goBack(); return t"###)
+        .await;
     assert!(text.starts_with("Next") && text.contains("navigation"), "{text}");
     assert_eq!(h.value("page.url()").await, url);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn query_refuses_while_a_filled_secret_is_registered() {
+    let h = harness!();
+    let url = h.server.page("/form", FORM);
+    h.script(&format!("await page.goto({url:?})")).await;
+    let tab = h.current.lock().unwrap().unwrap();
+    let filled = h.call("fill_secret", json!({ "tab": tab, "secret_ref": "vault://team/app/password", "selector": "#pw" })).await;
+    assert!(!filled.is_error, "fill_secret failed: {}", text_of(&filled));
+
+    // page.$$eval and locator.evaluateAll reach the same query host op: both must refuse before the caller
+    // function runs, and the refusal must never echo the filled value.
+    for code in [
+        r##"return await page.$$eval("#pw", (els) => els.map((e) => e.value))"##,
+        r##"return await page.locator("#pw").evaluateAll((els) => els.map((e) => e.value))"##,
+    ] {
+        let (text, output) = h.run(code).await;
+        assert!(output.is_error && text.contains("query is refused on a tab where fill_secret filled a secret"), "{code}: {text}");
+        assert!(!text.contains(support::SECRET_CANARY), "the canary reached the query output: {text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn execute_checks_the_lease_on_every_inner_call() {
+    let h = harness!();
+    let url = h.server.page("/form", FORM);
+    h.script(&format!("await page.goto({url:?})")).await;
+    let first = h.current.lock().unwrap().unwrap();
+    // A second tab exists, leased by someone else; the caller holds only the first.
+    let second = h.value(&format!("const t = await browse.tabs({{ action: 'new', url: {url:?} }}); return t.tab")).await;
+    let second = second.as_i64().unwrap();
+    assert_ne!(first, second);
+    *h.lease.held.lock().unwrap() = Some(vec![first]);
+
+    // The outer `execute` names the first tab, but the inner call acts on the second: refused before page work.
+    let (text, output) = h.run(&format!("return await browse.fill({{ tab: {second}, selector: '#email', value: 'x' }})")).await;
+    assert!(output.is_error && text.contains("leased by another session"), "{text}");
+    // `execute` without a tab is not a bypass either.
+    let output = h
+        .call("execute", json!({ "code": format!("return await browse.fill({{ tab: {second}, selector: '#email', value: 'x' }})"), "timeoutMs": 60000 }))
+        .await;
+    assert!(output.is_error && text_of(&output).contains("leased by another session"), "{}", text_of(&output));
+    // The caller's own tab still works through the same execute.
+    let (text, output) = h.run(&format!("return await browse.fill({{ tab: {first}, selector: '#email', value: 'held@b.co' }})")).await;
+    assert!(!output.is_error, "{text}");
+    let (text, output) = h.run(&format!("return await browse.eval({{ tab: {first}, expression: \"document.getElementById('email').value\" }})")).await;
+    assert!(!output.is_error && text.contains("held@b.co"), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -209,7 +259,11 @@ return r
     assert_eq!(tabs["after"], 1);
 
     // Raw tools, and an unsupported Playwright API naming the alternative.
-    let raw = h.value(r###"const r = await browse.eval({ expression: "document.title" }); const w = await browse.waitFor({ text: "Sign up" }); return [r, typeof w]"###).await;
+    let raw = h
+        .value(
+            r###"const r = await browse.eval({ expression: "document.title" }); const w = await browse.waitFor({ text: "Sign up" }); return [r, typeof w]"###,
+        )
+        .await;
     assert_eq!(raw, json!(["Form", "object"]));
     let (text, output) = h.run("await context.addCookies([])").await;
     assert!(output.is_error && text.contains("not supported") && text.contains("cookies"), "{text}");
@@ -282,7 +336,11 @@ async fn report_watch_scripts_run_unchanged() {
         include_str!("scripts/altsearch.js").replace("https://x.com", &base)
     );
     let value = h.value(&script).await;
-    assert_eq!(value["status"], json!({ "suspended_one": "suspended", "missing_one": "missing", "protected_one": "protected", "broken_one": "error", "acme_dev": "visible", "acme_team": "visible" }), "{value}");
+    assert_eq!(
+        value["status"],
+        json!({ "suspended_one": "suspended", "missing_one": "missing", "protected_one": "protected", "broken_one": "error", "acme_dev": "visible", "acme_team": "visible" }),
+        "{value}"
+    );
     assert_eq!(value["errors"], json!([]), "{value}");
     assert_eq!(value["users"].as_array().unwrap().len(), 16, "{value}");
     assert_eq!(value["users"][0]["handle"], "acme_dev");

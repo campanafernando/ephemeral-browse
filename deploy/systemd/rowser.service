@@ -1,0 +1,37 @@
+[Unit]
+Description=Rowser relay (agentic browser control plane)
+Documentation=file://%h/.local/share/browse
+After=network.target
+
+[Service]
+Type=simple
+# Rowser's own profile; builds before the profile switch ignore it and keep the legacy default.
+Environment=OPENCODE_BROWSER_PROFILE=rowser
+# Keys only, all optional: see deploy/rowser.env.example. A missing file is fine.
+EnvironmentFile=-%h/.config/rowser/rowser.env
+# Adjust when rowser is not in the default bin folder (see `rowser status`).
+ExecStart=%h/.local/bin/rowser serve
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=15
+
+# Rowser only writes under its own XDG roots; everything else is read-only to it.
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.config/browse %h/.local/share/browse %h/.local/state/browse %h/.cache/browse
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target

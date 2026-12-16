@@ -1,4 +1,4 @@
-//! The agent picker `browse install` shows in a terminal (cli/src/setup/agent-picker.ts): OpenCode first, then the
+//! The agent picker `rowser install` shows in a terminal (cli/src/setup/agent-picker.ts): OpenCode first, then the
 //! agents found on this computer, ticked as the last install left them; typing searches every agent install knows.
 
 use std::io::Write;
@@ -18,7 +18,7 @@ const GREEN: &str = "\x1b[32m";
 const YELLOW: &str = "\x1b[33m";
 const RESET: &str = "\x1b[0m";
 const ROWS: usize = 10;
-const QUESTION: &str = "Set browse up in these agents?";
+const QUESTION: &str = "Set rowser up in these agents?";
 
 /// Whether every letter of `query` appears in `text` in order.
 fn fuzzy(query: &str, text: &str) -> bool {
@@ -45,7 +45,13 @@ impl Picker<'_> {
         let query = self.query.trim().to_lowercase();
         self.choices
             .iter()
-            .filter(|c| if query.is_empty() { c.installed || self.selected.contains(&c.name) || c.name == "opencode" } else { fuzzy(&query, c.label) || fuzzy(&query, c.name) })
+            .filter(|c| {
+                if query.is_empty() {
+                    c.installed || self.selected.contains(&c.name) || c.name == "opencode"
+                } else {
+                    fuzzy(&query, c.label) || fuzzy(&query, c.name)
+                }
+            })
             .collect()
     }
 
@@ -64,7 +70,8 @@ impl Picker<'_> {
         self.cursor = self.cursor.min(len.saturating_sub(1));
         let shown = self.shown();
         let mut lines = vec![format!("{CYAN}◆{RESET}  {QUESTION}")];
-        let count = if self.query.is_empty() { String::new() } else { format!(" {DIM}({} match{}){RESET}", shown.len(), if shown.len() == 1 { "" } else { "es" }) };
+        let count =
+            if self.query.is_empty() { String::new() } else { format!(" {DIM}({} match{}){RESET}", shown.len(), if shown.len() == 1 { "" } else { "es" }) };
         lines.push(format!("{CYAN}│{RESET}  {DIM}Search:{RESET} {}{count}", self.query));
         if shown.is_empty() {
             lines.push(format!("{CYAN}│{RESET}  {YELLOW}No matches found{RESET}"));
@@ -77,7 +84,9 @@ impl Picker<'_> {
             lines.push(format!("{CYAN}│{RESET}  {row}"));
         }
         let select = if self.navigating || self.query.is_empty() { "Space/Tab:" } else { "Tab:" };
-        lines.push(format!("{CYAN}│{RESET}  {DIM}↑/↓{RESET} to navigate • {DIM}{select}{RESET} select • {DIM}Enter:{RESET} confirm • {DIM}Type:{RESET} to search"));
+        lines.push(format!(
+            "{CYAN}│{RESET}  {DIM}↑/↓{RESET} to navigate • {DIM}{select}{RESET} select • {DIM}Enter:{RESET} confirm • {DIM}Type:{RESET} to search"
+        ));
         lines.push(format!("{CYAN}└{RESET}"));
         self.redraw(out, &lines)
     }

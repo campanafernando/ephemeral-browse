@@ -69,10 +69,7 @@ pub(crate) fn context(cdp: Arc<FakeCdp>, roots: Vec<std::path::PathBuf>) -> Tool
 /// A context whose browser has every Labs feature on (`labs`) or off.
 pub(crate) fn context_with_labs(cdp: Arc<FakeCdp>, roots: Vec<std::path::PathBuf>, labs: bool) -> ToolContext {
     let driver: Arc<dyn TabDriver> = browse_cdp::CdpTabDriver::new(cdp);
-    ToolContext {
-        browser: Arc::new(browse_core::testing::SingleTabBrowser::new(driver).with_labs(labs)),
-        file_roots: roots,
-    }
+    ToolContext { browser: Arc::new(browse_core::testing::SingleTabBrowser::new(driver).with_labs(labs)), file_roots: roots }
 }
 
 /// Calls a tool in the fake's one tab (`tab` 1 unless the arguments name one; `"tab": null` leaves it out).

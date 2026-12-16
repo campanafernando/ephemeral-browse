@@ -29,8 +29,7 @@ pub struct CapturedBody {
     pub omitted: Option<String>,
 }
 
-pub const NOT_RETURNED: &str =
-    "not returned: only JSON, form and multipart bodies are, since other kinds can't be checked for credentials";
+pub const NOT_RETURNED: &str = "not returned: only JSON, form and multipart bodies are, since other kinds can't be checked for credentials";
 pub const TOO_LARGE: &str = "larger than the 1 MB per-body limit";
 pub const BUDGET_USED: &str = "the capture's 25 MB body budget was used up";
 pub const UNAVAILABLE: &str = "the browser no longer had the body";
@@ -129,13 +128,7 @@ impl Budget {
             return self.omitted(mime, Some(bytes.len()), BUDGET_USED, true);
         }
         self.captured_body_bytes += bytes.len();
-        CapturedBody {
-            size: Some(bytes.len()),
-            mime_type,
-            text: Some(String::from_utf8_lossy(bytes).into_owned()),
-            truncated: false,
-            omitted: None,
-        }
+        CapturedBody { size: Some(bytes.len()), mime_type, text: Some(String::from_utf8_lossy(bytes).into_owned()), truncated: false, omitted: None }
     }
 
     /// A body without text; `truncated` ones (kept out by a limit or a failure) are counted.
@@ -143,19 +136,16 @@ impl Budget {
         if truncated {
             self.truncated_body_count += 1;
         }
-        CapturedBody {
-            size,
-            mime_type: mime.unwrap_or("application/octet-stream").to_string(),
-            text: None,
-            truncated,
-            omitted: Some(reason.to_string()),
-        }
+        CapturedBody { size, mime_type: mime.unwrap_or("application/octet-stream").to_string(), text: None, truncated, omitted: Some(reason.to_string()) }
     }
 }
 
-/// Every captured exchange redacted for output; the redactor also covers values learned from later entries.
-pub fn finish(entries: &[CapturedEntry]) -> (Vec<CapturedEntry>, usize) {
+/// Every captured exchange redacted for output; the redactor also covers values learned from later entries, and
+/// `seed` — the values `fill_secret` filled into this tab, registered at any length — so a short vault secret echoed
+/// under an innocent field name is scrubbed too.
+pub fn finish(entries: &[CapturedEntry], seed: &[String]) -> (Vec<CapturedEntry>, usize) {
     let mut redactor = SecretRedactor::new();
+    redactor.add_redactions_only(seed);
     let protected: Vec<CapturedEntry> = entries.iter().map(|entry| protect_entry(entry, &mut redactor)).collect();
     let redacted: Vec<CapturedEntry> = protected.into_iter().map(|entry| redact_known_values(entry, &redactor)).collect();
     let omissions = count_redaction_omissions(entries, &redacted);
@@ -170,8 +160,7 @@ fn count_redaction_omissions(original: &[CapturedEntry], redacted: &[CapturedEnt
         .zip(redacted)
         .map(|(before, after)| {
             let request = had(before.request.body.as_ref()) && lost(after.request.body.as_ref());
-            let response = had(before.response.as_ref().and_then(|r| r.body.as_ref()))
-                && lost(after.response.as_ref().and_then(|r| r.body.as_ref()));
+            let response = had(before.response.as_ref().and_then(|r| r.body.as_ref())) && lost(after.response.as_ref().and_then(|r| r.body.as_ref()));
             request as usize + response as usize
         })
         .sum()
@@ -211,9 +200,7 @@ pub fn protect_entry(entry: &CapturedEntry, redactor: &mut SecretRedactor) -> Ca
 
 fn redact_known_values(entry: CapturedEntry, redactor: &SecretRedactor) -> CapturedEntry {
     let text = |value: &str| redactor.redact_known_substrings(value, MINIMUM_KNOWN_SUBSTRING_LENGTH);
-    let headers = |headers: Vec<Header>| {
-        headers.into_iter().map(|header| Header { value: text(&header.value), name: header.name }).collect::<Vec<_>>()
-    };
+    let headers = |headers: Vec<Header>| headers.into_iter().map(|header| Header { value: text(&header.value), name: header.name }).collect::<Vec<_>>();
     let body = |body: Option<CapturedBody>| body.map(|body| redact_structured_body(body, redactor));
     let mut entry = entry;
     entry.request.url = text(&entry.request.url);
@@ -244,9 +231,7 @@ fn redact_structured_body(body: CapturedBody, redactor: &SecretRedactor) -> Capt
 fn redact_known_scalars(value: Value, redactor: &SecretRedactor) -> Value {
     match value {
         Value::Array(items) => Value::Array(items.into_iter().map(|item| redact_known_scalars(item, redactor)).collect()),
-        Value::Object(map) => {
-            Value::Object(map.into_iter().map(|(key, item)| (key, redact_known_scalars(item, redactor))).collect())
-        }
+        Value::Object(map) => Value::Object(map.into_iter().map(|(key, item)| (key, redact_known_scalars(item, redactor))).collect()),
         Value::String(text) => Value::String(redactor.redact_known_body_substrings(&text, MINIMUM_KNOWN_BODY_SUBSTRING_LENGTH)),
         other => redactor.redact_scalar(&other),
     }
@@ -309,7 +294,7 @@ mod tests {
             // The same credential later shows up under a harmless name.
             entry("https://api.test/next?cursor=tok_live_1234567890abcdef", vec![], None, None),
         ];
-        let (redacted, omissions) = finish(&entries);
+        let (redacted, omissions) = finish(&entries, &[]);
         assert_eq!(omissions, 0);
         let text = serde_json::to_string(&redacted).unwrap();
         for secret in ["tok_live_1234567890abcdef", "abcdefghijklmnop", "hunter2hunter2", "k1234567890"] {
@@ -333,7 +318,7 @@ mod tests {
             None,
             Some(r#"{"url":"https://x/y?api_key=k1234567890","note":"signed f1234567890"}"#),
         )];
-        let (redacted, _) = finish(&entries);
+        let (redacted, _) = finish(&entries, &[]);
         let value = serde_json::to_value(&redacted[0]).unwrap();
         assert_eq!(value["request"]["url"], "https://api.test/echo?api_key=[redacted]#signature=[redacted]");
         assert_eq!(value["response"]["body"]["text"], r#"{"url":"https://x/y?api_key=[redacted]","note":"signed [redacted]"}"#);
@@ -347,7 +332,7 @@ mod tests {
             None,
             Some(r#"{"note":"sid=abcdef1234"}"#),
         )];
-        let (redacted, _) = finish(&entries);
+        let (redacted, _) = finish(&entries, &[]);
         let value = serde_json::to_value(&redacted[0]).unwrap();
         assert_eq!(value["request"]["headers"][0]["value"], "sid=[redacted]");
         assert_eq!(value["response"]["body"]["text"], r#"{"note":"sid=abcdef1234"}"#);
@@ -355,14 +340,9 @@ mod tests {
 
     #[test]
     fn short_secret_named_form_values_stay_in_body_strings() {
-        let mut exchange = entry(
-            "https://api.test/x",
-            vec![],
-            Some("api_key=k1234567890"),
-            Some(r#"{"url":"https://x/y?api_key=k1234567890"}"#),
-        );
+        let mut exchange = entry("https://api.test/x", vec![], Some("api_key=k1234567890"), Some(r#"{"url":"https://x/y?api_key=k1234567890"}"#));
         exchange.request.body.as_mut().unwrap().mime_type = "application/x-www-form-urlencoded".into();
-        let (redacted, _) = finish(&[exchange]);
+        let (redacted, _) = finish(&[exchange], &[]);
         let value = serde_json::to_value(&redacted[0]).unwrap();
         assert_eq!(value["request"]["body"]["text"], "api_key=[redacted]");
         assert_eq!(value["response"]["body"]["text"], r#"{"url":"https://x/y?api_key=k1234567890"}"#);
@@ -371,11 +351,40 @@ mod tests {
     #[test]
     fn unparseable_structured_bodies_are_omitted() {
         let entries = vec![entry("https://api.test/x", vec![], Some("{not json"), None)];
-        let (redacted, omissions) = finish(&entries);
+        let (redacted, omissions) = finish(&entries, &[]);
         assert_eq!(omissions, 1);
         let body = redacted[0].request.body.as_ref().unwrap();
         assert!(body.text.is_none() && body.truncated);
         assert_eq!(body.omitted.as_deref(), Some(UNREDACTABLE));
+    }
+
+    #[test]
+    fn seeded_vault_values_are_scrubbed_from_finished_exchanges() {
+        // T-LEAK-08/11: filled secrets of every length class (PIN4, OTP7, MID10, LONG16+) echoed under an
+        // innocent JSON field name, in a query value and a header are scrubbed because finish() was seeded
+        // with the tab's registry — without the seed the short ones would stay.
+        let entries = vec![entry(
+            "https://api.test/login?next=7392046&mid=midcanary9",
+            vec![Header { name: "X-Note".into(), value: "pin 4821 otp 7392046".into() }],
+            Some(r#"{"note":"the pin is 4821 ok","otp":"7392046","mid":"midcanary9","long":"LONGCANARY-16plus-value"}"#),
+            Some(r#"{"echo":"4821 and p@ss w0rd plus LONGCANARY-16plus-value"}"#),
+        )];
+        let (unseeded, _) = finish(&entries, &[]);
+        let unseeded_text = serde_json::to_string(&unseeded).unwrap();
+        assert!(unseeded_text.contains("4821"), "characterization: the unseeded floors let a short value ride: {unseeded_text}");
+
+        let seed: Vec<String> = ["4821", "7392046", "midcanary9", "LONGCANARY-16plus-value", "p@ss w0rd"].iter().map(|value| value.to_string()).collect();
+        let (redacted, omissions) = finish(&entries, &seed);
+        assert_eq!(omissions, 0);
+        let text = serde_json::to_string(&redacted).unwrap();
+        for secret in ["4821", "7392046", "midcanary9", "LONGCANARY-16plus-value", "p@ss w0rd", "p%40ss%20w0rd"] {
+            assert!(!text.contains(secret), "{secret} leaked into finished exchanges: {text}");
+        }
+        let value = serde_json::to_value(&redacted[0]).unwrap();
+        assert_eq!(value["request"]["body"]["text"], r#"{"note":"the pin is [redacted] ok","otp":"[redacted]","mid":"[redacted]","long":"[redacted]"}"#);
+        assert_eq!(value["response"]["body"]["text"], r#"{"echo":"[redacted] and [redacted] plus [redacted]"}"#);
+        assert_eq!(value["request"]["url"], "https://api.test/login?next=[redacted]&mid=[redacted]");
+        assert_eq!(value["request"]["headers"][0]["value"], "pin [redacted] otp [redacted]");
     }
 
     #[test]

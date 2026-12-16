@@ -5,8 +5,8 @@
 // display. Dev builds never go to the Chrome Web Store (they're loaded unpacked from the release service), so a dev
 // build's four-part version never has to sort below the stable release that follows it.
 //
-//   bun scripts/version.ts set <version>    writes the version into those files (the Release workflow's build jobs
-//                                           stamps a dev build's version, which its plan job computes, this way)
+//   bun scripts/version.ts set <version>    writes the version into those files (a release pipeline's build jobs
+//                                           stamp a dev build's computed version this way)
 import { readFile, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { parseArgs } from "node:util"

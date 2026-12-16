@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-labelledby="t d">
+  <title id="t">Rowser app icon</title>
+  <desc id="d">Rounded square app icon: multi-raptor swarm mark on white, derived from the original brand sheet.</desc>
+  <!-- App icon derivative. Original raster kept intact; no redraw. -->
+  <defs>
+    <clipPath id="tile"><rect x="0" y="0" width="512" height="512" rx="112"/></clipPath>
+  </defs>
+  <g clip-path="url(#tile)">
+    <rect width="512" height="512" fill="#FFFFFF"/>
+    <image href="swarm-icon-512.png" x="0" y="0" width="512" height="512"/>
+  </g>
+  <rect x="1" y="1" width="510" height="510" rx="111" fill="none" stroke="#E2E8F0"/>
+</svg>

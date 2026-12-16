@@ -3,7 +3,9 @@
 //! 2026-07-28 client skips the handshake, probes with `server/discover` and then sends the per-request `_meta` envelope
 //! on every call. It passes the client's `clientInfo.name` along (browse_core::CLIENT_HEADER), and the tools it was
 //! started with `--tools plain|execute|all` for (browse_core::TOOLS_HEADER), and the relay decides the tools and
-//! instructions that client gets.
+//! instructions that client gets. A tool call also carries the request's OpenCode session id
+//! (`params._meta["ai.opencode/sessionID"]`, browse_core::SESSION_HEADER) when it is a valid one; absent or invalid
+//! means no session, and `tools/list` never carries it.
 //!
 //! A pooled server can serve several agent sessions of a client at once. Tabs are addressed by the ids the relay hands
 //! out, so a call works with any tab id or group label it was given.
@@ -122,6 +124,8 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 skills = declares_skills(capabilities);
             }
         }
+        // Per request, never pooled connection state: two OpenCode sessions may share this process.
+        let session_id = session_id(&params);
         match method {
             "initialize" => {
                 // The handshake is the older era's: whatever probe came before, this connection's results keep the
@@ -170,7 +174,7 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 let key = format!("{:016x}{:016x}", crate::session::random_u64(), crate::session::random_u64());
                 running.calls.lock().unwrap().insert(id.to_string(), Pending { key: key.clone(), cancelled: false });
                 std::thread::spawn(move || {
-                    let mut result = call(&params, &client, &key);
+                    let mut result = call(&params, &client, &key, session_id.as_deref());
                     let cancelled = running.calls.lock().unwrap().remove(&id.to_string()).is_some_and(|p| p.cancelled);
                     // Once per process: a notify-only install tells the agent about an update to pass on.
                     if let Some((summary, command)) = update::pending_notice()
@@ -195,7 +199,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
                 });
             }
             "resources/list" => {
-                let resources = if skills { json!([{ "uri": SKILL_URI, "name": "browse", "description": SKILL_DESCRIPTION, "mimeType": "text/markdown" }]) } else { json!([]) };
+                let resources = if skills {
+                    json!([{ "uri": SKILL_URI, "name": "browse", "description": SKILL_DESCRIPTION, "mimeType": "text/markdown" }])
+                } else {
+                    json!([])
+                };
                 reply(&out, id, if modern { listed(json!({ "resources": resources })) } else { json!({ "resources": resources }) });
             }
             "resources/read" => match params.get("uri").and_then(Value::as_str) {
@@ -226,6 +234,12 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     let count = running.count.lock().unwrap();
     let _ = running.idle.wait_timeout_while(count, Duration::from_secs(2), |n| *n > 0);
     Ok(())
+}
+
+/// The OpenCode session id a request claims in its `_meta`, when it is a valid one (browse_core::SESSION_META_KEY).
+/// Absent, non-string or invalid means no session: the relay then falls back to the call's own arguments (the CLI).
+fn session_id(params: &Value) -> Option<String> {
+    params.get("_meta")?.get(browse_core::SESSION_META_KEY)?.as_str().and_then(|value| browse_core::claimed_session_id(Some(value)))
 }
 
 /// Whether a client's capabilities declare the Skills extension.
@@ -305,10 +319,10 @@ fn cancel(running: &Running, request: &Value) {
     });
 }
 
-fn call(params: &Value, client: &str, key: &str) -> ToolOutput {
+fn call(params: &Value, client: &str, key: &str, session: Option<&str>) -> ToolOutput {
     let name = params.get("name").and_then(Value::as_str).unwrap_or_default().to_owned();
     let arguments = params.get("arguments").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
-    relay::call_keyed(&ToolCallRequest { name: name.clone(), arguments }, Some(client), Some(key))
+    relay::call_keyed_session(&ToolCallRequest { name: name.clone(), arguments }, Some(client), Some(key), session)
         .unwrap_or_else(|error| ToolOutput::error(format!("{name} failed: {error:#}")))
 }
 
@@ -326,6 +340,28 @@ fn write(out: &Mutex<std::io::Stdout>, message: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn session_id_comes_from_each_requests_meta_or_not_at_all() {
+        let key = browse_core::SESSION_META_KEY;
+        assert_eq!(session_id(&json!({ "_meta": { key: "ses_alpha-1" } })).as_deref(), Some("ses_alpha-1"));
+        for params in [
+            json!({}),
+            json!({ "_meta": {} }),
+            json!({ "_meta": { key: "" } }),
+            json!({ "_meta": { key: "bad session" } }),
+            json!({ "_meta": { key: "bad\nsession" } }),
+            json!({ "_meta": { key: "a".repeat(257) } }),
+            json!({ "_meta": { key: 42 } }),
+            json!({ "_meta": { key: true } }),
+            json!({ "_meta": { key: {} } }),
+            json!({ "_meta": { key: [] } }),
+            json!({ "_meta": { key: null } }),
+            json!(null),
+        ] {
+            assert_eq!(session_id(&params), None, "{params}");
+        }
+    }
 
     #[test]
     fn tools_flag_picks_the_surface() {

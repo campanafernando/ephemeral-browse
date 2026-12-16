@@ -5,9 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex as SyncMutex};
 use std::time::{Duration, Instant};
 
-use browse_core::{
-    ImageFormat, ScreencastFrame, ScreencastOptions, Screenshot, ScreenshotArea, Subscription, TabDriver,
-};
+use browse_core::{ImageFormat, ScreencastFrame, ScreencastOptions, Screenshot, ScreenshotArea, Subscription, TabDriver};
 use tokio::sync::{Semaphore, oneshot};
 
 use crate::bail_user;
@@ -27,17 +25,10 @@ pub(crate) struct Screencast {
 }
 
 impl Screencast {
-    pub async fn start<S: FrameSink>(
-        driver: Arc<dyn TabDriver>,
-        frame_rate: u32,
-        quality: u32,
-        sink: Arc<SyncMutex<S>>,
-    ) -> anyhow::Result<Self> {
+    pub async fn start<S: FrameSink>(driver: Arc<dyn TabDriver>, frame_rate: u32, quality: u32, sink: Arc<SyncMutex<S>>) -> anyhow::Result<Self> {
         let (stop_tx, mut stopped) = oneshot::channel::<()>();
         let task = if let Some(sc) = driver.capture().screencast() {
-            let mut sub: Subscription<ScreencastFrame> = sc
-                .start(ScreencastOptions { frame_rate, quality })
-                .await?;
+            let mut sub: Subscription<ScreencastFrame> = sc.start(ScreencastOptions { frame_rate, quality }).await?;
             tokio::spawn(async move {
                 loop {
                     tokio::select! {
@@ -108,15 +99,7 @@ impl Drop for Screencast {
 }
 
 pub(crate) async fn still(driver: &dyn TabDriver, quality: u32) -> anyhow::Result<Vec<u8>> {
-    Ok(driver
-        .screenshot(Screenshot {
-            format: ImageFormat::Jpeg,
-            quality: Some(quality as i64),
-            area: ScreenshotArea::Viewport,
-            scale: 1.0,
-        })
-        .await?
-        .bytes)
+    Ok(driver.screenshot(Screenshot { format: ImageFormat::Jpeg, quality: Some(quality as i64), area: ScreenshotArea::Viewport, scale: 1.0 }).await?.bytes)
 }
 
 pub(crate) fn recording_size(viewport: &crate::page::Viewport) -> (u32, u32) {
@@ -191,10 +174,7 @@ pub(crate) enum WriterMessage {
     Frame { jpeg: Arc<Vec<u8>>, timestamp_ms: u64, duration_ms: u64 },
 }
 
-pub(crate) fn write_mkv(
-    file: std::fs::File,
-    messages: std::sync::mpsc::Receiver<WriterMessage>,
-) -> std::io::Result<WriterResult> {
+pub(crate) fn write_mkv(file: std::fs::File, messages: std::sync::mpsc::Receiver<WriterMessage>) -> std::io::Result<WriterResult> {
     let mut file = Some(file);
     let mut writer: Option<MjpegWriter<std::io::BufWriter<std::fs::File>>> = None;
     let mut pixel_size = None;
@@ -216,12 +196,14 @@ pub(crate) fn write_mkv(
     Ok(WriterResult { frames, end_ms, pixel_size })
 }
 
+#[expect(clippy::too_many_arguments, reason = "output finalization inputs are the mux contract")]
 pub(crate) async fn finalize_output(
     roots: &[PathBuf],
     mkv: &Path,
     output: &Path,
     container: Container,
     frame_rate: u32,
+    end_ms: u64,
     size: (u32, u32),
     surface_width: Option<f64>,
 ) -> anyhow::Result<()> {
@@ -236,7 +218,7 @@ pub(crate) async fn finalize_output(
     let (width, height) = size;
     let surface = surface_width.map_or(width, |w| w.round().max(2.0) as u32);
     let filter = format!(
-        "scale=min(iw\\,{surface}):-1:flags=lanczos,pad=ceil(max(iw\\,{width})/2)*2:ceil(max(ih\\,{height})/2)*2:0:0:gray,crop={width}:{height}:0:0,scale=out_range=tv,format=yuv420p"
+        "scale=min(iw\\,{surface}):-1:flags=lanczos,pad=ceil(max(iw\\,{width})/2)*2:ceil(max(ih\\,{height})/2)*2:0:0:gray,crop={width}:{height}:0:0,scale=out_range=tv,format=yuv420p,tpad=stop_mode=clone:stop_duration=1"
     );
     let codec: &[&str] = match container {
         Container::Webm => &["-c:v", "libvpx", "-crf", "4", "-deadline", "good", "-cpu-used", "4", "-b:v", "6M", "-threads", "2"],
@@ -250,6 +232,7 @@ pub(crate) async fn finalize_output(
         .args(["-an", "-r", &frame_rate.to_string(), "-fps_mode", "cfr", "-vf", &filter])
         .args(["-pix_fmt", "yuv420p", "-color_range", "tv"])
         .args(codec)
+        .args(["-frames:v", &transcoded_frames(end_ms, frame_rate).to_string()])
         .args(["-f", container.name()])
         .arg(&partial)
         .stdin(std::process::Stdio::null())
@@ -278,16 +261,14 @@ pub(crate) async fn finalize_output(
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
 
     use async_trait::async_trait;
     use browse_core::{
-        Arg, BodyKind, CallOptions, CaptureDriver, ConsoleEvent, DragOutcome, DriverError, DriverResult, Eval,
-        Frame as PageFrame, FrameId, Image, KeyEvent, Modifiers, NavigationId, NetworkEvent, NetworkOptions, PageEvent, PointerEvent,
-        PointerStep, Realm, Receiver, RemoteRef, RequestId, Viewport, World,
+        Arg, BodyKind, CallOptions, CaptureDriver, ConsoleEvent, DragOutcome, DriverError, DriverResult, Eval, Frame as PageFrame, FrameId, Image, KeyEvent,
+        Modifiers, NavigationId, NetworkEvent, NetworkOptions, PageEvent, PointerEvent, PointerStep, Realm, Receiver, RemoteRef, RequestId, Viewport, World,
     };
     use tokio::sync::broadcast;
 

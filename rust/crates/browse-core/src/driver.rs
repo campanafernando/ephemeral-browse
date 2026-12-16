@@ -96,18 +96,11 @@ impl DocumentId {
 
 /// Whether navigating from `current` to `next` only changes the URL fragment (same document).
 pub fn is_fragment_change(current: &str, next: &str) -> bool {
-    next.contains('#')
-        && !current.is_empty()
-        && current.split('#').next().unwrap_or("") == next.split('#').next().unwrap_or("")
+    next.contains('#') && !current.is_empty() && current.split('#').next().unwrap_or("") == next.split('#').next().unwrap_or("")
 }
 
 /// Pre-order traversal of a frame map starting at `root`, visiting each frame's children in sorted id order.
-pub fn order_frames<K, T, V>(
-    frames: &std::collections::HashMap<K, T>,
-    root: K,
-    parent_of: impl Fn(&T) -> Option<&K>,
-    extract: impl Fn(&T) -> V,
-) -> Vec<V>
+pub fn order_frames<K, T, V>(frames: &std::collections::HashMap<K, T>, root: K, parent_of: impl Fn(&T) -> Option<&K>, extract: impl Fn(&T) -> V) -> Vec<V>
 where
     K: Eq + std::hash::Hash + Ord + Clone,
 {
@@ -120,11 +113,7 @@ where
         }
         if let Some(entry) = frames.get(&id) {
             out.push(extract(entry));
-            let mut children: Vec<K> = frames
-                .iter()
-                .filter(|(_, candidate)| parent_of(candidate) == Some(&id))
-                .map(|(k, _)| k.clone())
-                .collect();
+            let mut children: Vec<K> = frames.iter().filter(|(_, candidate)| parent_of(candidate) == Some(&id)).map(|(k, _)| k.clone()).collect();
             children.sort();
             children.reverse();
             stack.extend(children);
@@ -223,14 +212,8 @@ pub struct DriverInfo {
 
 #[derive(Debug, Clone)]
 pub enum BrowserEvent {
-    TabOpened {
-        target: TargetId,
-        opener: Option<TargetId>,
-        url: String,
-    },
-    TabClosed {
-        target: TargetId,
-    },
+    TabOpened { target: TargetId, opener: Option<TargetId>, url: String },
+    TabClosed { target: TargetId },
     Disconnected,
 }
 
@@ -640,7 +623,10 @@ pub struct Rect {
 pub enum ScreenshotArea {
     Viewport,
     /// Clip rectangle in page CSS pixels; `beyond_viewport` indicates it extends past the current viewport.
-    Clip { rect: Rect, beyond_viewport: bool },
+    Clip {
+        rect: Rect,
+        beyond_viewport: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -721,21 +707,31 @@ pub enum Emulation {
 type CleanupFn = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 type FlushFn = Box<dyn Fn() + Send + Sync>;
 
+/// The receiving end behind a [`Subscription`]: unbounded for the streams that predate backpressure, bounded for
+/// streams whose producer must never outrun a slow consumer (a screencast at display rate). Additive: existing
+/// `Subscription::new` callers keep the unbounded channel they already had.
+enum SubscriptionRx<T> {
+    Unbounded(mpsc::UnboundedReceiver<T>),
+    Bounded(mpsc::Receiver<T>),
+}
+
 /// A live driver stream that cleanly stops the underlying browser subscription on `stop()` or `Drop`.
 pub struct Subscription<T> {
-    rx: mpsc::UnboundedReceiver<T>,
+    rx: SubscriptionRx<T>,
     abort: Option<tokio::task::AbortHandle>,
     cleanup: Option<CleanupFn>,
     flush: Option<FlushFn>,
 }
 
 impl<T> Subscription<T> {
-    pub fn new(
-        rx: mpsc::UnboundedReceiver<T>,
-        abort: Option<tokio::task::AbortHandle>,
-        cleanup: Option<CleanupFn>,
-    ) -> Self {
-        Self { rx, abort, cleanup, flush: None }
+    pub fn new(rx: mpsc::UnboundedReceiver<T>, abort: Option<tokio::task::AbortHandle>, cleanup: Option<CleanupFn>) -> Self {
+        Self { rx: SubscriptionRx::Unbounded(rx), abort, cleanup, flush: None }
+    }
+
+    /// A subscription over a bounded channel: the producer feels backpressure (or drops/coalesces, by its own
+    /// policy) instead of growing memory behind a consumer that has stopped reading.
+    pub fn bounded(rx: mpsc::Receiver<T>, abort: Option<tokio::task::AbortHandle>, cleanup: Option<CleanupFn>) -> Self {
+        Self { rx: SubscriptionRx::Bounded(rx), abort, cleanup, flush: None }
     }
 
     /// Reports anything the driver is holding for late protocol data before a stop drains the stream.
@@ -752,12 +748,18 @@ impl<T> Subscription<T> {
     }
 
     pub async fn recv(&mut self) -> Option<T> {
-        self.rx.recv().await
+        match &mut self.rx {
+            SubscriptionRx::Unbounded(rx) => rx.recv().await,
+            SubscriptionRx::Bounded(rx) => rx.recv().await,
+        }
     }
 
     /// Takes an event without waiting. `None` means none is queued now.
     pub fn try_recv(&mut self) -> Option<T> {
-        self.rx.try_recv().ok()
+        match &mut self.rx {
+            SubscriptionRx::Unbounded(rx) => rx.try_recv().ok(),
+            SubscriptionRx::Bounded(rx) => rx.try_recv().ok(),
+        }
     }
 
     /// Stops the subscription and awaits its cleanup hook.
@@ -955,13 +957,7 @@ pub trait TabDriver: Send + Sync {
     async fn pointer(&self, event: PointerEvent) -> DriverResult<()>;
     async fn key(&self, event: KeyEvent) -> DriverResult<()>;
     async fn insert_text(&self, text: &str) -> DriverResult<()>;
-    async fn drag(
-        &self,
-        from: (f64, f64),
-        to: (f64, f64),
-        steps: &[PointerStep],
-        modifiers: Modifiers,
-    ) -> DriverResult<DragOutcome>;
+    async fn drag(&self, from: (f64, f64), to: (f64, f64), steps: &[PointerStep], modifiers: Modifiers) -> DriverResult<DragOutcome>;
     async fn answer_dialog(&self, accept: bool, text: Option<&str>) -> DriverResult<()>;
 
     // --- View ---
@@ -991,6 +987,13 @@ pub trait TabDriver: Send + Sync {
     /// that watches requests only for this signal should stop watching once it answers.
     async fn network_quiet(&self, _quiet: Duration, _max: Duration, _disarm: NetQuietDisarm) -> DriverResult<NetQuiet> {
         Err(DriverError::Unsupported("network_quiet"))
+    }
+
+    /// Raw protocol command on this tab's primary session (CDP only today). Drivers that cannot expose a raw
+    /// command return `Unsupported`; Rowser's perception/imprint tools use it through this default seam while
+    /// the existing 35 tools stay protocol-agnostic.
+    async fn protocol_send(&self, _method: &str, _params: Value) -> DriverResult<Value> {
+        Err(DriverError::Unsupported("raw protocol command"))
     }
 
     fn capture(&self) -> &dyn CaptureDriver;
@@ -1034,6 +1037,13 @@ pub trait TabPolicy: Send + Sync {
     fn check_input(&self, _action: &str) -> Result<(), String> {
         Ok(())
     }
+    /// Checked before every write and every raw protocol command (`action`: "navigate",
+    /// "pointer", "protocol_send", ...): while a human holds the tab's lease the agent is paused
+    /// and must reach nothing, raw CDP included. Reads still flow outside a pause; a policy
+    /// without a human lease returns `Ok`.
+    fn check_paused(&self, _action: &str) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// Wraps any `TabDriver` to enforce `TabPolicy` uniformly regardless of underlying protocol.
@@ -1048,6 +1058,9 @@ impl GuardedTabDriver {
     }
 
     fn check_write(&self, action: &str) -> DriverResult<()> {
+        // A human lease outranks the tab's own flags: during a pause nothing of the agent's
+        // reaches the browser, not even a write a read-only tab would already refuse.
+        self.policy.check_paused(action).map_err(DriverError::Refused)?;
         if self.policy.is_read_only() {
             return Err(DriverError::Refused(crate::read_only_refusal(action)));
         }
@@ -1132,6 +1145,15 @@ guarded_tab_driver! {
                 self.check_write("emulate")?;
             }
             self.inner.emulate(change).await
+        }
+
+        /// Raw protocol commands are used by read-only Rowser perception (AXTree); the underlying driver still
+        /// applies its own guardrails and policy checks. During a human pause the raw seam is closed too
+        /// (`Runtime.evaluate`, `Page.navigate` and the input domains are write primitives): the policy
+        /// refuses before anything reaches the browser.
+        async fn protocol_send(&self, method: &str, params: Value) -> DriverResult<Value> {
+            self.policy.check_paused("protocol_send").map_err(DriverError::Refused)?;
+            self.inner.protocol_send(method, params).await
         }
     }
 }

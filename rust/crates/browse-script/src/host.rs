@@ -22,6 +22,9 @@ const MAX_LOG_CHARS: usize = 2_000;
 const MAX_INFLIGHT_TOOLS: usize = 16;
 /// Bounds how many screenshots one `execute` run keeps in memory (returned results already cap at 20).
 const MAX_RETAINED_IMAGES: usize = 32;
+/// Bounds engine→host messages in flight. Async/sync ops block the engine thread when full (backpressure, never
+/// dropped: a dropped async op would leave its promise pending forever); log lines drop instead (see engine.rs).
+const TO_HOST_CHANNEL_CAP: usize = 256;
 const MAX_RETAINED_IMAGE_BYTES: usize = 64 * 1024 * 1024;
 
 pub struct Image {
@@ -102,9 +105,17 @@ impl Host {
     pub async fn run(&self, job: Job) -> Outcome {
         let timeout_ms = job.timeout_ms;
         let job_tab = job.tab;
-        let mut outcome = Outcome { finished: None, timed_out: None, logs: Vec::new(), dropped_logs: 0, warnings: Vec::new(), images: ImageStore::default(), aftermath: Aftermath::default() };
+        let mut outcome = Outcome {
+            finished: None,
+            timed_out: None,
+            logs: Vec::new(),
+            dropped_logs: 0,
+            warnings: Vec::new(),
+            images: ImageStore::default(),
+            aftermath: Aftermath::default(),
+        };
         outcome.aftermath.start_url = self.current_url(job.tab).await;
-        let (to_host, mut from_engine) = tokio::sync::mpsc::unbounded_channel::<ToHost>();
+        let (to_host, mut from_engine) = tokio::sync::mpsc::channel::<ToHost>(TO_HOST_CHANNEL_CAP);
         let (to_engine, settles) = std::sync::mpsc::channel::<Settle>();
         let cancel = Arc::new(AtomicBool::new(false));
         let _guard = CancelOnDrop(cancel.clone());
@@ -329,6 +340,18 @@ pub(crate) fn tab_argument(ctx: &ToolContext, payload: &Value) -> anyhow::Result
     }
 }
 
+/// Refuses a caller-script evaluation (`eval`, or the `query` op behind `$$eval`/evaluateAll) on a tab whose
+/// secret registry is non-empty. The message mirrors the eval tool's own refusal and names no value. A tab
+/// whose state cannot be read has no registry to consult here; the tool itself reports that tab as gone.
+async fn refuse_filled_secret(ctx: &ToolContext, tab: TabId, tool: &str) -> Result<(), String> {
+    match browse_core::secrets::tab_registry(ctx, tab).await {
+        Ok(registry) if !registry.is_empty() => Err(format!(
+            "{tool} is refused on a tab where fill_secret filled a secret: {tool} script could transform the filled value past redaction (either world). Use a tab without a filled secret for {tool}."
+        )),
+        _ => Ok(()),
+    }
+}
+
 async fn run_async(ctx: ToolContext, tools: Arc<HashMap<String, Arc<dyn Tool>>>, op: &str, payload: Value) -> Result<Value, String> {
     match op {
         "tool" => {
@@ -348,15 +371,44 @@ async fn run_async(ctx: ToolContext, tools: Arc<HashMap<String, Arc<dyn Tool>>>,
                     }
                 }
             }
-            let output = tool.call(ctx, args).await.map_err(|e| format!("{e:#}"))?;
-            let text = output.content.iter().filter_map(|c| if let Content::Text { text } = c { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join("\n");
+            let output = {
+                // Caller-script guard (the execute-side twin of the eval tool's own refusal): while a secret
+                // fill_secret filled is registered on the tab, no caller script may evaluate there, in either
+                // world: page.evaluate/locator.evaluate and a direct browse.eval all reach the page as the
+                // `eval` tool, and script could transform the filled value past the exact-form redactor.
+                // Checked here, at dispatch, so the guard does not depend on the eval tool remembering it.
+                if name == "eval"
+                    && let Some(tab) = args.get("tab").and_then(Value::as_i64)
+                {
+                    refuse_filled_secret(&ctx, tab, "eval").await?;
+                }
+                // Opt-in relay lease enforcement: a gated inner call on a tab the caller does not hold is
+                // refused here, exactly as the same call would be at dispatch. `execute` is gated too, but
+                // only for the tab it names, so without this a script could reach any other tab.
+                if let Some(tab) = args.get("tab").and_then(Value::as_i64)
+                    && let Err(error) = ctx.browser.check_lease(name, tab).await
+                {
+                    // A refused vault fill is still a fill attempt on the audit trail (same reason
+                    // the dispatch gives a lease refusal), with no value involved.
+                    if matches!(name, "fill_secret" | "vault_fill" | "vault_totp") {
+                        let token = browse_core::secrets::begin_fill_audit(Some(tab));
+                        browse_core::secrets::refuse_fill_audit(token, browse_core::secrets::VaultAuditReason::CapabilityRefused);
+                    }
+                    return Err(format!("{error:#}"));
+                }
+                tool.call(ctx, args).await.map_err(|e| format!("{e:#}"))?
+            };
+            let text =
+                output.content.iter().filter_map(|c| if let Content::Text { text } = c { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join("\n");
             if output.is_error {
                 return Err(if text.is_empty() { format!("{name} failed") } else { text });
             }
             // A result cut to fit the agent's context (eval over its cap) would reach the script as broken JSON text
             // with a marker inside: fail the call instead, so nothing is silently saved or used half.
             if let Some(note) = output.structured_content.as_ref().and_then(|s| s.get("truncated")).and_then(Value::as_str) {
-                return Err(format!("{name}: {note} (a script gets the whole result or this error; for a large value, slice it in the page and call once per part)"));
+                return Err(format!(
+                    "{name}: {note} (a script gets the whole result or this error; for a large value, slice it in the page and call once per part)"
+                ));
             }
             let images: Vec<Value> = output
                 .content
@@ -376,7 +428,53 @@ async fn run_async(ctx: ToolContext, tools: Arc<HashMap<String, Arc<dyn Tool>>>,
             tokio::time::sleep(Duration::from_millis(ms as u64)).await;
             Ok(Value::Null)
         }
-        "query" => crate::query::run(&ctx, &payload).await.map_err(|e| format!("{e:#}")),
+        // `$$eval`/evaluateAll/count reach the page through this op, never through the eval tool: same guard,
+        // before the query attaches to the page at all (query::run keeps its own check for direct callers).
+        "query" => {
+            let tab = tab_argument(&ctx, &payload).map_err(|e| format!("{e:#}"))?;
+            refuse_filled_secret(&ctx, tab, "query").await?;
+            crate::query::run(&ctx, &payload).await.map_err(|e| format!("{e:#}"))
+        }
         other => Err(format!("unknown operation {other}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TO_HOST_CHANNEL_CAP, ToHost};
+    use tokio::sync::mpsc::error::TrySendError;
+
+    fn log(index: usize) -> ToHost {
+        ToHost::Log { level: "log".into(), text: index.to_string() }
+    }
+
+    #[test]
+    fn to_host_channel_is_bounded_and_preserves_order() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<ToHost>(TO_HOST_CHANNEL_CAP);
+        for index in 0..TO_HOST_CHANNEL_CAP {
+            assert!(tx.try_send(log(index)).is_ok());
+        }
+        // Full: the next log drops instead of growing memory behind a stalled host.
+        assert!(matches!(tx.try_send(log(TO_HOST_CHANNEL_CAP)), Err(TrySendError::Full(_))));
+        for index in 0..TO_HOST_CHANNEL_CAP {
+            match rx.try_recv() {
+                Ok(ToHost::Log { text, .. }) => assert_eq!(text, index.to_string()),
+                _ => panic!("message {index} missing or out of order"),
+            }
+        }
+        assert!(matches!(rx.try_recv(), Err(tokio::sync::mpsc::error::TryRecvError::Empty)));
+    }
+
+    #[tokio::test]
+    async fn to_host_channel_reports_closed_on_cleanup() {
+        let (tx, rx) = tokio::sync::mpsc::channel::<ToHost>(TO_HOST_CHANNEL_CAP);
+        drop(rx);
+        assert!(matches!(tx.try_send(log(0)), Err(TrySendError::Closed(_))));
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<ToHost>(TO_HOST_CHANNEL_CAP);
+        assert!(tx.try_send(log(0)).is_ok());
+        drop(tx);
+        assert!(matches!(rx.recv().await, Some(ToHost::Log { .. })));
+        assert!(rx.recv().await.is_none(), "dropping the sender closes the stream after draining");
     }
 }

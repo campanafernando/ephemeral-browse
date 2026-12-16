@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="720" height="240" viewBox="0 0 720 240" role="img" aria-labelledby="t d">
+  <title id="t">rowser lockup, dark, preferred swarm mark</title>
+  <desc id="d">The preferred Rowser swarm mark on a light chip over deep slate, with the lowercase rowser wordmark in light ink.</desc>
+  <!-- Mark derived from brand/brand-identity-swarm.jpg (raster original, not redrawn). -->
+  <rect width="720" height="240" fill="#0F172A"/>
+  <rect x="40" y="40" width="160" height="160" rx="24" fill="#FFFFFF"/>
+  <image href="swarm-icon-192.png" x="56" y="56" width="128" height="128"/>
+  <text x="224" y="132" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
+        font-size="72" font-weight="800" letter-spacing="-2" fill="#F5F6F8">rowser</text>
+  <text x="227" y="166" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif"
+        font-size="17" font-weight="500" letter-spacing="1" fill="#94A3B8">ephemeral.co</text>
+  <rect x="224" y="188" width="64" height="6" rx="3" fill="#D9531E"/>
+</svg>

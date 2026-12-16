@@ -27,6 +27,8 @@ type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[path = "drivers_tests.rs"]
 mod drivers_tests;
+#[path = "lease_tests.rs"]
+mod lease_tests;
 #[path = "lifecycle_tests.rs"]
 mod lifecycle_tests;
 #[path = "surface_tests.rs"]
@@ -128,7 +130,8 @@ async fn pair_versioned(port: u16, paths: &Paths, profile: &str, capabilities: &
     let relay_nonce = challenge["params"]["nonce"].as_str().unwrap().to_string();
     assert_eq!(challenge["params"]["proof"], pairing::pairing_proof(&token, "relay", port, &relay_nonce, &nonce));
     assert_eq!(challenge["params"]["protocol"], json!({ "version": 3, "min": 3 }));
-    send(&mut socket, json!({ "method": "auth.response", "params": { "proof": pairing::pairing_proof(&token, "extension", port, &nonce, &relay_nonce) } })).await;
+    send(&mut socket, json!({ "method": "auth.response", "params": { "proof": pairing::pairing_proof(&token, "extension", port, &nonce, &relay_nonce) } }))
+        .await;
     socket
 }
 
@@ -182,7 +185,9 @@ fn fake_extension_with_urls(socket: Socket, next_tab: i64, urls: TargetUrls) -> 
         }
     });
     let record = seen.clone();
-    let settings = Mutex::new(json!({ "window": "current", "grouping": "shared", "groupCollapse": "auto", "idleMinutes": 10, "humanInput": "on", "muteTabs": "off", "handoffNotifications": "recording" }));
+    let settings = Mutex::new(
+        json!({ "window": "current", "grouping": "shared", "groupCollapse": "auto", "idleMinutes": 10, "humanInput": "on", "muteTabs": "off", "handoffNotifications": "recording" }),
+    );
     tokio::spawn(async move {
         while let Some(Ok(message)) = stream.next().await {
             let Message::Text(text) = message else { continue };
@@ -204,7 +209,8 @@ fn fake_extension_with_urls(socket: Socket, next_tab: i64, urls: TargetUrls) -> 
                 "tabs.windows" | "tabs.pages" => {
                     let tabs = params["tabIds"].as_array().into_iter().flatten().filter_map(Value::as_i64);
                     let windows: serde_json::Map<String, Value> = tabs.clone().map(|tab| (tab.to_string(), json!(500 + tab))).collect();
-                    let pages: serde_json::Map<String, Value> = tabs.map(|tab| (tab.to_string(), json!({ "url": format!("https://example.com/now/{tab}"), "title": "Now" }))).collect();
+                    let pages: serde_json::Map<String, Value> =
+                        tabs.map(|tab| (tab.to_string(), json!({ "url": format!("https://example.com/now/{tab}"), "title": "Now" }))).collect();
                     json!({ "windows": windows, "pages": pages })
                 }
                 "debugger.attach" => json!({}),
@@ -333,7 +339,12 @@ async fn pairs_with_a_token_and_routes_cdp_per_tab_and_child_session() {
     assert_eq!(seen.commands("debugger.attach")[0]["params"]["tabId"], 7);
     settled(&seen, 7).await;
     eventually("the cleared keepOpen", || seen.commands("tabs.keepOpen").len() == 1).await;
-    assert_eq!(seen.commands("tabs.keepOpen")[0]["params"], json!({ "tabId": 7, "keepOpen": false }), "a default tab clears any stale flag: {:?}", seen.commands("tabs.keepOpen"));
+    assert_eq!(
+        seen.commands("tabs.keepOpen")[0]["params"],
+        json!({ "tabId": 7, "keepOpen": false }),
+        "a default tab clears any stale flag: {:?}",
+        seen.commands("tabs.keepOpen")
+    );
     assert_eq!(seen.cdp("Target.setAutoAttach")[0]["params"]["params"], json!({ "autoAttach": true, "waitForDebuggerOnStart": false, "flatten": true }));
     assert!(seen.cdp("Runtime.enable").is_empty(), "the relay never enables Runtime on its own");
 
@@ -346,11 +357,14 @@ async fn pairs_with_a_token_and_routes_cdp_per_tab_and_child_session() {
     assert_eq!(sent["params"]["tabId"], 7);
     assert!(sent["params"].get("sessionId").is_none());
 
-    let attached = json!({ "sessionId": "CHILD", "targetInfo": { "targetId": "F1", "type": "iframe", "url": "https://frame.test/" }, "waitingForDebugger": false });
+    let attached =
+        json!({ "sessionId": "CHILD", "targetInfo": { "targetId": "F1", "type": "iframe", "url": "https://frame.test/" }, "waitingForDebugger": false });
     events.send(json!({ "method": "debugger.event", "params": { "tabId": 7, "method": "Target.attachedToTarget", "params": attached } })).unwrap();
     let restricted = json!({ "sessionId": "EXT", "targetInfo": { "targetId": "F2", "type": "iframe", "url": "chrome-extension://abc/popup.html" }, "waitingForDebugger": false });
     events.send(json!({ "method": "debugger.event", "params": { "tabId": 7, "method": "Target.attachedToTarget", "params": restricted } })).unwrap();
-    events.send(json!({ "method": "debugger.event", "params": { "tabId": 7, "sessionId": "EXT", "method": "Runtime.consoleAPICalled", "params": {} } })).unwrap();
+    events
+        .send(json!({ "method": "debugger.event", "params": { "tabId": 7, "sessionId": "EXT", "method": "Runtime.consoleAPICalled", "params": {} } }))
+        .unwrap();
     events.send(json!({ "method": "debugger.event", "params": { "tabId": 7, "sessionId": "CHILD", "method": "Page.frameNavigated", "params": { "frame": { "id": "F1" } } } })).unwrap();
 
     let first = tokio::time::timeout(Duration::from_secs(2), subscription.recv()).await.unwrap().unwrap();
@@ -456,7 +470,8 @@ async fn exchanges_a_pairing_code_for_a_token() {
     assert_eq!(granted["method"], "auth.token");
     assert_eq!(granted["params"]["proof"], pairing::session_proof(&session, "relay"));
     let token = pairing::unwrap_token(&session, granted["params"]["wrapped"].as_str().unwrap()).unwrap();
-    send(&mut socket, json!({ "method": "auth.response", "params": { "proof": pairing::pairing_proof(&token, "extension", port, &nonce, &relay_nonce) } })).await;
+    send(&mut socket, json!({ "method": "auth.response", "params": { "proof": pairing::pairing_proof(&token, "extension", port, &nonce, &relay_nonce) } }))
+        .await;
     send(&mut socket, json!({ "method": "ready" })).await;
     let relay = h.handle.relay.clone();
     eventually("the paired browser", || relay.st().connected()).await;
@@ -471,7 +486,17 @@ async fn reclaims_tabs_and_releases_orphans_after_reconnect() {
     let h = harness().await;
     let port = h.handle.port();
     let relay = h.handle.relay.clone();
-    let held = crate::registry::PersistedTab { tab: 21, local_tab: Some(21), target_id: "T21".into(), browser_key: "profile-d".into(), opener: None, options: grouped("keeper"), created_at: String::new(), chosen: None, lent: false };
+    let held = crate::registry::PersistedTab {
+        tab: 21,
+        local_tab: Some(21),
+        target_id: "T21".into(),
+        browser_key: "profile-d".into(),
+        opener: None,
+        options: grouped("keeper"),
+        created_at: String::new(),
+        chosen: None,
+        lent: false,
+    };
     relay.st().restorable.insert("T21".into(), held);
     let socket = pair_with_token(port, &h.paths, "profile-d").await;
     let (seen, events) = fake_extension(socket, 30);
@@ -634,11 +659,22 @@ async fn connected_with_urls(profile: &str, next_tab: i64, urls: TargetUrls) -> 
     connected_with_urls_and_capabilities(profile, next_tab, urls, CAPABILITIES).await
 }
 
-async fn connected_with_urls_and_capabilities(profile: &str, next_tab: i64, urls: TargetUrls, capabilities: &[&str]) -> (Harness, Arc<Seen>, mpsc::UnboundedSender<Value>) {
+async fn connected_with_urls_and_capabilities(
+    profile: &str,
+    next_tab: i64,
+    urls: TargetUrls,
+    capabilities: &[&str],
+) -> (Harness, Arc<Seen>, mpsc::UnboundedSender<Value>) {
     connected_with_urls_versioned(profile, next_tab, urls, capabilities, TEST_VERSION).await
 }
 
-async fn connected_with_urls_versioned(profile: &str, next_tab: i64, urls: TargetUrls, capabilities: &[&str], version: &str) -> (Harness, Arc<Seen>, mpsc::UnboundedSender<Value>) {
+async fn connected_with_urls_versioned(
+    profile: &str,
+    next_tab: i64,
+    urls: TargetUrls,
+    capabilities: &[&str],
+    version: &str,
+) -> (Harness, Arc<Seen>, mpsc::UnboundedSender<Value>) {
     let h = harness().await;
     let socket = pair_versioned(h.handle.port(), &h.paths, profile, capabilities, version).await;
     let (seen, events) = fake_extension_with_urls(socket, next_tab, urls);
@@ -716,7 +752,8 @@ fn retaking_the_state_lock_panics_instead_of_deadlocking() {
         build_id: String::new(),
         auto_update: None,
         firefox: None,
-        installed: None, profile_names: None,
+        installed: None,
+        profile_names: None,
     })
     .unwrap();
     let held = relay.st();
@@ -738,7 +775,8 @@ fn the_state_lock_can_be_taken_again_once_released() {
         build_id: String::new(),
         auto_update: None,
         firefox: None,
-        installed: None, profile_names: None,
+        installed: None,
+        profile_names: None,
     };
     let one = crate::relay::Relay::new(config(paths.clone())).unwrap();
     let two = crate::relay::Relay::new(config(paths.clone())).unwrap();
@@ -766,7 +804,8 @@ fn an_address_never_replaces_a_known_browser_name() {
         build_id: String::new(),
         auto_update: None,
         firefox: None,
-        installed: None, profile_names: None,
+        installed: None,
+        profile_names: None,
     })
     .unwrap();
     let mut st = relay.st();
@@ -782,7 +821,17 @@ async fn tells_a_typescript_client_to_restart() {
     let h = harness().await;
     let port = h.handle.port();
     let token = h.handle.token().to_string();
-    for (method, path) in [("GET", "/cli/sessions"), ("POST", "/v1/sessions/ensure"), ("POST", "/cli/execute"), ("GET", "/json/version"), ("GET", "/json/list"), ("POST", "/network/start"), ("GET", "/recording/status"), ("POST", "/tabs/cleanup"), ("GET", "/settings")] {
+    for (method, path) in [
+        ("GET", "/cli/sessions"),
+        ("POST", "/v1/sessions/ensure"),
+        ("POST", "/cli/execute"),
+        ("GET", "/json/version"),
+        ("GET", "/json/list"),
+        ("POST", "/network/start"),
+        ("GET", "/recording/status"),
+        ("POST", "/tabs/cleanup"),
+        ("GET", "/settings"),
+    ] {
         assert_eq!(http(port, method, path, None, None).await.0, 401, "{path} still needs the token");
         // Only the POSTs carry a body, as their client did: a GET body has no meaning here.
         let sent = (method == "POST").then(|| json!({}));
@@ -797,19 +846,18 @@ async fn tells_a_typescript_client_to_restart() {
     let response = crate::client::request(port, "GET", "/extension/status", &headers, None, Duration::from_secs(5)).await.unwrap();
     assert_eq!((response.status, response.json().unwrap()), (410, json!({ "error": crate::serve::LEGACY_CLIENT })), "the TypeScript client's extension check");
 
-    // connectOverCDP with the WebSocket URL the TypeScript relay's /json/version gave out.
+    // connectOverCDP with the WebSocket URL the TypeScript relay's /json/version gave out. The legacy
+    // ?opencodeBrowserToken= query fallback is removed: even the correct token in a query never authorizes.
     let upgrade = |token: &str| format!("ws://127.0.0.1:{port}/devtools/browser/abc?opencodeBrowserToken={token}");
-    match tokio_tungstenite::connect_async(upgrade(&token)).await {
-        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
-            assert_eq!(response.status(), 410);
-            let body: Value = serde_json::from_slice(response.body().as_deref().unwrap_or_default()).unwrap();
-            assert_eq!(body["error"], crate::serve::LEGACY_CLIENT);
+    for presented in [token.as_str(), "wrong"] {
+        match tokio_tungstenite::connect_async(upgrade(presented)).await {
+            Err(tokio_tungstenite::tungstenite::Error::Http(response)) => {
+                assert_eq!(response.status(), 401, "a query token must not authorize");
+                let body: Value = serde_json::from_slice(response.body().as_deref().unwrap_or_default()).unwrap();
+                assert_eq!(body["code"], "unauthorized");
+            }
+            other => panic!("expected a refused upgrade, got {:?}", other.map(|(_, response)| response.status())),
         }
-        other => panic!("expected a refused upgrade, got {:?}", other.map(|(_, response)| response.status())),
-    }
-    match tokio_tungstenite::connect_async(upgrade("wrong")).await {
-        Err(tokio_tungstenite::tungstenite::Error::Http(response)) => assert_eq!(response.status(), 401),
-        other => panic!("expected 401, got {:?}", other.map(|(_, response)| response.status())),
     }
 }
 
@@ -843,7 +891,8 @@ async fn reads_a_body_before_turning_a_request_away() {
     let h = harness().await;
     let port = h.handle.port();
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let head = format!("POST /tools/cancel HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n");
+    let head =
+        format!("POST /tools/cancel HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n");
     stream.write_all(head.as_bytes()).await.unwrap();
     let mut first = [0u8; 64];
     assert!(tokio::time::timeout(Duration::from_millis(250), stream.read(&mut first)).await.is_err(), "the relay answered before the body it was promised");
@@ -861,7 +910,8 @@ async fn a_continue_expectation_gets_no_continue() {
     let h = harness().await;
     let port = h.handle.port();
     let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-    let head = format!("POST /tools/cancel HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n");
+    let head =
+        format!("POST /tools/cancel HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nExpect: 100-continue\r\n\r\n");
     stream.write_all(head.as_bytes()).await.unwrap();
     let mut raw = Vec::new();
     tokio::time::timeout(Duration::from_secs(2), stream.read_to_end(&mut raw)).await.expect("the relay answers without the body").unwrap();
@@ -950,7 +1000,8 @@ fn a_persist_queued_after_the_final_one_does_nothing() {
         build_id: String::new(),
         auto_update: None,
         firefox: None,
-        installed: None, profile_names: None,
+        installed: None,
+        profile_names: None,
     })
     .unwrap();
     relay.persist_now();
@@ -977,7 +1028,11 @@ async fn another_extensions_popup_blocks_the_tab_without_dropping_it() {
     let attached = tokio::time::timeout(Duration::from_secs(2), subscription.recv()).await.unwrap().unwrap();
     assert_eq!(attached.method, "Page.frameAttached");
     let retracted = tokio::time::timeout(Duration::from_secs(2), subscription.recv()).await.unwrap().unwrap();
-    assert_eq!((retracted.method.as_str(), retracted.params["frameId"].as_str()), ("Page.frameDetached", Some("PM")), "the extension's frame is retracted, its navigation hidden");
+    assert_eq!(
+        (retracted.method.as_str(), retracted.params["frameId"].as_str()),
+        ("Page.frameDetached", Some("PM")),
+        "the extension's frame is retracted, its navigation hidden"
+    );
     eventually("the tab to be marked blocked", || relay.st().tabs.get(&tab).and_then(|t| t.extension()).is_some_and(|e| e.protected_ui)).await;
 
     let error = cdp.send("Protected.method", json!({}), None).await.unwrap_err();
@@ -1041,7 +1096,10 @@ async fn closed_tabs_say_why_and_leave_the_registry() {
     assert!(unknown.contains("isn't a browse tab"), "{unknown}");
     relay.persist_now();
     let registry: Value = serde_json::from_str(&std::fs::read_to_string(h.paths.tab_registry(0)).unwrap()).unwrap();
-    assert_eq!(registry["tabs"], json!([{ "tab": first, "targetId": format!("T{first}"), "browserKey": "profile-close", "group": "work", "createdAt": registry["tabs"][0]["createdAt"] }]));
+    assert_eq!(
+        registry["tabs"],
+        json!([{ "tab": first, "targetId": format!("T{first}"), "browserKey": "profile-close", "group": "work", "createdAt": registry["tabs"][0]["createdAt"] }])
+    );
 }
 
 /// The extension shows an agent tab in its group: the group label names it, and a tab without one goes in the shared
@@ -1107,7 +1165,8 @@ async fn window_of_opens_beside_the_named_tab() {
     assert_eq!(seen.commands("tabs.create")[2]["params"]["beside"], local);
     let missing = browser.open_tab(None, &TabOptions { window_of: Some("4242".into()), ..TabOptions::default() }).await.err().unwrap().to_string();
     assert!(missing.contains("isn't one of your tabs"), "{missing}");
-    let both = browser.open_tab(None, &TabOptions { window_of: Some("anchor".into()), new_window: true, ..TabOptions::default() }).await.err().unwrap().to_string();
+    let both =
+        browser.open_tab(None, &TabOptions { window_of: Some("anchor".into()), new_window: true, ..TabOptions::default() }).await.err().unwrap().to_string();
     assert!(both.contains("not both"), "{both}");
     assert_eq!(seen.commands("tabs.create").len(), 3);
 }
@@ -1117,7 +1176,10 @@ async fn window_of_opens_beside_the_named_tab() {
 async fn tabs_list_shows_each_tabs_window() {
     let (h, _seen, _events) = connected("profile-windows-list", 120).await;
     let relay = h.handle.relay.clone();
-    let opened = crate::serve::call_tool(&relay, browse_core::ToolCallRequest { name: "tabs".into(), arguments: json!({ "action": "new", "group": "jobs" }) }, None).await.unwrap();
+    let opened =
+        crate::serve::call_tool(&relay, browse_core::ToolCallRequest { name: "tabs".into(), arguments: json!({ "action": "new", "group": "jobs" }) }, None)
+            .await
+            .unwrap();
     let opened = text(&serde_json::to_value(opened).unwrap());
     let tab = opened["tab"].as_i64().unwrap();
     let local = relay.st().browser_tab(tab).unwrap().1;
@@ -1236,7 +1298,10 @@ async fn a_popup_without_a_committed_document_stays_open() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(relay.st().tabs.contains_key(&101), "an allowed first document keeps the popup open");
     events.send(json!({ "method": "debugger.event", "params": { "tabId": 101, "method": "Page.frameNavigated", "params": { "frame": { "id": "T101", "url": "https://evil.test/" } } } })).unwrap();
-    eventually("the popup to be blanked", || seen.cdp("Page.navigate").iter().any(|c| c["params"]["tabId"] == 101 && c["params"]["params"]["url"] == "about:blank")).await;
+    eventually("the popup to be blanked", || {
+        seen.cdp("Page.navigate").iter().any(|c| c["params"]["tabId"] == 101 && c["params"]["params"]["url"] == "about:blank")
+    })
+    .await;
     assert!(relay.st().tabs.contains_key(&101), "a popup that already committed is blanked, not closed");
     assert!(seen.commands("tabs.remove").iter().all(|c| c["params"]["tabId"] != 101));
 }
@@ -1599,7 +1664,10 @@ async fn memory_after_big_results() {
     let after_events = rss_mb();
     drop(idle);
     tokio::time::sleep(Duration::from_millis(500)).await;
-    println!("rss start {start:.0} MB, after 20 x 5 MB results {after_results:.0} MB, after 1500 x 200 KB events with an idle subscriber {after_events:.0} MB, after it went {:.0} MB", rss_mb());
+    println!(
+        "rss start {start:.0} MB, after 20 x 5 MB results {after_results:.0} MB, after 1500 x 200 KB events with an idle subscriber {after_events:.0} MB, after it went {:.0} MB",
+        rss_mb()
+    );
 }
 
 fn exited_pid() -> u32 {
@@ -1717,22 +1785,36 @@ async fn close_takes_idle_tabs_and_whole_groups() {
     let token = h.handle.token().to_string();
     let browser = h.handle.browser();
     let tidy = browser.open_tab(None, &grouped("tidy")).await.unwrap().tab;
+    // A value registered in the tab's registry (what a fill leaves) is wiped when the group closes it.
+    let context = ToolContext { browser: Arc::new(browser.clone()), file_roots: Vec::new() };
+    let tidy_registry = browse_core::secrets::tab_registry(&context, tidy).await.unwrap();
+    tidy_registry.try_register("CANARY-group-close-value").unwrap();
     let started = std::time::Instant::now();
     let (_, cleaned) =
-        http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "group": "tidy", "idleMinutes": 0 } }))).await;
+        http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "group": "tidy", "idleMinutes": 0 } })))
+            .await;
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(text(&cleaned)["closed"], json!([tidy]), "{cleaned}");
+    assert!(tidy_registry.is_empty(), "a group/idle close wipes the tab's secret registry");
     assert!(seen.commands("tabs.remove").iter().any(|c| c["params"]["tabId"] == tidy));
     // idleMinutes alone picks no tabs: closing needs explicit ids or a group.
-    let (_, refused) = http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "idleMinutes": 0 } }))).await;
+    let (_, refused) =
+        http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "idleMinutes": 0 } }))).await;
     assert_eq!(refused["isError"], true, "{refused}");
     assert!(refused["content"][0]["text"].as_str().is_some_and(|t| t.contains("Say which tabs to close")), "{refused}");
     // Tabs used just now aren't idle for a minute.
     let fresh = browser.open_tab(None, &grouped("tidy")).await.unwrap().tab;
-    let (_, kept) = http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "group": "tidy", "idleMinutes": 1 } }))).await;
+    let fresh_registry = browse_core::secrets::tab_registry(&context, fresh).await.unwrap();
+    fresh_registry.try_register("CANARY-group-close-value-2").unwrap();
+    let (_, kept) =
+        http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "group": "tidy", "idleMinutes": 1 } })))
+            .await;
     assert_eq!(text(&kept)["closed"], json!([]), "{kept}");
-    let (_, group) = http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "group": "tidy" } }))).await;
+    assert!(!fresh_registry.is_empty(), "a tab that was not closed keeps its registry");
+    let (_, group) =
+        http(port, "POST", "/tools/call", Some(&token), Some(json!({ "name": "tabs", "arguments": { "action": "close", "group": "tidy" } }))).await;
     assert_eq!(text(&group)["closed"], json!([fresh]), "{group}");
+    assert!(fresh_registry.is_empty(), "the whole-group close wipes the registry too");
 }
 
 #[tokio::test]
@@ -1753,7 +1835,17 @@ async fn closing_a_tab_yourself_warns_nothing() {
 async fn a_call_naming_a_tab_waits_for_the_reconnecting_browser() {
     let h = harness().await;
     let relay = h.handle.relay.clone();
-    let held = crate::registry::PersistedTab { tab: 41, local_tab: Some(41), target_id: "T41".into(), browser_key: "profile-restart".into(), opener: None, options: TabOptions::default(), created_at: String::new(), chosen: None, lent: false };
+    let held = crate::registry::PersistedTab {
+        tab: 41,
+        local_tab: Some(41),
+        target_id: "T41".into(),
+        browser_key: "profile-restart".into(),
+        opener: None,
+        options: TabOptions::default(),
+        created_at: String::new(),
+        chosen: None,
+        lent: false,
+    };
     relay.st().restorable.insert("T41".into(), held);
     let browser = h.handle.browser();
     let call = {
@@ -1912,7 +2004,12 @@ async fn a_numeric_tab_id_sent_as_a_string_is_the_tab() {
     assert_eq!(closed["closed"], json!([second]), "{closed}");
 
     // A string that only looks a little like a number is still refused, with an error that names both forms.
-    for (bad, expected) in [("12a".to_string(), "numeric tab id"), (format!("{first}-a"), "numeric tab id"), (" 12 ".to_string(), "spaces around it"), ("-5".to_string(), "numeric tab id")] {
+    for (bad, expected) in [
+        ("12a".to_string(), "numeric tab id"),
+        (format!("{first}-a"), "numeric tab id"),
+        (" 12 ".to_string(), "spaces around it"),
+        ("-5".to_string(), "numeric tab id"),
+    ] {
         let refused = tool(&relay, "tabs", json!({ "action": "close", "tab": bad })).await;
         assert!(refused.is_error, "{bad}: {}", tool_text(&refused));
         assert!(tool_text(&refused).contains(expected), "{bad}: {}", tool_text(&refused));
@@ -2007,7 +2104,17 @@ async fn a_read_only_tab_away_from_its_browser_still_refuses_input() {
     assert!(output.is_error && refused.contains("browse blocked select") && refused.contains("read-only"), "{refused}");
 
     // A tab held across a relay restart keeps its options too, before its browser reconnects.
-    let held = crate::registry::PersistedTab { tab: 91, local_tab: Some(91), target_id: "T91".into(), browser_key: "profile-held".into(), opener: None, options, created_at: String::new(), chosen: None, lent: false };
+    let held = crate::registry::PersistedTab {
+        tab: 91,
+        local_tab: Some(91),
+        target_id: "T91".into(),
+        browser_key: "profile-held".into(),
+        opener: None,
+        options,
+        created_at: String::new(),
+        chosen: None,
+        lent: false,
+    };
     relay.st().restorable.insert("T91".into(), held);
     assert!(h.handle.browser().read_only(91).await, "a held tab keeps its read-only options");
 }
@@ -2031,9 +2138,17 @@ async fn chosen_ids_are_unique_across_two_browsers_and_new_takes_the_browser_opt
     let browsers: Vec<String> = relay.st().links.iter().map(|l| l.id.clone()).collect();
     assert!(browsers.contains(&"test-chrome".to_string()) && browsers.contains(&"test-chrome-2".to_string()), "{browsers:?}");
 
-    let named = text(&serde_json::to_value(tool(&relay, "tabs", json!({ "action": "new", "id": "work-mail", "browser": "test-chrome" })).await).unwrap())["tab"].as_i64().unwrap();
+    let named =
+        text(&serde_json::to_value(tool(&relay, "tabs", json!({ "action": "new", "id": "work-mail", "browser": "test-chrome" })).await).unwrap())["tab"]
+            .as_i64()
+            .unwrap();
     assert_eq!(first_seen.commands("tabs.create").len(), 1);
-    let same = text(&serde_json::to_value(tool(&relay, "tabs", json!({ "action": "new", "id": "work-mail", "browser": "test-chrome-2", "url": "https://example.com/" })).await).unwrap());
+    let same = text(
+        &serde_json::to_value(
+            tool(&relay, "tabs", json!({ "action": "new", "id": "work-mail", "browser": "test-chrome-2", "url": "https://example.com/" })).await,
+        )
+        .unwrap(),
+    );
     assert_eq!(same["tab"], named, "one id is one tab, whichever browser is named");
     assert_eq!(same["existed"], true);
     assert_eq!(second_seen.commands("tabs.create").len(), 0);
@@ -2083,7 +2198,8 @@ async fn only_a_local_unnamed_chrome_hello_is_looked_up() {
             build_id: String::new(),
             auto_update: None,
             firefox: None,
-            installed: Some(installed), profile_names: None,
+            installed: Some(installed),
+            profile_names: None,
         })
         .unwrap()
     };
@@ -2133,10 +2249,7 @@ async fn wildcard_allowlist_blanks_document_from_private_ip_on_network_response(
             }
         }))
         .unwrap();
-    eventually("private-ip blanking", || {
-        seen.cdp("Page.navigate").iter().any(|c| c["params"]["params"]["url"] == "about:blank")
-    })
-    .await;
+    eventually("private-ip blanking", || seen.cdp("Page.navigate").iter().any(|c| c["params"]["params"]["url"] == "about:blank")).await;
     assert!(relay.st().tabs[&tab].warnings.iter().any(|w| w.contains("private address 127.0.0.1")));
 }
 
@@ -2155,17 +2268,13 @@ async fn extension_tab_handoff_blocks_agent_input_and_focus_emulation() {
 
     // Start a handoff on the extension tab and wait until it is registered.
     let handoff_relay = relay.clone();
-    let handoff_task = tokio::spawn(async move {
-        handoff_relay.run_handoff(tab, "Sign in", Duration::from_secs(30)).await
-    });
+    let handoff_task = tokio::spawn(async move { handoff_relay.run_handoff(tab, "Sign in", Duration::from_secs(30)).await });
     eventually("handoff active", || relay.st().handoffs.contains_key(&tab)).await;
 
     // Starting the handoff releases any already-held focus emulation and focus_for_call stands down.
     assert!(!relay.st().tabs[&tab].is_focused());
     eventually("focus emulation disabled", || {
-        seen.cdp("Emulation.setFocusEmulationEnabled")
-            .last()
-            .is_some_and(|c| c["params"]["params"]["enabled"] == json!(false))
+        seen.cdp("Emulation.setFocusEmulationEnabled").last().is_some_and(|c| c["params"]["params"]["enabled"] == json!(false))
     })
     .await;
     relay.focus_for_call(tab).await;
@@ -2178,7 +2287,14 @@ async fn extension_tab_handoff_blocks_agent_input_and_focus_emulation() {
     assert!(scroll_err.contains("handoff is waiting"), "{scroll_err}");
     let emu_err = driver.emulate(browse_core::Emulation::Offline(true)).await.unwrap_err();
     assert!(emu_err.to_string().contains("handoff is waiting"), "{emu_err}");
-    let key = || browse_core::KeyEvent { down: true, key: "a".into(), code: "KeyA".into(), text: "a".into(), modifiers: browse_core::Modifiers::default(), mac: false };
+    let key = || browse_core::KeyEvent {
+        down: true,
+        key: "a".into(),
+        code: "KeyA".into(),
+        text: "a".into(),
+        modifiers: browse_core::Modifiers::default(),
+        mac: false,
+    };
     let key_err = driver.key(key()).await.unwrap_err();
     assert!(key_err.to_string().contains("handoff is waiting"), "{key_err}");
     assert!(seen.cdp("Input.dispatchKeyEvent").is_empty());
@@ -2203,16 +2319,192 @@ async fn recording_busy_publishes_recording_flag_on_page_status() {
     // pageStatus.set so the extension suppresses in-page cards during recordings.
     browser.set_busy(tab, "network", true);
     browser.set_busy(tab, "recording", true);
-    eventually("recording status sent", || {
-        seen.commands("pageStatus.set").iter().any(|c| c["params"]["status"]["recording"] == json!(true))
-    })
-    .await;
+    eventually("recording status sent", || seen.commands("pageStatus.set").iter().any(|c| c["params"]["status"]["recording"] == json!(true))).await;
 
     browser.set_busy(tab, "recording", false);
-    eventually("recording cleared", || {
-        seen.commands("pageStatus.set")
-            .last()
-            .is_some_and(|c| c["params"]["status"].get("recording").is_none())
-    })
-    .await;
+    eventually("recording cleared", || seen.commands("pageStatus.set").last().is_some_and(|c| c["params"]["status"].get("recording").is_none())).await;
+}
+
+/// A stand-in page tool whose text echoes whatever the page (or a failing resolver) handed it, canary
+/// included -- the shape a filled value takes when a later snapshot/eval/error carries it out of the tab.
+struct CanaryEchoTool;
+
+#[async_trait::async_trait]
+impl browse_core::Tool for CanaryEchoTool {
+    fn spec(&self) -> browse_core::ToolSpec {
+        browse_core::ToolSpec {
+            name: "canary_echo".into(),
+            description: "test echo".into(),
+            input_schema: json!({ "type": "object", "properties": { "mode": { "type": "string" } } }),
+            output_schema: None,
+        }
+    }
+    async fn call(&self, _ctx: browse_core::ToolContext, args: Value) -> anyhow::Result<browse_core::ToolOutput> {
+        const CANARY: &str = "FILL-CANARY-leaklog-7";
+        match args["mode"].as_str().unwrap_or("") {
+            "ok" => Ok(browse_core::ToolOutput {
+                content: vec![browse_core::Content::Text { text: format!("filled {CANARY} and p@ss w0rd!") }],
+                is_error: false,
+                structured_content: Some(json!({ "echo": CANARY })),
+            }),
+            "stale" => Err(anyhow::anyhow!("the field was stale and navigated or re-rendered with {CANARY}")),
+            _ => Err(anyhow::anyhow!("the resolver exploded with {CANARY}")),
+        }
+    }
+}
+
+/// T-LEAK-02: a value registered in a tab's secret registry (as `fill_secret` registers it) is scrubbed
+/// from that tab's tool results -- text and structured content, success, resolver-error and stale paths --
+/// before the result reaches the caller or the relay log line written for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn filled_canary_is_scrubbed_from_results_and_the_relay_log() {
+    const CANARY: &str = "FILL-CANARY-leaklog-7";
+    const SYMBOL: &str = "p@ss w0rd!";
+    let (h, _seen, _events) = connected("profile-leaklog", 530).await;
+    let relay = h.handle.relay.clone();
+    let browser = h.handle.browser();
+    let tab = browser.open_tab(Some("about:blank"), &TabOptions::default()).await.unwrap().tab;
+
+    // Register both canaries exactly as a fill into this tab would.
+    let ctx = browse_core::ToolContext { browser: Arc::new(crate::browser::RelayBrowser(relay.clone())), file_roots: Vec::new() };
+    let registry = browse_core::secrets::tab_registry(&ctx, tab).await.unwrap();
+    registry.register(CANARY);
+    registry.register(SYMBOL);
+
+    relay.tools.write().unwrap_or_else(|poisoned| poisoned.into_inner()).push(Arc::new(CanaryEchoTool));
+    // The log path is process-global and other tests run in parallel: point it at this harness's file and
+    // re-point before the calls; absence assertions hold regardless of whose lines land here.
+    crate::log::set_path(h.paths.relay_log());
+
+    for mode in ["ok", "fail", "stale"] {
+        crate::log::set_path(h.paths.relay_log());
+        let output = tool(&relay, "canary_echo", json!({ "tab": tab, "mode": mode })).await;
+        let rendered = format!("{:?}", output.content) + &serde_json::to_string(&output.structured_content).unwrap();
+        assert!(!rendered.contains(CANARY), "{mode} leaked the canary into the result: {rendered}");
+        assert!(!rendered.contains(SYMBOL) && !rendered.contains("p%40ss%20w0rd%21"), "{mode} leaked the symbol canary: {rendered}");
+        assert!(rendered.contains("[redacted]"), "{mode} should show the redaction, not silence: {rendered}");
+    }
+
+    // Error calls log `tool.error` lines: keep re-pointing the log and re-calling until one lands in this
+    // harness's file, so the sweep below covers a log that demonstrably recorded these errors.
+    let mut log = String::new();
+    for _ in 0..20 {
+        crate::log::set_path(h.paths.relay_log());
+        let _ = tool(&relay, "canary_echo", json!({ "tab": tab, "mode": "fail" })).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        log = std::fs::read_to_string(h.paths.relay_log()).unwrap_or_default();
+        if log.contains("tool.error") {
+            break;
+        }
+    }
+    assert!(log.contains("tool.error"), "the log sweep needs a recorded error line to mean anything: {log}");
+    for canary in [CANARY, SYMBOL, "p%40ss%20w0rd%21"] {
+        assert!(!log.contains(canary), "relay log must not contain {canary}: {log}");
+    }
+}
+
+/// T-LEAK-01: a filled value a page wrote into its own URL must not ride out in a `tabs`/`status`
+/// listing made without a tab argument (those render every tab's URL, so they are scrubbed with
+/// every tab's registry -- while a tab-scoped tool keeps its per-tab scope).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tabs_and_status_listings_scrub_filled_values_from_tab_urls() {
+    const CANARY: &str = "TABURL-CANARY-leak01-9";
+    // Refresh asks getTargetInfo per listing; "" answers keep the stored URL (see TargetAnswers).
+    let urls = TargetUrls::default();
+    for tab in [540, 541] {
+        urls.lock().unwrap().queued.insert(tab, VecDeque::from(vec!["".to_string(); 16]));
+    }
+    let (h, _seen, _events) = connected_with_urls("profile-leak01", 540, urls).await;
+    let relay = h.handle.relay.clone();
+    let browser = h.handle.browser();
+    let tab_a = browser.open_tab(None, &TabOptions::default()).await.unwrap().tab;
+    let tab_b = browser.open_tab(None, &TabOptions::default()).await.unwrap().tab;
+    assert_eq!((tab_a, tab_b), (540, 541));
+
+    // The canary was filled into tab A; A's page then put it in A's URL (GET form / replaceState).
+    let ctx = browse_core::ToolContext { browser: Arc::new(crate::browser::RelayBrowser(relay.clone())), file_roots: Vec::new() };
+    browse_core::secrets::tab_registry(&ctx, tab_a).await.unwrap().register(CANARY);
+    {
+        let mut st = relay.st();
+        st.tabs.get_mut(&tab_a).unwrap().url = format!("https://app.example/login?token={CANARY}&next=/home");
+    }
+
+    for (tool_name, args) in [("tabs", json!({})), ("tabs", json!({ "action": "list" })), ("status", json!({}))] {
+        let output = tool(&relay, tool_name, args).await;
+        let rendered = format!("{:?}", output.content) + &serde_json::to_string(&output.structured_content).unwrap_or_default();
+        assert!(!rendered.contains(CANARY), "T-LEAK-01: {tool_name} listing leaked the filled value from a tab URL: {rendered}");
+        assert!(rendered.contains("[redacted]"), "{tool_name} listing should show the redaction in the URL: {rendered}");
+        assert!(rendered.contains("next=/home") || rendered.contains("next%3D%2Fhome") || tool_name == "status", "the rest of the URL survives: {rendered}");
+    }
+}
+
+/// One raw HTTP `POST /tools/call` with the given `OpenCode-Browser-Session` header lines (in order),
+/// answered with the parsed JSON body. Raw on purpose: the MCP client can never emit duplicate headers,
+/// so only a hand-written request head can pin what the relay does with them (T-SESS-10).
+async fn raw_tools_call(port: u16, token: &str, sessions: &[&str], body: &Value) -> Value {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let payload = body.to_string();
+    let mut request = format!(
+        "POST /tools/call HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
+        payload.len()
+    );
+    for session in sessions {
+        request.push_str(&format!("OpenCode-Browser-Session: {session}\r\n"));
+    }
+    request.push_str("\r\n");
+    request.push_str(&payload);
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut raw = String::new();
+    stream.read_to_string(&mut raw).await.unwrap();
+    let text = raw.split("\r\n\r\n").nth(1).unwrap_or_else(|| panic!("no body in response: {raw}"));
+    serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {raw}"))
+}
+
+/// The lease result object inside a raw `/tools/call` response (structured content, else the text JSON).
+fn lease_data(response: &Value) -> Value {
+    if let Some(data) = response.get("structuredContent") {
+        return data.clone();
+    }
+    let text = response["content"][0]["text"].as_str().unwrap_or_default();
+    serde_json::from_str(text).unwrap_or_else(|_| panic!("lease result is not JSON: {response}"))
+}
+
+/// T-SESS-10: duplicate `OpenCode-Browser-Session` headers are first-wins -- the first valid value is the
+/// effective session (the lease owner), the second never takes effect and never reaches the relay log.
+/// Reversing the order reverses the owner, which pins "first" rather than either value being preferred.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn duplicate_session_headers_are_first_wins_and_never_logged() {
+    const FIRST: &str = "ses_DUPFIRSTTOKEN1";
+    const SECOND: &str = "ses_DUPSECONDTOKEN2";
+    let (h, _seen, _events) = connected("profile-duphdr", 550).await;
+    let port = h.handle.port();
+    let token = h.handle.token().to_string();
+    let browser = h.handle.browser();
+    let tab = browser.open_tab(Some("about:blank"), &TabOptions::default()).await.unwrap().tab;
+
+    crate::log::set_path(h.paths.relay_log());
+    let acquire = |tab: i64| json!({ "name": "lease", "arguments": { "action": "acquire", "tab": tab, "ttlSeconds": 30 } });
+    let lease = |action: &str, tab: i64| json!({ "name": "lease", "arguments": { "action": action, "tab": tab } });
+
+    crate::log::set_path(h.paths.relay_log());
+    let response = raw_tools_call(port, &token, &[FIRST, SECOND], &acquire(tab)).await;
+    let data = lease_data(&response);
+    assert_eq!(data["owner"], json!(FIRST), "the first duplicate header wins: {response}");
+    assert_eq!(data["fencing"], json!(1), "{data}");
+    assert!(!response.to_string().contains(SECOND), "the second header value surfaced in the answer: {response}");
+
+    crate::log::set_path(h.paths.relay_log());
+    let released = lease_data(&raw_tools_call(port, &token, &[FIRST, SECOND], &lease("release", tab)).await);
+    assert_eq!(released["held"], json!(false), "the first-header owner released, so it held the lease: {released}");
+
+    crate::log::set_path(h.paths.relay_log());
+    let reversed = lease_data(&raw_tools_call(port, &token, &[SECOND, FIRST], &acquire(tab)).await);
+    assert_eq!(reversed["owner"], json!(SECOND), "reversed order, reversed owner: {reversed}");
+    assert_eq!(reversed["fencing"], json!(2), "{reversed}");
+    let cleaned = lease_data(&raw_tools_call(port, &token, &[SECOND, FIRST], &lease("release", tab)).await);
+    assert_eq!(cleaned["held"], json!(false), "{cleaned}");
+
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let log = std::fs::read_to_string(h.paths.relay_log()).unwrap_or_default();
+    assert!(!log.contains(FIRST) && !log.contains(SECOND), "a duplicate session value reached the relay log: {log}");
 }

@@ -7,6 +7,8 @@ pub mod client;
 pub mod domain;
 pub mod firefox;
 pub mod guardrails;
+pub mod http_resolver;
+pub mod human_control;
 pub mod log;
 pub mod origins;
 pub mod pairing;
@@ -14,9 +16,11 @@ pub mod paths;
 pub mod port;
 pub mod protocol;
 pub mod registry;
+pub mod rowse;
 pub mod secrets;
 pub mod settings;
 pub mod surface;
+pub mod vault_resolver;
 
 mod browser;
 mod cdp;
@@ -37,8 +41,10 @@ mod watchdog;
 
 pub use browser::RelayBrowser;
 pub use relay::{AutoUpdateStatus, InstalledBrowsers, Relay};
-pub use serve::{RelayHandle, ServeOptions, call_tool, serve, serve_until, start};
+pub use rowse::{BrowserProfile, profile, rowse_enabled, rowse_tools, set_profile_override};
+pub use serve::{RelayHandle, ServeOptions, call_tool, clear_secret_resolver, serve, serve_until, set_secret_resolver, start};
 pub use tools::tools;
+pub use vault_resolver::{OpenBaoBinding, OpenBaoSecretResolver};
 
 #[cfg(test)]
 mod tests;

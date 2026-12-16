@@ -1,0 +1,20 @@
+[package]
+name = "rowser-ffi"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Minimal bidirectional cxx bridge scaffold for Rowser P6-04 (not a workspace member)"
+
+# Standalone crate: intentionally NOT part of rust/Cargo.toml workspace and
+# does not touch rust/Cargo.lock (p6-05 owns that lock). The empty
+# [workspace] table keeps `cargo test` here isolated from the parent tree.
+[workspace]
+
+[dependencies]
+cxx = "1"
+
+[build-dependencies]
+cxx-build = "1"
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"

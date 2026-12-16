@@ -1,18 +1,17 @@
-//! Updates (cli/src/update/**), by how browse was installed (method.rs):
+//! Updates (cli/src/update/**), by how rowser was installed (method.rs):
 //!   binary      the release service's manifest for this build's channel, the protocol's client rules, a size- and
 //!               SHA-256-checked download of the install script's tarball whose executable replaces this one in place
 //!   global      the same manifest (rollout and required included), then the package manager that installed it:
 //!               `npm install -g`, `bun add -g`, `pnpm add -g`, `yarn global add` or `volta install` of
-//!               @opencode/browse@<the manifest's version> into the same folder; npm can lag the service by a few
+//!               @ephemeral/rowser@<the manifest's version> into the same folder; npm can lag the service by a few
 //!               minutes, and a version its registry doesn't have yet is simply tried again later
 //!   runner      npx, bunx, pnpm dlx and yarn dlx resolve the package themselves: the manifest only says another release
 //!               is out
 //!   a checkout build, anything else: no updates
-//! Every check sends `browse/<channel>/<version>/cli/<install kind>` as its User-Agent: the protocol allows segments
+//! Every check sends `rowser/<channel>/<version>/cli/<install kind>` as its User-Agent: the protocol allows segments
 //! after the tool, and the last one lets the service's analytics split installs by how they update.
 //! The relay's background loop installs updates and restarts itself with the new executable once nothing is using the
-//! browser — but only when updates are enabled. This fork defaults to **off**: nothing is checked or downloaded
-//! until explicitly opted in (`OPENCODE_BROWSER_AUTO_UPDATE=on`, or `browse update --mode on`).
+//! browser.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -28,16 +27,21 @@ use ureq::tls::{RootCerts, TlsConfig};
 
 pub use crate::method::{Global, Install, Manager, dist_tag, install};
 use crate::method::{PACKAGE, Runner};
-use crate::relay_api::paths;
 use crate::protocol::{self, Decision};
+use crate::relay_api::paths;
 use crate::{VERSION, session};
 
-const RELEASE_SERVICE: &str = "https://anoma.ly/release";
 const HOUR: Duration = Duration::from_secs(3600);
 
 /// The release service's name for this build's platform.
 pub fn target() -> String {
-    let os = if cfg!(target_os = "macos") { "macos" } else if cfg!(windows) { "windows" } else { "linux" };
+    let os = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(windows) {
+        "windows"
+    } else {
+        "linux"
+    };
     let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };
     format!("{os}-{arch}{}", if cfg!(target_env = "musl") { "-musl" } else { "" })
 }
@@ -79,19 +83,14 @@ impl Mode {
 
 /// OPENCODE_BROWSER_AUTO_UPDATE (or OPENCODE_BROWSER_UPDATE_CHECK=0) fixes the mode over the stored one.
 pub fn override_mode() -> Option<Mode> {
-    std::env::var("OPENCODE_BROWSER_AUTO_UPDATE").ok().and_then(|v| Mode::parse(&v)).or_else(|| {
-        (std::env::var("OPENCODE_BROWSER_UPDATE_CHECK").as_deref() == Ok("0")).then_some(Mode::Off)
-    })
-}
-
-/// The default with nothing stored: off. This fork never updates itself unless explicitly enabled
-/// (`OPENCODE_BROWSER_AUTO_UPDATE=on` / `notify`, or `browse update --mode on` stored by the user).
-fn stored_or_default(stored: Option<Mode>) -> Mode {
-    stored.unwrap_or(Mode::Off)
+    std::env::var("OPENCODE_BROWSER_AUTO_UPDATE")
+        .ok()
+        .and_then(|v| Mode::parse(&v))
+        .or_else(|| (std::env::var("OPENCODE_BROWSER_UPDATE_CHECK").as_deref() == Ok("0")).then_some(Mode::Off))
 }
 
 pub fn stored_mode() -> Mode {
-    stored_or_default(state().get("mode").and_then(Value::as_str).and_then(Mode::parse))
+    state().get("mode").and_then(Value::as_str).and_then(Mode::parse).unwrap_or(Mode::On)
 }
 
 pub fn effective_mode() -> Mode {
@@ -143,7 +142,7 @@ fn rollout_bucket() -> u64 {
     bucket
 }
 
-/// How this install updates, as the manifest check's User-Agent names it (`browse/<channel>/<version>/cli/<kind>`).
+/// How this install updates, as the manifest check's User-Agent names it (`rowser/<channel>/<version>/cli/<kind>`).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
     Binary,
@@ -156,9 +155,9 @@ pub enum Kind {
     Bunx,
     PnpmDlx,
     YarnDlx,
-    /// A build from a checkout: it doesn't update, but `browse update` still checks the channel for it, with no kind.
+    /// A build from a checkout: it doesn't update, but `rowser update` still checks the channel for it, with no kind.
     Checkout,
-    /// An install browse didn't make: its relay checks in, and never installs.
+    /// An install rowser didn't make: its relay checks in, and never installs.
     Other,
 }
 
@@ -202,8 +201,8 @@ impl Kind {
     fn user_agent(self) -> String {
         let channel = channel();
         match self.name() {
-            Some(kind) => format!("browse/{channel}/{VERSION}/cli/{kind}"),
-            None => format!("browse/{channel}/{VERSION}/cli"),
+            Some(kind) => format!("rowser/{channel}/{VERSION}/cli/{kind}"),
+            None => format!("rowser/{channel}/{VERSION}/cli"),
         }
     }
 }
@@ -227,8 +226,8 @@ pub enum Check {
     Available(Release),
 }
 
-fn service() -> String {
-    std::env::var("OPENCODE_BROWSER_RELEASE_SERVICE").ok().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| RELEASE_SERVICE.into()).trim_end_matches('/').to_owned()
+fn service() -> Option<String> {
+    std::env::var("OPENCODE_BROWSER_RELEASE_SERVICE").ok().map(|s| s.trim().trim_end_matches('/').to_owned()).filter(|s| !s.is_empty())
 }
 
 /// The client every update request uses: this install's User-Agent, `timeout`, and the given roots. The platform
@@ -250,10 +249,7 @@ fn agent(kind: Kind, timeout: Duration, roots: RootCerts) -> ureq::Agent {
 fn should_fall_back(error: &ureq::Error) -> bool {
     match error {
         ureq::Error::Rustls(_) | ureq::Error::Tls(_) => true,
-        ureq::Error::Io(error) => matches!(
-            error.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()),
-            Some(rustls::Error::InvalidCertificate(_))
-        ),
+        ureq::Error::Io(error) => matches!(error.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()), Some(rustls::Error::InvalidCertificate(_))),
         _ => false,
     }
 }
@@ -291,7 +287,8 @@ fn get(kind: Kind, url: &str, timeout: Duration, limit: u64) -> anyhow::Result<V
 pub fn check(install: &Install) -> anyhow::Result<Check> {
     let kind = Kind::of(install);
     let channel = channel();
-    let body = get(kind, &format!("{}/browse/cli/{channel}.json", service()), Duration::from_secs(30), 1024 * 1024)?;
+    let service = service().context("updates are disabled in this Rowser build; set OPENCODE_BROWSER_RELEASE_SERVICE to a Rowser release service")?;
+    let body = get(kind, &format!("{service}/rowser/cli/{channel}.json"), Duration::from_secs(30), 1024 * 1024)?;
     let body = String::from_utf8(body).context("the release manifest isn't text")?;
     let target = target();
     let running = protocol::Running {
@@ -303,13 +300,15 @@ pub fn check(install: &Install) -> anyhow::Result<Check> {
         channel: None,
     };
     let version = || serde_json::from_str::<Value>(&body).ok().and_then(|m| m["release"]["version"].as_str().map(str::to_owned)).unwrap_or_default();
-    Ok(match protocol::decide("browse", "cli", channel, &body, &running) {
+    Ok(match protocol::decide("rowser", "cli", channel, &body, &running) {
         Decision::Reject("malformed") => bail!("the release manifest is malformed"),
         Decision::Reject("wrong_channel") => bail!("the release manifest is for another channel"),
         Decision::Reject(reason) => bail!("the release manifest doesn't fit this install ({reason})"),
         Decision::None("up_to_date") => Check::UpToDate(version()),
         Decision::None(_) => Check::Deferred(version()),
-        Decision::Install { version, target, .. } => Check::Available(Release { version, file: Some(ReleaseFile { url: target.url, size: target.size, sha256: target.sha256 }) }),
+        Decision::Install { version, target, .. } => {
+            Check::Available(Release { version, file: Some(ReleaseFile { url: target.url, size: target.size, sha256: target.sha256 }) })
+        }
         Decision::Notify { version, .. } => Check::Available(Release { version, file: None }),
     })
 }
@@ -319,7 +318,7 @@ fn file_url(url: &str) -> anyhow::Result<String> {
     if url.starts_with("https://") {
         return Ok(url.to_owned());
     }
-    let service = service();
+    let service = service().context("updates are disabled in this Rowser build")?;
     let origin = service.strip_suffix("/release").context("OPENCODE_BROWSER_RELEASE_SERVICE must end in /release")?;
     if !url.starts_with('/') {
         bail!("unexpected download URL {url}");
@@ -341,7 +340,7 @@ fn tar() -> PathBuf {
     PathBuf::from("tar")
 }
 
-/// Downloads `release` (the install script's tarball, `package/bin/browse[.exe]`) beside `binary`, checks its size and
+/// Downloads `release` (the install script's tarball, `package/bin/rowser[.exe]`) beside `binary`, checks its size and
 /// SHA-256, and swaps the executable in. A running relay keeps its old executable until it restarts.
 pub fn install_binary(release: &Release, binary: &Path) -> anyhow::Result<()> {
     let file = release.file.as_ref().context("the release manifest has no download for this platform")?;
@@ -355,24 +354,24 @@ pub fn install_binary(release: &Release, binary: &Path) -> anyhow::Result<()> {
         let bytes = get(Kind::Binary, &file_url(&file.url)?, Duration::from_secs(900), file.size + 1)?;
         std::fs::write(&archive, &bytes)?;
         if bytes.len() as u64 != file.size || session::hex(&Sha256::digest(&bytes)) != file.sha256 {
-            bail!("the download of browse {} didn't match its checksum; nothing was installed", release.version);
+            bail!("the download of rowser {} didn't match its checksum; nothing was installed", release.version);
         }
         drop(bytes);
-        let entry = format!("package/bin/{}", if cfg!(windows) { "browse.exe" } else { "browse" });
+        let entry = format!("package/bin/{}", if cfg!(windows) { "rowser.exe" } else { "rowser" });
         let output = Command::new(tar()).arg("-xzf").arg(&archive).arg("-C").arg(&work).arg(&entry).output().context("tar is needed to unpack updates")?;
         if !output.status.success() {
-            bail!("couldn't unpack browse {}: {}", release.version, String::from_utf8_lossy(&output.stderr).trim());
+            bail!("couldn't unpack rowser {}: {}", release.version, String::from_utf8_lossy(&output.stderr).trim());
         }
-        std::fs::rename(work.join(&entry), &staged).with_context(|| format!("browse {}'s download has no {entry}", release.version))?;
+        std::fs::rename(work.join(&entry), &staged).with_context(|| format!("rowser {}'s download has no {entry}", release.version))?;
         set_mode_bits(&staged, 0o755);
         if cfg!(windows) && binary.exists() {
             // A running .exe can be renamed but not replaced.
             for entry in std::fs::read_dir(dir)?.flatten() {
-                if entry.file_name().to_string_lossy().starts_with("browse.exe.old-") {
+                if entry.file_name().to_string_lossy().starts_with("rowser.exe.old-") {
                     let _ = std::fs::remove_file(entry.path());
                 }
             }
-            std::fs::rename(binary, dir.join(format!("browse.exe.old-{}", now_ms())))?;
+            std::fs::rename(binary, dir.join(format!("rowser.exe.old-{}", now_ms())))?;
         }
         std::fs::rename(&staged, binary)?;
         Ok(())
@@ -446,10 +445,12 @@ pub enum Installed {
 /// yarn's "Couldn't find any versions", pnpm's ERR_PNPM_NO_MATCHING_VERSION. A release is on the service a few minutes
 /// before npm, so this is a wait, not a failure.
 fn not_published(text: &str) -> bool {
-    ["ETARGET", "No matching version", "No version matching", "Couldn't find any versions", "ERR_PNPM_NO_MATCHING_VERSION"].iter().any(|needle| text.contains(needle))
+    ["ETARGET", "No matching version", "No version matching", "Couldn't find any versions", "ERR_PNPM_NO_MATCHING_VERSION"]
+        .iter()
+        .any(|needle| text.contains(needle))
 }
 
-/// Installs @opencode/browse@<version> into this global install with its package manager.
+/// Installs @ephemeral/rowser@<version> into this global install with its package manager.
 pub fn package_install(global: &Global, version: &str) -> anyhow::Result<Installed> {
     let words = global.manager.words(version);
     let command = global.command(version, registry_override().as_deref());
@@ -474,7 +475,7 @@ pub fn package_install(global: &Global, version: &str) -> anyhow::Result<Install
             let mut message = format!("{words} failed: {gist}");
             if text.contains("EACCES") || text.contains("EPERM") {
                 message.push_str(&format!(
-                    " ({} can't write to {}: run `{}` yourself, or `browse install` to switch to the self-updating binary)",
+                    " ({} can't write to {}: run `{}` yourself, or `rowser install` to switch to the self-updating binary)",
                     global.manager.name(),
                     global.manager.folder().display(),
                     global.manager.words(dist_tag(VERSION)),
@@ -484,7 +485,7 @@ pub fn package_install(global: &Global, version: &str) -> anyhow::Result<Install
         }
     };
     drop(output);
-    let binary = global.binary().with_context(|| format!("{words} ran, but {} has no browse binary for this computer", global.package.display()))?;
+    let binary = global.binary().with_context(|| format!("{words} ran, but {} has no rowser binary for this computer", global.package.display()))?;
     let installed = executable_version(&binary).with_context(|| format!("{words} ran, but {} doesn't run", binary.display()))?;
     if installed != version {
         bail!("{words} left {installed}, not the requested {version}");
@@ -530,48 +531,48 @@ fn stash_running(global: &Global) -> Option<(PathBuf, PathBuf)> {
         }
     }
     std::fs::create_dir_all(&dir).ok()?;
-    let to = dir.join(format!("browse-{}.exe", now_ms()));
+    let to = dir.join(format!("rowser-{}.exe", now_ms()));
     std::fs::rename(&running, &to).ok()?;
     Some((running, to))
 }
 
-/// `browse update` for a global install: the channel's manifest, then its package manager.
+/// `rowser update` for a global install: the channel's manifest, then its package manager.
 fn package_command_update(install: &Install, global: &Global, check_only: bool) -> anyhow::Result<()> {
     let channel = channel();
     match check(install)? {
         Check::UpToDate(version) => {
             record_check(None)?;
             if version == VERSION {
-                println!("browse {VERSION} is up to date ({channel} channel).");
+                println!("rowser {VERSION} is up to date ({channel} channel).");
             } else {
-                println!("browse {VERSION} is up to date ({channel} channel's latest release is {version}).");
+                println!("rowser {VERSION} is up to date ({channel} channel's latest release is {version}).");
             }
         }
         Check::Deferred(version) => {
             record_check(None)?;
-            println!("browse {version} is out, but not for this install yet. Running {VERSION}.");
+            println!("rowser {version} is out, but not for this install yet. Running {VERSION}.");
         }
         Check::Available(release) => {
             let latest = release.version;
             record_check(Some(&latest))?;
             let on_disk = global.version();
             if !package_wanted(&latest, VERSION, on_disk.as_deref()) {
-                println!("browse {latest} is installed; the relay switches to it as soon as no agent is using the browser.");
+                println!("rowser {latest} is installed; the relay switches to it as soon as no agent is using the browser.");
             } else if check_only {
-                println!("browse {latest} is available (running {VERSION}). Run `browse update`.");
+                println!("rowser {latest} is available (running {VERSION}). Run `rowser update`.");
             } else {
-                println!("Installing browse {latest} with {}…", global.manager.name());
+                println!("Installing rowser {latest} with {}…", global.manager.name());
                 match package_install(global, &latest)? {
                     Installed::Version(installed) => {
                         record_install(&installed)?;
-                        println!("✓ Updated browse {VERSION} → {installed}");
+                        println!("✓ Updated rowser {VERSION} → {installed}");
                         if matches!(crate::relay::probe(), crate::relay::Probe::Running(_)) {
                             println!("The relay switches to it as soon as no agent is using the browser.");
                         }
                     }
                     Installed::NotYet => {
                         record_pending(&latest)?;
-                        println!("browse {latest} is out, but {} doesn't have {PACKAGE}@{latest} yet; trying again shortly.", global.manager.name());
+                        println!("rowser {latest} is out, but {} doesn't have {PACKAGE}@{latest} yet; trying again shortly.", global.manager.name());
                     }
                 }
             }
@@ -587,14 +588,14 @@ fn switch_hint(exe: &Path) -> String {
     format!("run `{} install` for the self-updating binary, or install it globally with one of {globals}", exe.display())
 }
 
-/// `browse update`'s arguments: `--check`, and `--mode` (or `--mode=`) with a mode.
+/// `rowser update`'s arguments: `--check`, and `--mode` (or `--mode=`) with a mode.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Options {
     check_only: bool,
     mode: Option<Mode>,
 }
 
-/// Reads `browse update`'s arguments. Anything else is an error, before the command can check or install anything.
+/// Reads `rowser update`'s arguments. Anything else is an error, before the command can check or install anything.
 fn parse(args: &[String]) -> anyhow::Result<Options> {
     let mut options = Options::default();
     let mut i = 0;
@@ -622,8 +623,8 @@ fn parse(args: &[String]) -> anyhow::Result<Options> {
                 }
                 options.mode = Some(mode);
             }
-            _ if arg.starts_with('-') => bail!("Unknown option {arg} for update. Run `browse --help`."),
-            _ => bail!("Unknown argument {arg} for update. Run `browse --help`."),
+            _ if arg.starts_with('-') => bail!("Unknown option {arg} for update. Run `rowser --help`."),
+            _ => bail!("Unknown argument {arg} for update. Run `rowser --help`."),
         }
     }
     if options.check_only && options.mode.is_some() {
@@ -632,7 +633,7 @@ fn parse(args: &[String]) -> anyhow::Result<Options> {
     Ok(options)
 }
 
-/// `browse update [--check] [--mode <on|notify|off>]`.
+/// `rowser update [--check] [--mode <on|notify|off>]`.
 pub fn command(args: &[String]) -> anyhow::Result<()> {
     let Options { check_only, mode } = parse(args)?;
     if let Some(mode) = mode {
@@ -643,6 +644,10 @@ pub fn command(args: &[String]) -> anyhow::Result<()> {
         }
         return Ok(());
     }
+    let Some(_) = service() else {
+        println!("Updates are disabled in this Rowser build; set OPENCODE_BROWSER_RELEASE_SERVICE to a Rowser release service.");
+        return Ok(());
+    };
     let install = install();
     let binary = match &install {
         Install::Global(global) => return package_command_update(&install, global, check_only),
@@ -650,17 +655,21 @@ pub fn command(args: &[String]) -> anyhow::Result<()> {
             let tag = dist_tag(VERSION);
             println!("This is a {} run: it resolves {PACKAGE} itself, so there is nothing to update here.", runner.name().replace('-', " "));
             match check(&install) {
-                Ok(Check::Available(release)) => println!("browse {} is out (running {VERSION}); `{}` runs it.", release.version, runner.run(tag)),
-                Ok(Check::Deferred(version)) => println!("browse {version} is out, but not for everyone yet. Running {VERSION}."),
-                Ok(Check::UpToDate(_)) => println!("browse {VERSION} is up to date."),
+                Ok(Check::Available(release)) => println!("rowser {} is out (running {VERSION}); `{}` runs it.", release.version, runner.run(tag)),
+                Ok(Check::Deferred(version)) => println!("rowser {version} is out, but not for everyone yet. Running {VERSION}."),
+                Ok(Check::UpToDate(_)) => println!("rowser {VERSION} is up to date."),
                 Err(error) => println!("! couldn't check for a release: {error:#}"),
             }
-            println!("For automatic updates run `{} install` once (the self-updating binary), or install it globally: `{}`.", runner.run(tag), runner.global_words(tag));
+            println!(
+                "For automatic updates run `{} install` once (the self-updating binary), or install it globally: `{}`.",
+                runner.run(tag),
+                runner.global_words(tag)
+            );
             return Ok(());
         }
         Install::Other => {
             let exe = crate::relay::current_exe()?;
-            println!("{} wasn't installed in a way browse can update.", exe.display());
+            println!("{} wasn't installed in a way rowser can update.", exe.display());
             println!("For automatic updates, {}.", switch_hint(&exe));
             return Ok(());
         }
@@ -677,19 +686,22 @@ pub fn command(args: &[String]) -> anyhow::Result<()> {
         });
     }
     match checked {
-        Check::UpToDate(version) if version == VERSION => println!("browse {VERSION} is up to date ({} channel).", channel()),
-        Check::UpToDate(version) => println!("browse {VERSION} is up to date ({} channel's latest release is {version}).", channel()),
-        Check::Deferred(version) => println!("browse {version} is out, but not for this install yet. Running {VERSION}."),
-        Check::Available(release) if check_only => println!("browse {} is available (running {VERSION}). Run `browse update`.", release.version),
+        Check::UpToDate(version) if version == VERSION => println!("rowser {VERSION} is up to date ({} channel).", channel()),
+        Check::UpToDate(version) => println!("rowser {VERSION} is up to date ({} channel's latest release is {version}).", channel()),
+        Check::Deferred(version) => println!("rowser {version} is out, but not for this install yet. Running {VERSION}."),
+        Check::Available(release) if check_only => println!("rowser {} is available (running {VERSION}). Run `rowser update`.", release.version),
         Check::Available(release) => {
             let binary = match binary {
                 Some(binary) => binary,
-                None => bail!("this browse is a checkout build ({}); rebuild it, or run `browse install` for the self-updating binary", crate::relay::current_exe()?.display()),
+                None => bail!(
+                    "this rowser is a checkout build ({}); rebuild it, or run `rowser install` for the self-updating binary",
+                    crate::relay::current_exe()?.display()
+                ),
             };
-            println!("Downloading browse {}…", release.version);
+            println!("Downloading rowser {}…", release.version);
             install_binary(&release, &binary)?;
             record_install(&release.version)?;
-            println!("✓ Updated browse {VERSION} → {}", release.version);
+            println!("✓ Updated rowser {VERSION} → {}", release.version);
             if matches!(crate::relay::probe(), crate::relay::Probe::Running(_)) {
                 println!("The relay switches to it as soon as no agent is using the browser.");
             }
@@ -714,12 +726,12 @@ fn record_install(version: &str) -> anyhow::Result<()> {
 pub fn pending_notice() -> Option<(String, String)> {
     let mode = effective_mode();
     let command = match install() {
-        Install::Binary(_) | Install::Global(_) if mode == Mode::Notify => "browse update".to_owned(),
+        Install::Binary(_) | Install::Global(_) if mode == Mode::Notify => "rowser update".to_owned(),
         Install::Runner(runner) if mode != Mode::Off => format!("{} install", runner.run(dist_tag(VERSION))),
         _ => return None,
     };
     let latest = state().get("latest")?.as_str()?.to_owned();
-    (latest != VERSION).then(|| (format!("browse {latest} is available (running {VERSION})"), command))
+    (latest != VERSION).then(|| (format!("rowser {latest} is available (running {VERSION})"), command))
 }
 
 /// What the extension's options page shows about updates (cli/src/update/auto-update.ts `AutoUpdateStatus`).
@@ -728,12 +740,12 @@ pub fn status_json() -> Value {
     let state = state();
     let install = install();
     let stored = stored_mode();
-    let exe = crate::relay::current_exe().unwrap_or_else(|_| "browse".into());
+    let exe = crate::relay::current_exe().unwrap_or_else(|_| "rowser".into());
     // The command that runs this install's CLI in a terminal (cli/src/paths.ts `cliPrefix`).
     let cli = match &install {
         Install::Runner(runner) => runner.run(dist_tag(VERSION)),
         Install::Checkout => exe.display().to_string(),
-        _ => "browse".into(),
+        _ => "rowser".into(),
     };
     let mut status = json!({
         "install": install.compatible_name(),
@@ -790,7 +802,7 @@ pub fn describe() -> String {
         }
         Install::Checkout => return "a build from a checkout; it doesn't update itself".into(),
         Install::Other => {
-            let exe = crate::relay::current_exe().unwrap_or_else(|_| "browse".into());
+            let exe = crate::relay::current_exe().unwrap_or_else(|_| "rowser".into());
             return format!("not installed in a way that updates; {}", switch_hint(&exe));
         }
         Install::Global(global) => format!("{} {PACKAGE}@{tag}", global.manager.name()),
@@ -813,10 +825,10 @@ fn fingerprint(file: &Path) -> Option<(u64, SystemTime)> {
     Some((meta.len(), meta.modified().ok()?))
 }
 
-/// The relay's updater: checks this install's channel at launch and hourly in its own thread — unless the mode is
-/// off (the default in this fork), when it never touches the network — and in "on" mode installs what it finds (a package manager's install only while nothing is using the browser, as they replace
+/// The relay's updater: checks this install's channel at launch and hourly in its own thread, in every mode, and in
+/// "on" mode installs what it finds (a package manager's install only while nothing is using the browser, as they replace
 /// the package in steps). `replacement` says when the executable on disk is no longer the one this relay runs (this
-/// updater's install, `browse update`, or a package manager run by hand) and can take over. A package runner's relay
+/// updater's install, `rowser update`, or a package manager run by hand) and can take over. A package runner's relay
 /// only checks, for the notice.
 pub struct Updater {
     install: Install,
@@ -843,19 +855,19 @@ impl Updater {
     }
 
     fn new(install: Install, idle: Arc<dyn Fn() -> bool + Send + Sync>) -> Option<(Updater, Worker)> {
-        if install == Install::Checkout {
+        Self::new_configured(install, idle, service().is_some())
+    }
+
+    fn new_configured(install: Install, idle: Arc<dyn Fn() -> bool + Send + Sync>, configured: bool) -> Option<(Updater, Worker)> {
+        if install == Install::Checkout || !configured {
             return None;
         }
         // An install whose executable can't be found still checks in; it just doesn't install or restart.
         let executable = install.executable();
         let updates = matches!(install, Install::Binary(_) | Install::Global(_)) && executable.is_some();
         let started = executable.as_deref().and_then(fingerprint);
-        let interval = std::env::var("OPENCODE_BROWSER_AUTO_UPDATE_INTERVAL_MS")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .map(Duration::from_millis)
-            .unwrap_or(HOUR)
-            .min(HOUR);
+        let interval =
+            std::env::var("OPENCODE_BROWSER_AUTO_UPDATE_INTERVAL_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).unwrap_or(HOUR).min(HOUR);
         let installing = Arc::new(AtomicBool::new(false));
         let worker = Worker { install: install.clone(), updates, interval, idle, installing: installing.clone(), checked: None, failed: None };
         Some((Updater { install, updates, started, seen: None, installing }, worker))
@@ -900,11 +912,6 @@ impl Worker {
     }
 
     fn tick(&mut self, mode: Mode) {
-        // Off means fully inert: no manifest check (no network at all), no install. The loop only
-        // wakes to re-read the mode, so an explicit opt-in later in this relay's life still takes effect.
-        if mode == Mode::Off {
-            return;
-        }
         if self.checked.is_none_or(|at| at.elapsed() >= self.interval) {
             // A failed check (no network yet) is tried again on the next tick, not an hour later.
             let checked = match check(&self.install) {
@@ -985,7 +992,15 @@ impl Worker {
 /// The wait before trying the same package version again: npm's registry can need a few minutes to have a release the
 /// release service already has.
 fn retry_delay(attempts: u64) -> Duration {
-    Duration::from_secs(60 * if attempts <= 1 { 15 } else if attempts == 2 { 60 } else { 240 })
+    Duration::from_secs(
+        60 * if attempts <= 1 {
+            15
+        } else if attempts == 2 {
+            60
+        } else {
+            240
+        },
+    )
 }
 
 /// The package manager doesn't have `version` yet: retry on the same backoff as a failure, but don't record it as one
@@ -1030,7 +1045,9 @@ fn record_check(found: Option<&str>) -> anyhow::Result<()> {
 /// A failed install of `version`, as the options page shows it (auto-update.json `lastError`).
 fn record_failure(version: &str, error: &anyhow::Error) {
     let state = state();
-    let previous = (state.pointer("/lastError/version").and_then(Value::as_str) == Some(version)).then(|| state.pointer("/lastError/attempts").and_then(Value::as_u64)).flatten();
+    let previous = (state.pointer("/lastError/version").and_then(Value::as_str) == Some(version))
+        .then(|| state.pointer("/lastError/attempts").and_then(Value::as_u64))
+        .flatten();
     let at = now_iso();
     let _ = update_state(|s| s["lastError"] = json!({ "message": format!("{error:#}"), "version": version, "at": at, "attempts": previous.unwrap_or(0) + 1 }));
 }
@@ -1079,7 +1096,14 @@ mod tests {
 
     #[test]
     fn checks_name_the_install_kind_in_the_user_agent() {
-        let global = |manager| Install::Global(Global { package: "/x/@opencode/browse".into(), platform: "browse-linux-x64".into(), manager, launcher: crate::method::Launcher::default() });
+        let global = |manager| {
+            Install::Global(Global {
+                package: "/x/@ephemeral/rowser".into(),
+                platform: "rowser-linux-x64".into(),
+                manager,
+                launcher: crate::method::Launcher::default(),
+            })
+        };
         let table = [
             (Install::Binary("/b".into()), "binary"),
             (global(Manager::Npm { prefix: "/p".into() }), "npm"),
@@ -1096,11 +1120,8 @@ mod tests {
         ];
         for (install, kind) in table {
             let channel = super::channel();
-            let expected = if kind == "cli" {
-                format!("browse/{channel}/{}/cli", super::VERSION)
-            } else {
-                format!("browse/{channel}/{}/cli/{kind}", super::VERSION)
-            };
+            let expected =
+                if kind == "cli" { format!("rowser/{channel}/{}/cli", super::VERSION) } else { format!("rowser/{channel}/{}/cli/{kind}", super::VERSION) };
             assert_eq!(Kind::of(&install).user_agent(), expected, "{}", install.name());
         }
     }
@@ -1140,11 +1161,8 @@ mod tests {
     /// install's `lastError`.
     #[test]
     fn a_failed_check_is_read_from_the_state() {
-        let state = serde_json::json!({ "failed": "couldn't get https://anoma.ly/release/browse/cli/stable.json: invalid peer certificate: UnknownIssuer" });
-        assert_eq!(
-            super::check_failure(&state),
-            Some("couldn't get https://anoma.ly/release/browse/cli/stable.json: invalid peer certificate: UnknownIssuer")
-        );
+        let state = serde_json::json!({ "failed": "couldn't get https://release.example/rowser/cli/stable.json: invalid peer certificate: UnknownIssuer" });
+        assert_eq!(super::check_failure(&state), Some("couldn't get https://release.example/rowser/cli/stable.json: invalid peer certificate: UnknownIssuer"));
         assert_eq!(super::check_failure(&serde_json::json!({ "lastError": { "message": "npm failed" } })), None);
     }
 
@@ -1153,37 +1171,20 @@ mod tests {
     #[test]
     fn every_install_but_a_checkout_checks_in() {
         let idle = || std::sync::Arc::new(|| true) as std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
-        assert!(super::Updater::new(Install::Checkout, idle()).is_none());
-        let (mut other, worker) = super::Updater::new(Install::Other, idle()).unwrap();
+        assert!(super::Updater::new_configured(Install::Checkout, idle(), true).is_none());
+        assert!(super::Updater::new_configured(Install::Binary("/b".into()), idle(), false).is_none(), "no release service configured: no updater thread");
+        let (mut other, worker) = super::Updater::new_configured(Install::Other, idle(), true).unwrap();
         assert!(!worker.updates && other.replacement().is_none());
-        let lost = Install::Global(Global { package: "/nowhere/@opencode/browse".into(), platform: "browse-linux-x64".into(), manager: Manager::Npm { prefix: "/nowhere".into() }, launcher: crate::method::Launcher::default() });
+        let lost = Install::Global(Global {
+            package: "/nowhere/@ephemeral/rowser".into(),
+            platform: "rowser-linux-x64".into(),
+            manager: Manager::Npm { prefix: "/nowhere".into() },
+            launcher: crate::method::Launcher::default(),
+        });
         assert!(lost.executable().is_none());
-        let (mut updater, worker) = super::Updater::new(lost, idle()).unwrap();
+        let (mut updater, worker) = super::Updater::new_configured(lost, idle(), true).unwrap();
         assert!(!worker.updates, "no executable: check only");
         assert!(updater.replacement().is_none());
-    }
-
-    /// This fork defaults to off: with nothing stored and no env override the mode is Off, and `tick(Off)`
-    /// returns before any check — so no network call is attempted and `checked` is never stamped.
-    #[test]
-    fn updates_default_to_off_and_off_never_checks() {
-        assert_eq!(super::stored_or_default(None), Mode::Off, "no stored mode: off by default");
-        assert_eq!(super::stored_or_default(Some(Mode::Notify)), Mode::Notify, "a stored choice still wins");
-
-        let idle = || std::sync::Arc::new(|| true) as std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
-        let (_updater, mut worker) = super::Updater::new(Install::Other, idle()).unwrap();
-        assert!(worker.checked.is_none());
-        worker.tick(Mode::Off);
-        assert!(worker.checked.is_none(), "off must not attempt a manifest check (no network)");
-    }
-
-    /// Explicitly enabling still resolves: the env opt-in (`OPENCODE_BROWSER_AUTO_UPDATE=on`) parses to On
-    /// and the build's channel is resolved for the check.
-    #[test]
-    fn explicit_enable_resolves_on_and_the_channel() {
-        assert_eq!(Mode::parse("on"), Some(Mode::On));
-        assert_eq!(super::stored_or_default(Mode::parse("on")), Mode::On);
-        assert!(!super::channel().is_empty());
     }
 
     #[test]
@@ -1203,30 +1204,30 @@ mod tests {
     fn npm_errors_keep_the_gist() {
         let eacces = "npm error code EACCES\nnpm error syscall mkdir\nnpm error path /usr/lib/node_modules/@opencode\nnpm error errno -13\nnpm error Error: EACCES: permission denied, mkdir '/usr/lib/node_modules/@opencode'\nnpm error\nnpm error The operation was rejected by your operating system.\nnpm error A complete log of this run can be found in: /x.log\n";
         assert_eq!(super::npm_error(eacces), "Error: EACCES: permission denied, mkdir '/usr/lib/node_modules/@opencode'");
-        let missing = "npm error code ETARGET\nnpm error notarget No matching version found for @opencode/browse@9.9.9.\nnpm error A complete log of this run can be found in: /x.log\n";
-        assert_eq!(super::npm_error(missing), "ETARGET: notarget No matching version found for @opencode/browse@9.9.9.");
+        let missing = "npm error code ETARGET\nnpm error notarget No matching version found for @ephemeral/rowser@9.9.9.\nnpm error A complete log of this run can be found in: /x.log\n";
+        assert_eq!(super::npm_error(missing), "ETARGET: notarget No matching version found for @ephemeral/rowser@9.9.9.");
         assert_eq!(super::npm_error(""), "it printed nothing");
     }
 
     #[test]
     fn other_tools_errors_keep_the_gist() {
-        let bun = "bun add v1.4.4 (abc)\n  🔍 Resolving [1/1]\nerror: No version matching \"9.9.9\" found for specifier \"@opencode/browse\" (but package exists)\nerror: @opencode/browse@9.9.9 failed to resolve\n";
-        assert_eq!(super::tool_error(bun), "No version matching \"9.9.9\" found for specifier \"@opencode/browse\" (but package exists)");
-        let yarn = "yarn global v1.22.22\n[1/4] Resolving packages...\nerror Couldn't find any versions for \"@opencode/browse\" that matches \"9.9.9\"\ninfo Visit https://yarnpkg.com/en/docs/cli/global for documentation about this command.\n";
-        assert_eq!(super::tool_error(yarn), "Couldn't find any versions for \"@opencode/browse\" that matches \"9.9.9\"");
+        let bun = "bun add v1.4.4 (abc)\n  🔍 Resolving [1/1]\nerror: No version matching \"9.9.9\" found for specifier \"@ephemeral/rowser\" (but package exists)\nerror: @ephemeral/rowser@9.9.9 failed to resolve\n";
+        assert_eq!(super::tool_error(bun), "No version matching \"9.9.9\" found for specifier \"@ephemeral/rowser\" (but package exists)");
+        let yarn = "yarn global v1.22.22\n[1/4] Resolving packages...\nerror Couldn't find any versions for \"@ephemeral/rowser\" that matches \"9.9.9\"\ninfo Visit https://yarnpkg.com/en/docs/cli/global for documentation about this command.\n";
+        assert_eq!(super::tool_error(yarn), "Couldn't find any versions for \"@ephemeral/rowser\" that matches \"9.9.9\"");
         assert_eq!(super::tool_error("something odd\nlast line\n"), "last line");
         assert_eq!(super::tool_error(" \n"), "it printed nothing");
     }
 
     #[test]
     fn a_version_missing_from_the_registry_is_a_wait_not_a_failure() {
-        let npm = "npm error code ETARGET\nnpm error notarget No matching version found for @opencode/browse@99.0.0.\n";
+        let npm = "npm error code ETARGET\nnpm error notarget No matching version found for @ephemeral/rowser@99.0.0.\n";
         assert!(super::not_published(npm));
-        let bun = "error: No version matching \"99.0.0\" found for specifier \"@opencode/browse\" (but package exists)\n";
+        let bun = "error: No version matching \"99.0.0\" found for specifier \"@ephemeral/rowser\" (but package exists)\n";
         assert!(super::not_published(bun));
-        let pnpm = " ERR_PNPM_NO_MATCHING_VERSION  No matching version found for @opencode/browse@99.0.0\n";
+        let pnpm = " ERR_PNPM_NO_MATCHING_VERSION  No matching version found for @ephemeral/rowser@99.0.0\n";
         assert!(super::not_published(pnpm));
-        let yarn = "error Couldn't find any versions for \"@opencode/browse\" that matches \"99.0.0\"\n";
+        let yarn = "error Couldn't find any versions for \"@ephemeral/rowser\" that matches \"99.0.0\"\n";
         assert!(super::not_published(yarn));
         assert!(!super::not_published("npm error code EACCES\nnpm error Error: EACCES: permission denied\n"));
     }

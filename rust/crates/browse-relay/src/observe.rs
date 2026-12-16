@@ -97,21 +97,23 @@ impl Relay {
                 "Page.frameNavigated" if root => {
                     let frame = &event_params["frame"];
                     if frame.get("parentId").is_none()
-                        && let Some(url) = frame.get("url").and_then(Value::as_str) {
-                            entry.url = url.to_string();
-                            entry.main_frame = frame.get("id").and_then(Value::as_str).map(str::to_string).or(entry.main_frame.take());
-                            committed = Some(url.to_string());
-                            if ext.focused {
-                                follow_up.push((None, "Emulation.setFocusEmulationEnabled", json!({ "enabled": true })));
-                            }
+                        && let Some(url) = frame.get("url").and_then(Value::as_str)
+                    {
+                        entry.url = url.to_string();
+                        entry.main_frame = frame.get("id").and_then(Value::as_str).map(str::to_string).or(entry.main_frame.take());
+                        committed = Some(url.to_string());
+                        if ext.focused {
+                            follow_up.push((None, "Emulation.setFocusEmulationEnabled", json!({ "enabled": true })));
                         }
+                    }
                 }
                 "Page.navigatedWithinDocument" if root => {
                     let frame = event_params.get("frameId").and_then(Value::as_str);
                     if (frame.is_none() || frame == entry.main_frame.as_deref())
-                        && let Some(url) = event_params.get("url").and_then(Value::as_str) {
-                            entry.url = url.to_string();
-                        }
+                        && let Some(url) = event_params.get("url").and_then(Value::as_str)
+                    {
+                        entry.url = url.to_string();
+                    }
                 }
                 _ => {}
             }
@@ -154,13 +156,20 @@ impl Relay {
                 }
             }
             "Network.responseReceived" => {
-                if params.get("type").and_then(Value::as_str) != Some("Document") || params.get("frameId").and_then(Value::as_str) != Some(main_frame.as_str()) {
+                if params.get("type").and_then(Value::as_str) != Some("Document") || params.get("frameId").and_then(Value::as_str) != Some(main_frame.as_str())
+                {
                     return;
                 }
                 let response = &params["response"];
-                let (Some(address), Some(url)) = (response.get("remoteIPAddress").and_then(Value::as_str), response.get("url").and_then(Value::as_str)) else { return };
+                let (Some(address), Some(url)) = (response.get("remoteIPAddress").and_then(Value::as_str), response.get("url").and_then(Value::as_str)) else {
+                    return;
+                };
                 if domain::is_private_address(address) && !domain::explicitly_allows_host(&rules, url) {
-                    self.allowlist_violation(tab, url, &format!("its document came from the private address {address} (name it exactly in the allowlist to allow it)"));
+                    self.allowlist_violation(
+                        tab,
+                        url,
+                        &format!("its document came from the private address {address} (name it exactly in the allowlist to allow it)"),
+                    );
                 }
             }
             _ => {
@@ -222,9 +231,10 @@ impl Relay {
     /// A real document was checked: the popup no longer waits for its first one.
     fn document_checked(&self, tab: i64, url: &str) {
         if real_url(url)
-            && let Some(entry) = self.st().tabs.get_mut(&tab) {
-                entry.fresh_popup = false;
-            }
+            && let Some(entry) = self.st().tabs.get_mut(&tab)
+        {
+            entry.fresh_popup = false;
+        }
     }
 
     pub(crate) fn allowlist_violation(self: &Arc<Self>, tab: i64, url: &str, reason: &str) {
@@ -236,7 +246,8 @@ impl Relay {
             entry.fresh_popup = false;
             let opener = entry.opener.filter(|_| popup);
             let action = if popup { "closed the popup" } else { "sent the tab back to about:blank" };
-            let warning = format!("Domain allowlist: tab {tab} went to {}, but {reason}; browse {action}. Ask the user before going elsewhere.", short_url(url));
+            let warning =
+                format!("Domain allowlist: tab {tab} went to {}, but {reason}; browse {action}. Ask the user before going elsewhere.", short_url(url));
             // A navigate call that led there ends now with this as its error, instead of reporting a load that didn't
             // happen (or waiting out its timeout).
             let stopped = !popup && st.stop_calls_with_ids(&navigating, tab, &warning) > 0;
@@ -285,7 +296,8 @@ impl Relay {
                 return;
             }
             entry.fresh_popup = false;
-            let warning = format!("Domain allowlist: browse could not confirm tab {tab}'s first document, so it closed the popup. Ask the user before going elsewhere.");
+            let warning =
+                format!("Domain allowlist: browse could not confirm tab {tab}'s first document, so it closed the popup. Ask the user before going elsewhere.");
             // A closed popup can't carry the news: its opener does.
             match entry.opener {
                 Some(opener) => {
@@ -334,7 +346,8 @@ fn observe_protected_frame(
     params: &Value,
 ) -> (bool, Vec<CdpEvent>) {
     let frame = params.get("frame");
-    let Some(frame_id) = params.get("frameId").and_then(Value::as_str).or_else(|| frame.and_then(|f| f.get("id")).and_then(Value::as_str)).map(str::to_string) else {
+    let Some(frame_id) = params.get("frameId").and_then(Value::as_str).or_else(|| frame.and_then(|f| f.get("id")).and_then(Value::as_str)).map(str::to_string)
+    else {
         return (true, Vec::new());
     };
     if Some(frame_id.as_str()) == main_frame || frame_id == target_id {

@@ -1,0 +1,445 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rowser V1 wireframe prototype (pilot 0.0.1)</title>
+<link rel="stylesheet" href="prototype.css">
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="topbar">
+  <div class="brand">
+    <img src="swarm-icon-32.png" alt="" width="28" height="28">
+    <span class="wordmark">rowser</span>
+    <span class="org">ephemeral.co</span>
+  </div>
+  <nav class="tabs" aria-label="Primary">
+    <a class="active" href="#hunt">Hunt</a>
+    <a href="#swarm">Swarm</a>
+    <a href="#packs">Packs</a>
+    <a href="#handoff">Handoff</a>
+    <a href="#vault">Vault</a>
+    <a href="#metrics">Metrics</a>
+    <a href="#states">States</a>
+    <a href="#a11y">A11y</a>
+  </nav>
+  <span class="env">0.0.1 pilot · wireframe, not product</span>
+</header>
+
+<main id="main" class="layout screens">
+
+  <!-- ================= HUNT ================= -->
+  <section id="hunt" class="screen" aria-labelledby="hunt-title">
+    <div class="screen-head">
+      <div class="eyebrow">Hunt · intent launch</div>
+      <h1 id="hunt-title">What are we running after today?</h1>
+      <p>Declare the outcome in natural language. Rowser assembles a Hunt of isolated Raptors.
+        The intent planner does not exist yet: this button is a design target, not a shipped action.</p>
+    </div>
+
+    <div class="grid two">
+      <div class="card">
+        <div class="field">
+          <label for="intent">Intent</label>
+          <div class="intent-row">
+            <textarea id="intent" placeholder="Example: find the cheapest SP-RJ flight for Friday after 18h (example text, no real data)"></textarea>
+            <button class="btn primary" type="button" aria-disabled="true" title="Intent planner does not exist yet">Run Hunt</button>
+          </div>
+          <span class="hint">The text is planned into a structured HuntRequest (url id + Flank).
+            It never becomes JS/CSS on the page.</span>
+        </div>
+        <div class="chips" aria-label="Suggestions">
+          <button class="chip" type="button">Flight aggregation</button>
+          <button class="chip" type="button">Lead extraction</button>
+          <button class="chip" type="button">ERP invoice fetch</button>
+          <button class="chip" type="button">Site price monitor</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Capacity</h2>
+        <p>Real scheduler defaults today, from <span class="mono">PackLimits</span>:</p>
+        <ul class="list">
+          <li><span class="grow">Max Raptors</span><strong>16</strong></li>
+          <li><span class="grow">Max contexts</span><strong>32</strong></li>
+          <li><span class="grow">Max CDP in flight</span><strong>128</strong></li>
+        </ul>
+        <p class="meta" style="margin-top:12px">No “64 slots” pill: idle-slot telemetry for a UI does not exist.
+          Numbers only appear when metadata telemetry backs them.</p>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <h2>Recent Hunts</h2>
+      <ul class="list">
+        <li><span class="pill ok">Completed</span><span class="grow mono">HUNT-0002</span><span class="meta">placeholder id</span></li>
+        <li><span class="pill ok">Completed</span><span class="grow mono">HUNT-0001</span><span class="meta">placeholder id</span></li>
+      </ul>
+      <p class="meta" style="margin-top:8px">Ids are illustrative placeholders. Real ids are opaque and metadata-only.</p>
+    </div>
+
+    <details class="notes">
+      <summary>Design notes</summary>
+      <ul>
+        <li><strong>[C]</strong> Hunt receives structured tasks today (id/url/flank); no natural-language planner exists.</li>
+        <li><strong>[C]</strong> PackLimits defaults are 16 / 32 / 128 (rowser-pack/src/limits.rs).</li>
+        <li><strong>[P]</strong> Suggestion chips fill the intent field; they never dispatch anything directly.</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- ================= SWARM ================= -->
+  <section id="swarm" class="screen" aria-labelledby="swarm-title">
+    <div class="screen-head">
+      <div class="eyebrow">Swarm · execution</div>
+      <h1 id="swarm-title">HUNT #0001 · active</h1>
+      <p>One card per Raptor. Each card exposes role, state, Flank and the logical vault ref.
+        Aggregate progress is not measured today, so the bar below is explicitly unknown.</p>
+    </div>
+
+    <div class="card">
+      <div class="raptor-head" style="justify-content:space-between">
+        <strong>SP-RJ flight search &amp; reservation (example objective)</strong>
+        <span class="pill accent">4 Raptors</span>
+      </div>
+      <div class="progress unknown" role="img" aria-label="Aggregate progress not available today"><span></span></div>
+      <div class="meta">Aggregate progress: <strong>not available</strong> today. Per-Raptor states exist in the engine;
+        a progress/time aggregate is a product-layer item <span class="gap-tag">[P] telemetry</span></div>
+    </div>
+
+    <div class="grid two" style="margin-top:16px">
+      <article class="raptor">
+        <div class="raptor-head"><strong>Raptor 01 · Auth &amp; navigation</strong><span class="pill ok">active</span></div>
+        <div class="status mono">vault://airline/auth · active</div>
+        <div class="row-meta"><span class="pill">Flank: BR-SP</span><span class="pill">tab 01</span></div>
+      </article>
+
+      <article class="raptor needs-you">
+        <div class="raptor-head"><strong>Raptor 02 · AXTree extraction</strong><span class="pill warn">needs you</span></div>
+        <div class="status">Parsing items · DOM stable · challenge detected</div>
+        <div class="row-meta"><span class="pill">Flank: BR-RJ</span><a class="pill accent" href="#handoff">Open handoff →</a></div>
+      </article>
+
+      <article class="raptor">
+        <div class="raptor-head"><strong>Raptor 03 · Schedule filter</strong><span class="pill ok">working</span></div>
+        <div class="status">Scanning flights &gt; 18:00 · page 2</div>
+        <div class="row-meta"><span class="pill">Flank: BR-MG</span></div>
+      </article>
+
+      <article class="raptor">
+        <div class="raptor-head"><strong>Raptor 04 · Option evaluation</strong><span class="pill ok">working</span></div>
+        <div class="status">Compiling results · storing data</div>
+        <div class="row-meta"><span class="pill">Flank: BR-SP</span></div>
+      </article>
+    </div>
+
+    <p class="meta" style="margin-top:12px">“4 instances running in parallel” is descriptive copy, not a measured counter.
+      One Flare pauses only its Raptor; siblings keep running.</p>
+
+    <details class="notes">
+      <summary>Design notes</summary>
+      <ul>
+        <li><strong>[C]</strong> RaptorState: Ready / Busy / PausedForHuman / Failed / Closed. HuntStatus: Completed / PartialFailure / FailedFast / Cancelled / TimedOut.</li>
+        <li><strong>[C]</strong> No “0 Flares”, “65%” or timer widgets: counters and aggregates are not exposed today (C11/C15).</li>
+        <li><strong>[P]</strong> Role labels are product copy over real capabilities (AX/SoM, Imprint, Flare), not engine states.</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- ================= PACKS ================= -->
+  <section id="packs" class="screen" aria-labelledby="packs-title">
+    <div class="screen-head">
+      <div class="eyebrow">Packs · automations</div>
+      <h1 id="packs-title">Automations</h1>
+      <p>Reusable workflows. The control plane taxonomy exists; scheduled/triggered Packs are a product/cloud backlog item.</p>
+    </div>
+
+    <div class="card">
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:12px">
+        <input aria-label="Search automations" placeholder="Search automations…" style="flex:1;min-height:44px;padding:10px 14px;border:1px solid var(--rs-border);border-radius:10px;background:var(--rs-surface)">
+        <button class="btn primary" type="button" aria-disabled="true" title="Pack editor does not exist yet">+ New Pack</button>
+      </div>
+      <ul class="list">
+        <li>
+          <div class="grow">
+            <strong>SP-RJ Friday flight scan</strong>
+            <div class="meta">Daily · 18:00 · 4 Raptors</div>
+          </div>
+          <span class="gap-tag">scheduler [P]</span>
+          <button class="btn" type="button" aria-disabled="true">Run</button>
+        </li>
+        <li>
+          <div class="grow">
+            <strong>ERP invoice auto-download</strong>
+            <div class="meta">Monthly · 2 Raptors · vault://erp (ref only)</div>
+          </div>
+          <span class="gap-tag">scheduler [P]</span>
+          <button class="btn" type="button" aria-disabled="true">Run</button>
+        </li>
+        <li>
+          <div class="grow">
+            <strong>Cloud server price monitor</strong>
+            <div class="meta">Trigger: price threshold · 3 Raptors</div>
+          </div>
+          <span class="gap-tag">triggers [P]</span>
+          <button class="btn" type="button" aria-disabled="true">Run</button>
+        </li>
+      </ul>
+      <p class="meta" style="margin-top:8px">Toggles are omitted on purpose: without a scheduler there is nothing to toggle.</p>
+    </div>
+
+    <details class="notes">
+      <summary>Design notes</summary>
+      <ul>
+        <li><strong>[C]</strong> Pack = control plane (queues, concurrency, lifecycle); <span class="mono">hunt</span> is on demand.</li>
+        <li><strong>[P]</strong> Scheduled/triggered Packs, history, toggles and billing are product-layer backlog, not engine features.</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- ================= HANDOFF ================= -->
+  <section id="handoff" class="screen" aria-labelledby="handoff-title">
+    <div class="screen-head">
+      <div class="eyebrow">Handoff · intervention queue</div>
+      <h1 id="handoff-title">Waiting for you</h1>
+      <p>One active item at a time. Only the blocked Raptor pauses. Cards carry origin, scope, expiry
+        and a logical ref; never a secret value.</p>
+    </div>
+
+    <div class="card" style="margin-bottom:16px">
+      <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap">
+        <span class="pill ok">Engine running</span>
+        <span class="pill">Queue: 1 active · 2 waiting</span>
+        <span class="meta">Calm by default: with no pending item this area says “Nothing waiting for you.” and stops.</span>
+      </div>
+    </div>
+
+    <div class="grid two">
+      <!-- active challenge -->
+      <article class="challenge" aria-labelledby="challenge-title">
+        <div class="challenge-head">
+          <span class="pill accent">Waiting for you</span>
+          <strong id="challenge-title">Security check (visual challenge)</strong>
+          <span class="pill">Raptor 02</span>
+        </div>
+        <div class="challenge-body">
+          <div class="review-rows">
+            <div><dt>Origin</dt><dd>https://example.com</dd></div>
+            <div><dt>Expires</dt><dd>in 09:12 (illustrative)</dd></div>
+          </div>
+          <div class="crop-area" role="img" aria-label="Generic challenge crop placeholder, slider abstraction">
+            <span class="crop-label">crop · follows the challenge element</span>
+            <div class="slider-rail"><span class="slider-handle"></span></div>
+          </div>
+          <ul class="phase-list">
+            <li>pointer down → move… → up (2D, coalesced events preserved)</li>
+            <li>optimistic cursor is visual only; server maps crop → CSS → CDP</li>
+            <li>freeze on submit; new challenge = new session</li>
+          </ul>
+          <div class="callout"><strong>B10:</strong> while a password field is revealed, no snapshot,
+            screenshot, recording, HAR or eval is taken. Re-mask first. Pixels are not redacted.</div>
+          <div class="btn-row">
+            <button class="btn primary" type="button" aria-disabled="true">Confirm solution</button>
+            <button class="btn" type="button">Skip (logged)</button>
+          </div>
+        </div>
+      </article>
+
+      <!-- waiting items -->
+      <div class="grid" style="gap:16px">
+        <article class="card" aria-labelledby="totp-title">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span class="pill">Queued · next</span><span class="pill">2FA</span>
+          </div>
+          <h3 id="totp-title" style="margin-top:8px">Two-step confirmation</h3>
+          <p class="mono">vault://app/2fa (ref only)</p>
+          <p>Approve a one-time code fill. The code and seed are never shown here; the fill is blind and single-use.</p>
+          <div class="btn-row">
+            <button class="btn primary" type="button" aria-disabled="true">Approve fill</button>
+            <button class="btn" type="button">Not now</button>
+          </div>
+        </article>
+
+        <article class="card" aria-labelledby="secret-title">
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <span class="pill">Waiting</span><span class="pill">Credential</span>
+          </div>
+          <h3 id="secret-title" style="margin-top:8px">Confirm credential use</h3>
+          <div class="review-rows">
+            <div><dt>Ref</dt><dd>vault://app/example</dd></div>
+            <div><dt>Origin</dt><dd>https://example.com</dd></div>
+            <div><dt>Scope</dt><dd>tab · origin-bound</dd></div>
+            <div><dt>Expires</dt><dd>in 04:30 (illustrative)</dd></div>
+          </div>
+          <p class="meta" style="margin-top:8px">Review shows metadata only. The value is never rendered.</p>
+          <div class="btn-row">
+            <button class="btn primary" type="button" aria-disabled="true">Confirm blind fill</button>
+            <button class="btn" type="button">Decline</button>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <details class="notes">
+      <summary>Design notes · states &amp; rules</summary>
+      <ul>
+        <li><strong>[C]</strong> LeaseState (9): running, challenge_detected, handoff_requested, paused, human_active, verifying, resumed, failed, expired.</li>
+        <li><strong>[P]</strong> Copy templates come from closed enums only: never page text, never free LLM text, never a secret value.</li>
+        <li><strong>[C]</strong> Approve = authorize a blind single-use fill; it never means “reveal”.</li>
+        <li><strong>[P]</strong> High-impact policy (submit/payment/account change) is UX-03 and needs an operator decision.</li>
+        <li><strong>[C]</strong> Skipping is never silent: the outcome is recorded in metadata-only audit.</li>
+      </ul>
+    </details>
+  </section>
+
+  <!-- ================= VAULT ================= -->
+  <section id="vault" class="screen" aria-labelledby="vault-title">
+    <div class="screen-head">
+      <div class="eyebrow">Vault · zero-trust refs</div>
+      <h1 id="vault-title">Vault</h1>
+      <p>Logical refs, grants and metadata-only audit. Values live in OpenBao and are resolved inside the
+        engine; nothing here renders them.</p>
+    </div>
+
+    <div class="grid two">
+      <div class="card">
+        <h2>Refs</h2>
+        <ul class="list">
+          <li><span class="grow mono">vault://airline/auth</span><span class="pill">https://example.com</span></li>
+          <li><span class="grow mono">vault://erp/invoice</span><span class="pill">https://example.org</span></li>
+          <li><span class="grow mono">vault://app/2fa</span><span class="pill">TOTP</span></li>
+        </ul>
+        <p class="meta" style="margin-top:8px">Example refs only. Real refs belong to the operator deployment.</p>
+      </div>
+      <div class="card">
+        <h2>Audit (metadata-only)</h2>
+        <table class="simple">
+          <thead><tr><th>Event</th><th>Scope</th><th>Outcome</th></tr></thead>
+          <tbody>
+            <tr><td>fill_secret</td><td>tab · origin</td><td>succeeded</td></tr>
+            <tr><td>vault_totp</td><td>tab · origin</td><td>single-use</td></tr>
+            <tr><td>fill_secret</td><td>tab · origin</td><td>refused (closed reason)</td></tr>
+          </tbody>
+        </table>
+        <p class="meta" style="margin-top:8px">Fields are closed by design: no token, no text, no value, no frame.</p>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <div class="callout"><strong>Status:</strong> vault management UI (grants, add/edit, rotation) is a
+        product/cloud-layer item <span class="gap-tag">[P]</span>. Today the panel/OpenBao is the canonical admin surface.</div>
+    </div>
+  </section>
+
+  <!-- ================= METRICS ================= -->
+  <section id="metrics" class="screen" aria-labelledby="metrics-title">
+    <div class="screen-head">
+      <div class="eyebrow">Metrics · metadata only</div>
+      <h1 id="metrics-title">Metrics</h1>
+      <p>Ids, origin, state, TTL and counters. Never page content, typed text, cookies or secrets.</p>
+    </div>
+
+    <div class="grid three">
+      <div class="card">
+        <h3>Pack limits (real defaults)</h3>
+        <p class="mono">max_raptors: 16<br>max_contexts: 32<br>max_cdp_inflight: 128</p>
+        <p class="meta">ResourceSnapshot exposes active / waiting / peak / max per resource in the engine.</p>
+      </div>
+      <div class="card">
+        <h3>Stream counters (crate-level)</h3>
+        <p class="mono">frames_sent<br>dropped_frames<br>coalesced_frames<br>status_dropped</p>
+        <p class="meta">Aggregate of the stream server, not per lease. No UI aggregation exists.</p>
+      </div>
+      <div class="card">
+        <h3>Handoff audit</h3>
+        <p class="mono">start · take_over · auth<br>resume_auth · auth_renewed<br>release · revoke · fail · expire<br>disconnect · auth_failed</p>
+        <p class="meta">Closed event set; no content field exists to leak.</p>
+      </div>
+    </div>
+
+    <div class="card" style="margin-top:16px">
+      <h2>What is intentionally absent</h2>
+      <p>“0 Flares”, “65% complete”, “0m42s”, “64 idle Raptors” and any live chart: no telemetry endpoint
+        aggregates these today. They enter the UI only with real metadata-only telemetry behind them.</p>
+    </div>
+  </section>
+
+  <!-- ================= STATES ================= -->
+  <section id="states" class="screen" aria-labelledby="states-title">
+    <div class="screen-head">
+      <div class="eyebrow">States · every screen needs them</div>
+      <h1 id="states-title">Empty, loading, error, expired, offline</h1>
+      <p>Calm by default. One action per state. No urgency theater.</p>
+    </div>
+    <div class="grid three">
+      <div class="state-card">
+        <h3>Empty</h3>
+        <img src="swarm-icon-192.png" alt="" width="48" height="48" style="border-radius:10px;margin-bottom:8px">
+        <p>“Nothing waiting for you.” No illustration required; the screen rests.</p>
+      </div>
+      <div class="state-card">
+        <h3>Loading</h3>
+        <div class="skeleton" style="width:70%"></div>
+        <div class="skeleton" style="width:45%;margin-top:8px"></div>
+        <p style="margin-top:8px">Skeletons match final layout; no spinner-only screen.</p>
+      </div>
+      <div class="state-card">
+        <h3>Error</h3>
+        <p>Generic message + closed reason. No secret, no page text. Retry by metadata or skip.</p>
+      </div>
+      <div class="state-card">
+        <h3>Expired</h3>
+        <p>“This request expired. If it is still needed, the work will ask again.” Never reactivate an expired token.</p>
+      </div>
+      <div class="state-card">
+        <h3>Offline</h3>
+        <p>PWA shell stays readable; actions queue nothing silently. “Reconnect to continue.”</p>
+      </div>
+      <div class="state-card">
+        <h3>Reduced motion</h3>
+        <p>Transitions become instant state swaps; no parallax, no auto-playing motion.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= A11Y ================= -->
+  <section id="a11y" class="screen" aria-labelledby="a11y-title">
+    <div class="screen-head">
+      <div class="eyebrow">Accessibility · floor, not feature</div>
+      <h1 id="a11y-title">Keyboard, ARIA, contrast, motion</h1>
+      <p>WCAG 2.2 AA baseline for the human surface.</p>
+    </div>
+    <div class="card">
+      <table class="simple">
+        <thead><tr><th>Area</th><th>Rule</th></tr></thead>
+        <tbody>
+          <tr><td>Keyboard</td><td>Every action reachable by Tab/Enter/Space; ESC releases takeover; visible focus ring 3px.</td></tr>
+          <tr><td>ARIA</td><td>aria-live="polite" for Hunt/handoff state changes; canvas of pixels always has a parallel DOM status/controls layer.</td></tr>
+          <tr><td>Contrast</td><td>#0F172A on #F5F6F8 = 16.51:1; #475569 on #FFFFFF = 7.58:1; #94A3B8 on #FFFFFF = 2.56:1 (decorative only); #D9531E on #FFFFFF = 4.03:1 (large text / graphics only); #B23A0F on #FFFFFF = 5.99:1 (AA normal text).</td></tr>
+          <tr><td>Motion</td><td>prefers-reduced-motion removes transitions and skeleton shimmer.</td></tr>
+          <tr><td>Targets</td><td>≥44 CSS px for touch controls; nothing depends on hover.</td></tr>
+          <tr><td>Screen reader</td><td>State + instruction, never pixels; refs read as text, values never present.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+</main>
+
+<nav class="bottomnav" aria-label="Mobile">
+  <a class="active" href="#hunt">Hunt</a>
+  <a href="#packs">Packs</a>
+  <a href="#handoff">Handoff</a>
+  <a href="#vault">Vault</a>
+  <a href="#metrics">Metrics</a>
+</nav>
+
+<footer class="footer">
+  <p><strong>rowser</strong> · ephemeral.co · V1 wireframe prototype, pilot 0.0.1 (initial version, in evolution).</p>
+  <p>Static HTML/CSS, no JavaScript, no network. Placeholder ids and refs only; no PII, no secret value, no real handle.
+     Not a promise of shipped UI: see docs/rowser/V1-UI-UX.md for the honest state map.</p>
+</footer>
+</body>
+</html>

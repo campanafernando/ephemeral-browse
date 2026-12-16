@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="900" viewBox="0 0 1600 900" role="img" aria-labelledby="t d">
+  <title id="t">Rowser landing hero wireframe</title>
+  <desc id="d">Light hero: intent headline, input with Run Hunt, three browser tabs Hunt, Swarm, Packs, and an honest footer line.</desc>
+  <!-- Wireframe only. No raptor redraw; no fake metrics. -->
+  <rect width="1600" height="900" fill="#F5F6F8"/>
+  <rect x="60" y="60" width="1480" height="780" rx="18" fill="#FFFFFF" stroke="#E2E8F0"/>
+  <g font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif">
+    <image href="swarm-icon-192.png" x="110" y="86" width="44" height="44"/>
+    <text x="166" y="128" font-size="34" font-weight="800" fill="#0F172A">rowser</text>
+    <text x="296" y="128" font-size="16" fill="#475569">ephemeral.co</text>
+    <text x="1280" y="128" font-size="16" fill="#475569">● Pack ready</text>
+    <text x="1420" y="128" font-size="16" fill="#94A3B8">0.0.1</text>
+
+    <rect x="110" y="170" width="380" height="40" rx="20" fill="#F5F6F8" stroke="#E2E8F0"/>
+    <text x="132" y="196" font-size="15" fill="#0F172A">Hunt</text>
+    <rect x="502" y="170" width="260" height="40" rx="20" fill="#F5F6F8" stroke="#E2E8F0"/>
+    <text x="524" y="196" font-size="15" fill="#475569">Swarm execution</text>
+    <rect x="774" y="170" width="260" height="40" rx="20" fill="#F5F6F8" stroke="#E2E8F0"/>
+    <text x="796" y="196" font-size="15" fill="#475569">Packs</text>
+
+    <text x="110" y="330" font-size="64" font-weight="700" fill="#0F172A">What are we running</text>
+    <text x="110" y="404" font-size="64" font-weight="700" fill="#0F172A">after today?</text>
+    <text x="110" y="456" font-size="22" fill="#475569">Declare the outcome. Rowser assembles a Hunt of isolated parallel Raptors.</text>
+
+    <rect x="110" y="510" width="1380" height="96" rx="14" fill="#FFFFFF" stroke="#D9531E" stroke-width="2"/>
+    <text x="136" y="552" font-size="20" fill="#475569">Example intent: cheapest SP-RJ flight for Friday after 18h (placeholder text)</text>
+    <text x="136" y="584" font-size="15" fill="#94A3B8">Intent is planned into a structured HuntRequest. It never becomes page JS.</text>
+    <rect x="1330" y="532" width="136" height="52" rx="10" fill="#B23A0F"/>
+    <text x="1352" y="565" font-size="17" font-weight="600" fill="#FFFFFF">Run Hunt</text>
+
+    <g font-size="15" fill="#475569">
+      <rect x="110" y="650" width="176" height="38" rx="19" fill="#F5F6F8" stroke="#E2E8F0"/><text x="130" y="674">Flight aggregation</text>
+      <rect x="300" y="650" width="160" height="38" rx="19" fill="#F5F6F8" stroke="#E2E8F0"/><text x="320" y="674">Lead extraction</text>
+      <rect x="474" y="650" width="170" height="38" rx="19" fill="#F5F6F8" stroke="#E2E8F0"/><text x="494" y="674">ERP invoice fetch</text>
+      <rect x="658" y="650" width="190" height="38" rx="19" fill="#F5F6F8" stroke="#E2E8F0"/><text x="678" y="674">Site price monitor</text>
+    </g>
+
+    <rect x="110" y="720" width="1380" height="1" fill="#E2E8F0"/>
+    <text x="110" y="760" font-size="15" fill="#94A3B8">Wireframe, not product. Aggregate progress, slot counters and Flare counters are not available today.</text>
+    <text x="110" y="786" font-size="15" fill="#94A3B8">Pilot 0.0.1 · real limits: 16 Raptors · 32 contexts · 128 CDP in flight.</text>
+  </g>
+</svg>

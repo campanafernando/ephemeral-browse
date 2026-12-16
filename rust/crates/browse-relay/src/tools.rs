@@ -1,18 +1,23 @@
 //! The relay's own tools: tabs, handoff, demonstrate, status and settings.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, anyhow, bail};
 use async_trait::async_trait;
 use browse_core::{TabOptions, Tool, ToolContext, ToolOutput, ToolSpec};
 use serde_json::{Value, json};
 
-use crate::relay::{Owner, Relay};
-use crate::serve::RELAY;
+use crate::relay::{LeaseView, Leases, Owner, Relay};
+use crate::serve::{RELAY, SESSION, SessionClaim};
 
 fn relay() -> anyhow::Result<Arc<Relay>> {
     RELAY.try_with(Arc::clone).map_err(|_| anyhow!("This tool runs only inside the browse relay"))
+}
+
+/// The OpenCode session claim of the running call (serve.rs `SESSION`); absent outside a relay call.
+fn calling_session() -> SessionClaim {
+    SESSION.try_with(|session| session.clone()).unwrap_or_default()
 }
 
 fn json_output(value: Value) -> ToolOutput {
@@ -51,8 +56,14 @@ impl Tool for TabsTool {
         properties.insert("action".into(), json!({ "type": "string", "enum": ["list", "new", "close"], "description": "What to do. Defaults to list." }));
         properties.insert("id".into(), json!({ "type": "string", "description": "new: an id you choose for the tab, like `work-mail` (lowercase letters, digits and dashes). Every tool takes it as `tab`. Opening with an id that already exists returns that tab without navigating it; the tab keeps the id while it stays open (a relay restart or extension reload keeps it, a browser restart loses it and the next open is a fresh tab). It closes when idle like every other agent tab unless opened with keepOpen." }));
         properties.insert("url".into(), json!({ "type": "string", "description": "new: the URL to open (else about:blank)." }));
-        properties.insert("tab".into(), json!({ "type": ["integer", "string"], "description": "close: the tab to close: its numeric id, or a chosen id like `work-mail`." }));
-        properties.insert("tabs".into(), json!({ "type": "array", "items": { "type": ["integer", "string"] }, "description": "close: several tabs to close, by numeric or chosen id." }));
+        properties.insert(
+            "tab".into(),
+            json!({ "type": ["integer", "string"], "description": "close: the tab to close: its numeric id, or a chosen id like `work-mail`." }),
+        );
+        properties.insert(
+            "tabs".into(),
+            json!({ "type": "array", "items": { "type": ["integer", "string"] }, "description": "close: several tabs to close, by numeric or chosen id." }),
+        );
         properties.insert("group".into(), json!({ "type": "string", "description": "new: the new tab's group label; it opens in the window where that group's tabs are, also after the user moves them. list: only that group's tabs. close: close every tab opened with that group (and their popups)." }));
         properties.insert("idleMinutes".into(), json!({ "type": "number", "minimum": 0, "description": "close: only tabs no call used for this long. It narrows tab, tabs or group; it doesn't pick tabs on its own." }));
         ToolSpec {
@@ -109,7 +120,9 @@ impl Tool for TabsTool {
                         return Ok(json_output(value));
                     }
                     if relay.st().away_tab_by_chosen(id).is_some() {
-                        bail!("`{id}` is in a browser that isn't connected right now. Open that browser and try again; browse gives the tab back when it reconnects.");
+                        bail!(
+                            "`{id}` is in a browser that isn't connected right now. Open that browser and try again; browse gives the tab back when it reconnects."
+                        );
                     }
                     if !relay.st().reserve_chosen(id) {
                         bail!("{id} is being opened by another call. Try again in a moment.");
@@ -151,7 +164,8 @@ impl Tool for TabsTool {
 async fn refresh_titles(relay: &Arc<Relay>) {
     crate::drivers::refresh_direct_titles(relay).await;
     let tabs: Vec<i64> = relay.st().tabs.values().filter(|t| !t.is_direct()).map(|t| t.id).collect();
-    let lookups = tabs.into_iter().map(|tab| async move { (tab, relay.debugger(tab, None, "Target.getTargetInfo", json!({}), Some(Duration::from_secs(2))).await) });
+    let lookups =
+        tabs.into_iter().map(|tab| async move { (tab, relay.debugger(tab, None, "Target.getTargetInfo", json!({}), Some(Duration::from_secs(2))).await) });
     let mut unanswered = Vec::new();
     for (tab, result) in futures_util::future::join_all(lookups).await {
         let Ok(result) = result else {
@@ -206,7 +220,12 @@ async fn close_tabs(relay: &Arc<Relay>, args: &Value) -> anyhow::Result<ToolOutp
     let group = string(args, "group");
     let idle = match args.get("idleMinutes") {
         None | Some(Value::Null) => None,
-        Some(value) => Some(value.as_f64().filter(|m| m.is_finite() && *m >= 0.0).with_context(|| format!("idleMinutes must be a number of minutes, 0 or more; got {value}"))?),
+        Some(value) => Some(
+            value
+                .as_f64()
+                .filter(|m| m.is_finite() && *m >= 0.0)
+                .with_context(|| format!("idleMinutes must be a number of minutes, 0 or more; got {value}"))?,
+        ),
     };
     if picked.is_empty() && group.is_none() {
         bail!("Say which tabs to close: tab, tabs or group (idleMinutes only narrows the set).");
@@ -241,7 +260,9 @@ async fn close_tabs(relay: &Arc<Relay>, args: &Value) -> anyhow::Result<ToolOutp
         if let Some(minutes) = idle {
             let limit = Duration::from_secs_f64(minutes * 60.0);
             picked.retain(|tab| {
-                st.tabs.get(tab).is_some_and(|t| !t.options.keep_open && t.last_used.elapsed() >= limit) && st.handoff_for_tab(*tab).is_none() && !st.tab_work_busy(*tab)
+                st.tabs.get(tab).is_some_and(|t| !t.options.keep_open && t.last_used.elapsed() >= limit)
+                    && st.handoff_for_tab(*tab).is_none()
+                    && !st.tab_work_busy(*tab)
             });
         }
     }
@@ -249,6 +270,34 @@ async fn close_tabs(relay: &Arc<Relay>, args: &Value) -> anyhow::Result<ToolOutp
     if !forgotten.is_empty() {
         relay.schedule_persist();
     }
+    // The Raptor/hunt/imprint scope of each tab about to close, captured before it goes: the
+    // registry wipe below can then be audited with real ids after the tab is removed (its
+    // `TabState` is retained briefly, so the zeroizing storage is still reachable).
+    struct ClosingScope {
+        tab: i64,
+        raptor_id: Option<String>,
+        hunt_id: Option<String>,
+        imprint_id: Option<String>,
+    }
+    let closing_scopes: Vec<ClosingScope> = {
+        let st = relay.st();
+        picked
+            .iter()
+            .map(|tab| {
+                let entry = st.tabs.get(tab);
+                let raptor_id = entry.and_then(|entry| entry.direct()).and_then(|direct| direct.entry.key.strip_prefix("driver:cdp:").map(str::to_string));
+                let provenance = raptor_id.as_deref().and_then(|id| st.raptor_provenance.get(id)).cloned().unwrap_or_default();
+                ClosingScope { tab: *tab, raptor_id, hunt_id: provenance.hunt_id, imprint_id: provenance.imprint_id }
+            })
+            .collect()
+    };
+    let session_id = crate::serve::SESSION
+        .try_with(|claim| match claim {
+            crate::serve::SessionClaim::Valid(session) => Some(session.clone()),
+            _ => None,
+        })
+        .ok()
+        .flatten();
     let (mut closed, mut released, mut failed) = (forgotten, Vec::new(), Vec::new());
     for tab in picked {
         relay.await_tab(tab).await;
@@ -256,11 +305,36 @@ async fn close_tabs(relay: &Arc<Relay>, args: &Value) -> anyhow::Result<ToolOutp
             failed.push(json!({ "tab": tab, "error": error.to_string() }));
             continue;
         }
-        match tokio::time::timeout(Duration::from_secs(10), relay.close_or_release(tab)).await {
-            Ok(Ok("released")) => released.push(tab),
-            Ok(Ok(_)) => closed.push(tab),
-            Ok(Err(error)) => failed.push(json!({ "tab": tab, "error": error.to_string() })),
-            Err(_) => failed.push(json!({ "tab": tab, "error": "the browser didn't close it within 10 s" })),
+        let closed_outcome = tokio::time::timeout(Duration::from_secs(10), relay.close_or_release(tab)).await;
+        let went = match closed_outcome {
+            Ok(Ok("released")) => {
+                released.push(tab);
+                true
+            }
+            Ok(Ok(_)) => {
+                closed.push(tab);
+                true
+            }
+            Ok(Err(error)) => {
+                failed.push(json!({ "tab": tab, "error": error.to_string() }));
+                false
+            }
+            Err(_) => {
+                failed.push(json!({ "tab": tab, "error": "the browser didn't close it within 10 s" }));
+                false
+            }
+        };
+        if went {
+            let scope = closing_scopes.iter().find(|scope| scope.tab == tab);
+            crate::serve::clear_and_audit_closed_tab(
+                relay,
+                tab,
+                scope.and_then(|scope| scope.raptor_id.as_deref()),
+                scope.and_then(|scope| scope.hunt_id.as_deref()),
+                scope.and_then(|scope| scope.imprint_id.as_deref()),
+                session_id.as_deref(),
+            )
+            .await;
         }
     }
     let mut output = json!({ "closed": closed });
@@ -303,6 +377,271 @@ async fn handoff_tab(relay: &Arc<Relay>, args: &Value) -> anyhow::Result<i64> {
     relay.usable_tab(tab)?;
     relay.note_call_tab(tab);
     Ok(tab)
+}
+
+/// The effective `owner` a lease action runs as. With a valid calling session the owner is the session: an
+/// explicit `owner` that differs is refused here, before any held-by-other check, and the refusal names neither
+/// value. A present-but-invalid session header is refused outright (`invalid session header`), never downgraded
+/// to the explicit-owner path. Without a session (the CLI, a stress caller, a session-less MCP call) the
+/// explicit owner is required as before, now under the same allowlist as a session id but at most 128
+/// characters -- so a legacy owner can carry no whitespace or control characters into errors or logs.
+pub(crate) fn lease_effective_owner(session: &SessionClaim, explicit: Option<String>, action: &str) -> anyhow::Result<String> {
+    match session {
+        SessionClaim::Invalid => bail!("invalid session header"),
+        SessionClaim::Valid(session) => match explicit {
+            None => Ok(session.clone()),
+            Some(owner) if owner == *session => Ok(session.clone()),
+            Some(_) => bail!("owner must match the calling session"),
+        },
+        SessionClaim::Absent => match explicit {
+            Some(owner) if browse_core::valid_session_id(&owner) && owner.len() <= 128 => Ok(owner),
+            _ => bail!("owner is required for {action}: a non-empty string like \"worker-1\" (letters, digits and . _ : -, at most 128 characters)"),
+        },
+    }
+}
+
+/// Whether a tool call must hold the tab's lease, from `OPENCODE_BROWSER_LEASE_ENFORCE` on the relay. Default
+/// (`0`, unset, or any unrecognized value) is off and preserves the advisory lease exactly as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LeaseEnforce {
+    Off,
+    Write,
+    All,
+}
+
+pub(crate) fn lease_enforce_from(value: Option<&str>) -> LeaseEnforce {
+    match value.map(|value| value.trim().to_ascii_lowercase()).as_deref() {
+        Some("all") => LeaseEnforce::All,
+        Some("write" | "1" | "true" | "on") => LeaseEnforce::Write,
+        _ => LeaseEnforce::Off,
+    }
+}
+
+pub(crate) fn lease_enforce_mode() -> LeaseEnforce {
+    // Tests scope an override around the dispatch instead of mutating the process environment (which other
+    // test threads share). Production never sets it and reads the relay's environment per call.
+    #[cfg(test)]
+    if let Ok(mode) = LEASE_ENFORCE_OVERRIDE.try_with(|mode| *mode) {
+        return mode;
+    }
+    lease_enforce_from(std::env::var("OPENCODE_BROWSER_LEASE_ENFORCE").ok().as_deref())
+}
+
+#[cfg(test)]
+tokio::task_local! {
+    /// Test-only lease-enforcement mode for the dispatch running in this task (see `lease_enforce_mode`).
+    pub(crate) static LEASE_ENFORCE_OVERRIDE: LeaseEnforce;
+}
+
+/// The tools `write` mode gates: the page-mutating calls a worker makes in a tab it holds, plus `eval` and
+/// `execute`, which can mutate the page just as surely (and `execute` runs the other tools inside the relay,
+/// past this dispatch check, so leaving it ungated would bypass the gate entirely), plus `hitl`, whose
+/// agent-driven actions (start/click/…) interact with the page and are one-writer by design — every action
+/// is gated, whatever the tool's own per-tab session says.
+pub(crate) const LEASE_WRITE_TOOLS: &[&str] =
+    &["fill", "fill_secret", "click", "type", "press", "select", "upload", "eval", "execute", "hitl", "act", "vault_fill", "vault_totp"];
+
+/// The further tools only `all` mode gates.
+pub(crate) const LEASE_ALL_EXTRA_TOOLS: &[&str] = &["navigate", "hover", "drag", "scroll", "dialog", "emulate", "webmcp"];
+
+/// Whether `tool` is gated under `mode`. Never gated, in either mode: the read-only tools (`snapshot`,
+/// `wait_for`), the bookkeeping/operator tools (`status`, `tabs`, `lease`, `settings`, `handoff`,
+/// `demonstrate`), and any call without a `tab` (the caller in `serve.rs` only checks calls that name one, so
+/// e.g. a `navigate` that opens a new tab stays free).
+pub(crate) fn lease_enforced(mode: LeaseEnforce, tool: &str) -> bool {
+    match mode {
+        LeaseEnforce::Off => false,
+        LeaseEnforce::Write => LEASE_WRITE_TOOLS.contains(&tool),
+        LeaseEnforce::All => LEASE_WRITE_TOOLS.contains(&tool) || LEASE_ALL_EXTRA_TOOLS.contains(&tool),
+    }
+}
+
+/// The refusal for a gated call whose caller does not hold `tab`'s live lease at `now`, or `None` when the call
+/// may proceed (mode off, tool ungated, a lent operator tab, or the caller is the holder). The caller is the
+/// session claim when one is present, else the explicit `owner` argument (the session-less legacy path, under
+/// the same allowlist as `lease_effective_owner`); an invalid session or a spoofed owner refuses without
+/// naming either session. `leases.status` purges an expired lease first, so an expired holder reads as no
+/// live lease. The message is for the caller (like a lease acquire refusal, it may name the holder); the
+/// dispatch logs it only as the generic `lease refused`.
+#[expect(clippy::too_many_arguments, reason = "refusal payload fields are all rendered")]
+pub(crate) fn lease_write_refusal(
+    mode: LeaseEnforce,
+    tool: &str,
+    tab: i64,
+    session: &SessionClaim,
+    explicit_owner: Option<String>,
+    leases: &mut Leases,
+    lent: bool,
+    now: Instant,
+) -> Option<String> {
+    if lent || !lease_enforced(mode, tool) {
+        return None;
+    }
+    let owner = match lease_effective_owner(session, explicit_owner, tool) {
+        Ok(owner) => owner,
+        Err(error) => {
+            return Some(match session {
+                SessionClaim::Invalid => "invalid session header".to_string(),
+                SessionClaim::Valid(_) => format!(
+                    "owner must match the calling session: {tool} on tab {tab} runs as the calling session, so the tab lease must be held by that session. Acquire it with lease acquire on tab {tab}, then retry."
+                ),
+                SessionClaim::Absent => format!(
+                    "{tool} on tab {tab} refused: lease enforcement (OPENCODE_BROWSER_LEASE_ENFORCE) requires the caller to hold the tab lease, and this call has no session or valid owner ({error}). Acquire it first with lease acquire on tab {tab} (an OpenCode session is the owner when present; session-less callers pass owner), then retry."
+                ),
+            });
+        }
+    };
+    let view = leases.status(tab, now);
+    match view.owner.as_deref() {
+        Some(holder) if holder == owner => None,
+        Some(holder) => {
+            let fencing = view.fencing.map_or_else(String::new, |fencing| format!(" (fencing {fencing})"));
+            Some(format!(
+                "{tool} on tab {tab} refused: tab is leased by {holder}{fencing}, not by the caller. Wait for the holder to release it or for it to expire (check with lease status), acquire it with lease acquire on tab {tab}, then retry."
+            ))
+        }
+        None => {
+            let fencing = view.fencing.map_or_else(String::new, |fencing| format!(" (last fencing {fencing}; the lease may have expired or been released)"));
+            Some(format!(
+                "{tool} on tab {tab} refused: the caller holds no live lease on this tab{fencing}. Acquire it first with lease acquire on tab {tab}, then retry."
+            ))
+        }
+    }
+}
+
+/// [lease_write_refusal] for a dispatching call: the mode from the relay's environment, the tab's lent state
+/// and its leases under one lock.
+pub(crate) fn lease_call_refusal(relay: &Relay, tool: &str, tab: i64, session: &SessionClaim, explicit_owner: Option<String>) -> Option<String> {
+    let mode = lease_enforce_mode();
+    if !lease_enforced(mode, tool) {
+        return None;
+    }
+    let mut st = relay.st();
+    let lent = st.tabs.get(&tab).is_some_and(|tab| tab.owner == Owner::User);
+    lease_write_refusal(mode, tool, tab, session, explicit_owner, &mut st.leases, lent, Instant::now())
+}
+
+/// The `ttlSeconds` of a lease action, when given: a whole number of seconds, 1 to 3600.
+fn lease_ttl(args: &Value) -> anyhow::Result<Option<Duration>> {
+    match args.get("ttlSeconds") {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => match value.as_u64().filter(|seconds| (1..=3600).contains(seconds)) {
+            Some(seconds) => Ok(Some(Duration::from_secs(seconds))),
+            None => bail!("ttlSeconds must be a whole number of seconds, 1 to 3600 (it defaults to 60); got {value}"),
+        },
+    }
+}
+
+fn lease_expires_in_ms(view: &LeaseView, now: Instant) -> u64 {
+    view.expires_at.map_or(0, |expires_at| expires_at.saturating_duration_since(now).as_millis() as u64)
+}
+
+fn lease_value(action: &str, view: &LeaseView, now: Instant) -> Value {
+    json!({
+        "action": action,
+        "tab": view.tab,
+        "held": view.owner.is_some(),
+        "owner": view.owner,
+        "fencing": view.fencing,
+        "ttlSeconds": view.ttl.map(|ttl| ttl.as_secs()),
+        "expiresInMs": lease_expires_in_ms(view, now),
+    })
+}
+
+fn lease_entry(view: &LeaseView, now: Instant) -> Value {
+    json!({
+        "tab": view.tab,
+        "owner": view.owner,
+        "fencing": view.fencing,
+        "ttlSeconds": view.ttl.map(|ttl| ttl.as_secs()),
+        "expiresInMs": lease_expires_in_ms(view, now),
+    })
+}
+
+struct LeaseTool;
+
+#[async_trait]
+impl Tool for LeaseTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "lease".into(),
+            description: "Coordinate one writer per tab among workers: acquire/renew/release/status/list a short-lived lease on a tab, with a fencing number that increases on every new grant. Held by another owner, acquire fails naming the holder, fencing and when it expires. A lease is advisory by default, and it's lost when the relay restarts. When the relay runs with OPENCODE_BROWSER_LEASE_ENFORCE=write, the write tools (fill, fill_secret, click, type, press, select, upload, eval, execute, hitl) refuse before any page work unless the caller's session (or, when session-less, its explicit owner) holds the tab's live lease; =all also gates navigate, hover, drag, scroll, dialog, emulate and webmcp. Lent tabs the user handed over, and the read-only/bookkeeping tools, are never gated.".into(),
+            input_schema: object(
+                json!({
+                    "action": { "type": "string", "enum": ["acquire", "renew", "release", "status", "list"] },
+                    "tab": browse_core::tab_schema(),
+                    "owner": { "type": "string", "minLength": 1, "maxLength": 128, "description": "For acquire/renew/release: your worker label, e.g. \"worker-1\". Required unless the call carries an OpenCode session, which is then the owner; an explicit owner that differs from the calling session is refused. Ignored by status/list." },
+                    "ttlSeconds": { "type": "integer", "minimum": 1, "maximum": 3600, "description": "acquire/renew: lease length in seconds. Defaults to 60 (renew: the stored ttl). Ignored by release/status/list." },
+                }),
+                &[],
+            ),
+            output_schema: Some(browse_core::output_schema(
+                json!({
+                    "action": { "type": "string" },
+                    "tab": { "type": "integer" },
+                    "held": { "type": "boolean" },
+                    "owner": { "type": ["string", "null"] },
+                    "fencing": { "type": ["integer", "null"] },
+                    "expiresInMs": { "type": "integer" },
+                    "ttlSeconds": { "type": ["integer", "null"] },
+                    "leases": { "type": "array" },
+                }),
+                &["action"],
+            )),
+        }
+    }
+
+    async fn call(&self, _ctx: ToolContext, args: Value) -> anyhow::Result<ToolOutput> {
+        let relay = relay()?;
+        let Some(action) = string(&args, "action") else {
+            bail!("action is required: use acquire, renew, release, status or list");
+        };
+        if action == "list" {
+            let now = Instant::now();
+            let leases = {
+                let mut st = relay.st();
+                st.leases.list(now)
+            };
+            let leases: Vec<Value> = leases.iter().map(|view| lease_entry(view, now)).collect();
+            return Ok(json_output(json!({ "action": "list", "leases": leases })));
+        }
+        if !matches!(action.as_str(), "acquire" | "renew" | "release" | "status") {
+            bail!("Unknown action {action:?}: use acquire, renew, release, status or list");
+        }
+        // Lease bookkeeping deliberately does not note the call on the tab (no idle-reset, no busy marking):
+        // polling `status` must not keep a tab alive. `status`/`list` ignore both the session and `owner`.
+        let owner = if matches!(action.as_str(), "acquire" | "renew" | "release") {
+            let session = calling_session();
+            Some(lease_effective_owner(&session, string(&args, "owner"), &action)?)
+        } else {
+            None
+        };
+        let ttl = if matches!(action.as_str(), "acquire" | "renew") { lease_ttl(&args)? } else { None };
+        let Some(tab_value) = args.get("tab").filter(|value| !value.is_null()) else {
+            bail!(browse_core::MISSING_TAB);
+        };
+        let tab = picked_tab(&relay, tab_value)?;
+        relay.await_tab(tab).await;
+        relay.usable_tab(tab)?;
+        let now = Instant::now();
+        let result = {
+            let mut st = relay.st();
+            if !st.tabs.get(&tab).is_some_and(|t| !t.closing) {
+                Err(format!(
+                    "Tab {tab} isn't a browse tab: browse didn't open it and the user didn't lend it. Open one with navigate (without tab), or list the tabs you can use with tabs."
+                ))
+            } else {
+                match action.as_str() {
+                    "acquire" => st.leases.acquire(tab, owner.as_deref().unwrap_or_default(), ttl.unwrap_or(Duration::from_secs(60)), now),
+                    "renew" => st.leases.renew(tab, owner.as_deref().unwrap_or_default(), ttl, now),
+                    "release" => st.leases.release(tab, owner.as_deref().unwrap_or_default(), now),
+                    _ => Ok(st.leases.status(tab, now)),
+                }
+            }
+        };
+        let view = result.map_err(anyhow::Error::msg)?;
+        Ok(json_output(lease_value(&action, &view, now)))
+    }
 }
 
 struct HandoffTool;
@@ -409,7 +748,10 @@ impl Tool for SettingsTool {
                 "Read or change the user's browse settings from the extension's options page: where agent tabs open (window), how they're grouped (grouping), whether browse collapses their groups by itself (groupCollapse), when untouched agent tabs close (idleMinutes), human-like input (humanInput), muting agent tabs (muteTabs) and handoff notifications (handoffNotifications). Use it only when the user asks to change how browse behaves. Without `set` it returns each setting's stored value, the value in effect and the relay environment variable that overrides it, if any. With `set` it validates every value, applies the change at once and returns what changed: tell the user what you changed. Security switches ({}) are environment-only and can't be read or changed here.",
                 crate::settings::SECURITY_VARIABLES.join(", ")
             ),
-            input_schema: object(json!({ "set": { "type": "object", "description": "Settings to change; omit to only read them.", "properties": properties, "additionalProperties": false } }), &[]),
+            input_schema: object(
+                json!({ "set": { "type": "object", "description": "Settings to change; omit to only read them.", "properties": properties, "additionalProperties": false } }),
+                &[],
+            ),
             output_schema: Some(browse_core::output_schema(json!({ "settings": { "type": "object" } }), &["settings"])),
         }
     }
@@ -429,7 +771,9 @@ impl Tool for SettingsTool {
         })?;
         let read = |answer: Result<Value, crate::link::RpcError>| -> anyhow::Result<Vec<(String, String)>> {
             let answer = answer.map_err(|error| match error.to_string() {
-                text if text.contains("Invalid extension command") => anyhow!("The connected browse extension is too old to read or change settings from here. Update it, or change them on its options page."),
+                text if text.contains("Invalid extension command") => {
+                    anyhow!("The connected browse extension is too old to read or change settings from here. Update it, or change them on its options page.")
+                }
                 text => anyhow!(text),
             })?;
             crate::settings::from_extension(&answer).map_err(|e| anyhow!(e))
@@ -456,12 +800,15 @@ impl Tool for SettingsTool {
 }
 
 /// The relay's tools. They find the relay through the call, so they only work in the relay `serve` runs.
+/// The Rowser tools join when the product profile enables them (default ON for `rowser`, OFF for legacy
+/// aliases `browse`/`ephemeral-browse`; explicit `--profile`, `ROWSER_PROFILE` and
+/// `OPENCODE_BROWSER_ROWSER_TOOLS`/`ROWSER_TOOLS` override; see `rowse_enabled`), so the legacy
+/// surface stays exactly the six tools above; `browse_relay::rowse_tools()` registers them explicitly.
 pub fn tools() -> Vec<Arc<dyn Tool>> {
-    vec![
-        Arc::new(StatusTool),
-        Arc::new(TabsTool),
-        Arc::new(HandoffTool),
-        Arc::new(DemonstrateTool),
-        Arc::new(SettingsTool),
-    ]
+    let mut tools: Vec<Arc<dyn Tool>> =
+        vec![Arc::new(StatusTool), Arc::new(TabsTool), Arc::new(HandoffTool), Arc::new(DemonstrateTool), Arc::new(SettingsTool), Arc::new(LeaseTool)];
+    if crate::rowse::rowse_enabled() {
+        tools.extend(crate::rowse::rowse_tools());
+    }
+    tools
 }

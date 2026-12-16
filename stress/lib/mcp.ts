@@ -4,6 +4,23 @@ import { cli } from "./env.ts"
 
 export type ToolResult = { isError: boolean; text: string; data: any; images: number }
 
+/** Optional per-call MCP `_meta` (see `call`): `sessionID` is injected as `ai.opencode/sessionID`; `meta` is a full/raw `_meta` base. */
+export type CallOpts = { sessionID?: string; meta?: Record<string, unknown> }
+
+/**
+ * Full modern `_meta` plus the OpenCode session id — mirrors `session_meta()` in
+ * `rust/crates/browse/tests/mcp_protocol.rs` (modern keys + `ai.opencode/sessionID`), for the
+ * sub-case that proves there is no `modern`-era gating of the session header.
+ */
+export function metaForSession(sessionID: string): Record<string, unknown> {
+  return {
+    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+    "io.modelcontextprotocol/clientCapabilities": {},
+    "io.modelcontextprotocol/clientInfo": { name: "opencode", version: "test" },
+    "ai.opencode/sessionID": sessionID,
+  }
+}
+
 export class McpClient {
   private child: ChildProcess
   private nextId = 1
@@ -81,8 +98,18 @@ export class McpClient {
     return result
   }
 
-  async call(name: string, args: Record<string, unknown> = {}, timeoutMs = 120_000): Promise<ToolResult> {
-    const result = await this.request("tools/call", { name, arguments: args }, timeoutMs)
+  async call(name: string, args: Record<string, unknown> = {}, timeoutMs = 120_000, opts: CallOpts = {}): Promise<ToolResult> {
+    // Backward-compatible: with no opts the wire is exactly `{name, arguments}` (no `_meta` key).
+    // `opts.sessionID` alone injects only `ai.opencode/sessionID` (isolates the seam; the Rust side
+    // reads exactly this key per `tools/call`). `opts.meta` supplies a full/raw `_meta` base, and
+    // `sessionID` then overwrites its session key.
+    const params: Record<string, unknown> = { name, arguments: args }
+    if (opts.meta !== undefined || opts.sessionID !== undefined) {
+      const meta: Record<string, unknown> = { ...(opts.meta ?? {}) }
+      if (opts.sessionID !== undefined) meta["ai.opencode/sessionID"] = opts.sessionID
+      params._meta = meta
+    }
+    const result = await this.request("tools/call", params, timeoutMs)
     const content: any[] = Array.isArray(result?.content) ? result.content : []
     const text = content.filter((item) => item.type === "text").map((item) => item.text).join("\n")
     return { isError: result?.isError === true, text, data: result?.structuredContent, images: content.filter((item) => item.type === "image").length }

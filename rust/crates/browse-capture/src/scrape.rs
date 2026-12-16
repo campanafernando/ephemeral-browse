@@ -5,16 +5,15 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use base64::Engine as _;
-use browse_core::{
-    CallOptions, Evaluated, Realm, Returns, TabDriver, TabId, Tool, ToolContext, ToolOutput, ToolSpec, World,
-};
+use browse_core::sha256::{Sha256, hex, sha256_hex};
+use browse_core::{CallOptions, Evaluated, Realm, Returns, TabDriver, TabId, Tool, ToolContext, ToolOutput, ToolSpec, World};
 use serde_json::{Value, json};
 
 use crate::network::CapturedEntry;
@@ -50,7 +49,7 @@ impl CancelToken {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)] // InputRequired is part of the status contract (login-wall/captcha), unused in v1 paths.
+#[expect(dead_code, reason = "InputRequired is part of the status contract (login-wall/captcha), unused in v1 paths")]
 enum JobStatus {
     Running,
     Completed,
@@ -101,17 +100,10 @@ impl JobStore {
     }
 
     /// Registers a job (and its tab lease) before execution. Err is the actionable busy message.
-    fn register(
-        &self,
-        kind: &str,
-        tab: TabId,
-        idem: Option<(String, String)>,
-    ) -> Result<(String, CancelToken), String> {
+    fn register(&self, kind: &str, tab: TabId, idem: Option<(String, String)>) -> Result<(String, CancelToken), String> {
         let mut inner = self.0.lock().unwrap();
         if let Some(owner) = inner.leases.get(&tab) {
-            return Err(format!(
-                "tab {tab} is busy: scrape job {owner} is running on it; wait for it with job_status or cancel it with job_cancel"
-            ));
+            return Err(format!("tab {tab} is busy: scrape job {owner} is running on it; wait for it with job_status or cancel it with job_cancel"));
         }
         while inner.jobs.len() >= MAX_REGISTRY {
             let Some(old) = inner.order.pop_front() else { break };
@@ -159,10 +151,10 @@ impl JobStore {
             job.sha256 = result.get("sha256").and_then(Value::as_str).map(str::to_string);
         }
         job.result = result;
-        if let Some(tab) = tab {
-            if inner.leases.get(&tab).is_some_and(|owner| owner == job_id) {
-                inner.leases.remove(&tab);
-            }
+        if let Some(tab) = tab
+            && inner.leases.get(&tab).is_some_and(|owner| owner == job_id)
+        {
+            inner.leases.remove(&tab);
         }
     }
 
@@ -176,10 +168,10 @@ impl JobStore {
                 job.status = JobStatus::Cancelled;
                 job.finished_at = Some(browse_core::time::iso(browse_core::time::now_ms()));
                 let tab = job.tab;
-                if let Some(tab) = tab {
-                    if inner.leases.get(&tab).is_some_and(|owner| owner == job_id) {
-                        inner.leases.remove(&tab);
-                    }
+                if let Some(tab) = tab
+                    && inner.leases.get(&tab).is_some_and(|owner| owner == job_id)
+                {
+                    inner.leases.remove(&tab);
                 }
                 Some(JobStatus::Cancelled.as_str())
             }
@@ -224,11 +216,7 @@ impl JobStore {
             return None;
         }
         let job = inner.jobs.get(job_id)?;
-        if job.status == JobStatus::Completed {
-            job.result.clone()
-        } else {
-            None
-        }
+        if job.status == JobStatus::Completed { job.result.clone() } else { None }
     }
 
     #[cfg(test)]
@@ -268,9 +256,7 @@ async fn run_job<Fut>(
 where
     Fut: std::future::Future<Output = anyhow::Result<Value>> + Send + 'static,
 {
-    let (job_id, token) = store
-        .register(kind, tab, idem)
-        .map_err(|message| anyhow::anyhow!("{message}"))?;
+    let (job_id, token) = store.register(kind, tab, idem).map_err(|message| anyhow::anyhow!("{message}"))?;
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     if is_async {
         let spawned_store = store.clone();
@@ -306,10 +292,9 @@ where
 fn strings_arg(args: &Value, name: &str) -> anyhow::Result<Vec<String>> {
     match args.get(name) {
         None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Array(items)) => items
-            .iter()
-            .map(|item| item.as_str().map(str::to_string).ok_or_else(|| anyhow::anyhow!("{name} must be strings")))
-            .collect(),
+        Some(Value::Array(items)) => {
+            items.iter().map(|item| item.as_str().map(str::to_string).ok_or_else(|| anyhow::anyhow!("{name} must be strings"))).collect()
+        }
         Some(_) => {
             bail_user!("{name} must be an array of strings");
         }
@@ -324,117 +309,6 @@ fn idem_arg(args: &Value) -> anyhow::Result<Option<String>> {
     }
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256Mini::new();
-    hasher.update(bytes);
-    hex(&hasher.finalize())
-}
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
-
-/// Minimal SHA-256 (FIPS 180-4): avoids a new dependency edge (and Cargo.lock churn) for two call sites;
-/// correctness pinned by known-answer tests below.
-struct Sha256Mini {
-    state: [u32; 8],
-    buf: [u8; 64],
-    buf_len: usize,
-    total: u64,
-}
-
-const SHA256_K: [u32; 64] = [
-    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
-    0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
-    0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
-    0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
-    0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
-    0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
-    0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
-    0xc67178f2,
-];
-
-impl Sha256Mini {
-    fn new() -> Self {
-        Self {
-            state: [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19],
-            buf: [0u8; 64],
-            buf_len: 0,
-            total: 0,
-        }
-    }
-
-    fn compress(state: &mut [u32; 8], block: &[u8]) {
-        let mut w = [0u32; 64];
-        for (i, chunk) in block.chunks_exact(4).enumerate().take(16) {
-            w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-        }
-        for i in 16..64 {
-            let (x, y) = (w[i - 15], w[i - 2]);
-            let s0 = x.rotate_right(7) ^ x.rotate_right(18) ^ (x >> 3);
-            let s1 = y.rotate_right(17) ^ y.rotate_right(19) ^ (y >> 10);
-            w[i] = w[i - 16].wrapping_add(s0).wrapping_add(w[i - 7]).wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = *state;
-        for i in 0..64 {
-            let big_s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ (!e & g);
-            let t1 = h.wrapping_add(big_s1).wrapping_add(ch).wrapping_add(SHA256_K[i]).wrapping_add(w[i]);
-            let big_s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = big_s0.wrapping_add(maj);
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-        for (state_word, value) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
-            *state_word = state_word.wrapping_add(value);
-        }
-    }
-
-    fn update(&mut self, mut data: &[u8]) {
-        self.total = self.total.wrapping_add(data.len() as u64);
-        if self.buf_len > 0 {
-            let fill = (64 - self.buf_len).min(data.len());
-            self.buf[self.buf_len..self.buf_len + fill].copy_from_slice(&data[..fill]);
-            self.buf_len += fill;
-            data = &data[fill..];
-            if self.buf_len == 64 {
-                let block = self.buf;
-                Self::compress(&mut self.state, &block);
-                self.buf_len = 0;
-            }
-        }
-        while data.len() >= 64 {
-            Self::compress(&mut self.state, &data[..64]);
-            data = &data[64..];
-        }
-        if !data.is_empty() {
-            self.buf[..data.len()].copy_from_slice(data);
-            self.buf_len = data.len();
-        }
-    }
-
-    fn finalize(mut self) -> [u8; 32] {
-        let bit_len = self.total.wrapping_mul(8);
-        self.update(&[0x80]);
-        while self.buf_len != 56 {
-            self.update(&[0]);
-        }
-        self.update(&bit_len.to_be_bytes());
-        let mut out = [0u8; 32];
-        for (i, word) in self.state.iter().enumerate() {
-            out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
-        }
-        out
-    }
-}
-
 fn is_cancelled_or_timed_out(token: &CancelToken, deadline: Instant, label: &str) -> anyhow::Result<()> {
     if token.is_cancelled() {
         bail_user!("{label} cancelled");
@@ -446,14 +320,7 @@ fn is_cancelled_or_timed_out(token: &CancelToken, deadline: Instant, label: &str
 }
 
 /// Evaluates in the tab's main frame (driver level: no eval-tool 100k cap), honoring cancel/deadline.
-async fn eval_json(
-    driver: &dyn TabDriver,
-    expression: &str,
-    world: World,
-    label: &str,
-    token: &CancelToken,
-    deadline: Instant,
-) -> anyhow::Result<Value> {
+async fn eval_json(driver: &dyn TabDriver, expression: &str, world: World, label: &str, token: &CancelToken, deadline: Instant) -> anyhow::Result<Value> {
     is_cancelled_or_timed_out(token, deadline, label)?;
     let frames = driver.frames().await?;
     let main = frames.first().ok_or_else(|| anyhow::anyhow!("the page has no main frame"))?.id.clone();
@@ -564,10 +431,10 @@ fn validate_css_selector(sel: &str, ctx: &str) -> anyhow::Result<()> {
     if parens > 0 {
         bail_user!("{ctx} invalid css selector {sel:?}: unclosed '('");
     }
-    if let Some(last) = trimmed.chars().last() {
-        if matches!(last, '>' | '+' | '~' | ',') {
-            bail_user!("{ctx} invalid css selector {sel:?}: trailing combinator or selector-list terminator {last:?}");
-        }
+    if let Some(last) = trimmed.chars().last()
+        && matches!(last, '>' | '+' | '~' | ',')
+    {
+        bail_user!("{ctx} invalid css selector {sel:?}: trailing combinator or selector-list terminator {last:?}");
     }
     Ok(())
 }
@@ -592,9 +459,9 @@ fn parse_extract(args: &Value) -> anyhow::Result<ExtractReq> {
                         bail_user!("fields: unknown key {key:?}; use name, selector, attr");
                     }
                 }
-                let name = arg_str(item, "name")?.filter(|text| !text.is_empty()).ok_or_else(|| {
-                    anyhow::Error::new(crate::UserError("fields[].name is required and must be non-empty".into()))
-                })?;
+                let name = arg_str(item, "name")?
+                    .filter(|text| !text.is_empty())
+                    .ok_or_else(|| anyhow::Error::new(crate::UserError("fields[].name is required and must be non-empty".into())))?;
                 if parsed.iter().any(|field: &FieldSpec| field.name == name) {
                     bail_user!("fields: duplicate name {name:?}");
                 }
@@ -650,8 +517,7 @@ fn parse_extract(args: &Value) -> anyhow::Result<ExtractReq> {
         required: strings_arg(args, "required")?,
         dedupe_key: arg_str(args, "dedupe_key")?.map(str::to_string),
         limit: arg_int(args, "limit", 1, MAX_ROWS as i64)?.unwrap_or(100) as usize,
-        max_bytes: arg_int(args, "max_bytes", 1, MAX_OUTPUT_BYTES as i64)?.unwrap_or(DEFAULT_OUTPUT_BYTES as i64)
-            as usize,
+        max_bytes: arg_int(args, "max_bytes", 1, MAX_OUTPUT_BYTES as i64)?.unwrap_or(DEFAULT_OUTPUT_BYTES as i64) as usize,
         world,
         timeout_ms: arg_int(args, "timeout_ms", 1, 120_000)?.unwrap_or(30_000) as u64,
         is_async: arg_bool(args, "async")?.unwrap_or(false),
@@ -677,11 +543,7 @@ fn validate_schema_subset(schema: &Value) -> anyhow::Result<()> {
                     }
                     _ => bail_user!("schema.type must be a string or array of strings"),
                 };
-                if types.is_empty()
-                    || types.iter().any(|kind| {
-                        !matches!(*kind, "object" | "array" | "string" | "number" | "integer" | "boolean" | "null")
-                    })
-                {
+                if types.is_empty() || types.iter().any(|kind| !matches!(*kind, "object" | "array" | "string" | "number" | "integer" | "boolean" | "null")) {
                     bail_user!("schema.type must be one of object/array/string/number/integer/boolean/null");
                 }
             }
@@ -711,11 +573,7 @@ fn norm_ws(text: &str) -> String {
 }
 
 fn trunc_chars(text: String, max: usize) -> (String, bool) {
-    if text.chars().count() <= max {
-        (text, false)
-    } else {
-        (text.chars().take(max).collect(), true)
-    }
+    if text.chars().count() <= max { (text, false) } else { (text.chars().take(max).collect(), true) }
 }
 
 fn normalize_value(value: Value) -> (Value, bool) {
@@ -770,32 +628,20 @@ struct Processed {
     cell_truncated: bool,
 }
 
-fn process_rows(
-    raw: Value,
-    limit: usize,
-    schema: Option<&Value>,
-    required: &[String],
-    dedupe_key: Option<&str>,
-) -> anyhow::Result<Processed> {
+fn process_rows(raw: Value, limit: usize, schema: Option<&Value>, required: &[String], dedupe_key: Option<&str>) -> anyhow::Result<Processed> {
     let Some(rows) = raw.as_array() else { bail_user!("extract source did not return a list of rows") };
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
-    let mut processed = Processed {
-        rows: Vec::new(),
-        dropped_schema: 0,
-        dropped_required: 0,
-        duplicates_removed: 0,
-        cell_truncated: false,
-    };
+    let mut processed = Processed { rows: Vec::new(), dropped_schema: 0, dropped_required: 0, duplicates_removed: 0, cell_truncated: false };
     for row in rows.iter().take(limit) {
         let (normalized, truncated) = normalize_value(row.clone());
         processed.cell_truncated |= truncated;
         let row = if normalized.is_object() { normalized } else { json!({ "text": normalized }) };
-        if let Some(schema) = schema {
-            if browse_core::schema_mismatch(schema, &row).is_some() {
-                processed.dropped_schema += 1;
-                continue;
-            }
+        if let Some(schema) = schema
+            && browse_core::schema_mismatch(schema, &row).is_some()
+        {
+            processed.dropped_schema += 1;
+            continue;
         }
         if required.iter().any(|key| !nonempty(row.get(key))) {
             processed.dropped_required += 1;
@@ -825,12 +671,7 @@ fn unpack_rows(raw: &Value, errors_key: &str, label: &str) -> anyhow::Result<(Ve
         let errors = object
             .get(errors_key)
             .and_then(Value::as_array)
-            .map(|items| {
-                items
-                    .iter()
-                    .map(|item| item.as_str().map(str::to_string).unwrap_or_else(|| item.to_string()))
-                    .collect()
-            })
+            .map(|items| items.iter().map(|item| item.as_str().map(str::to_string).unwrap_or_else(|| item.to_string())).collect())
             .unwrap_or_default();
         return Ok((rows, errors));
     }
@@ -858,11 +699,7 @@ fn json_ld_rows(raw: &Value) -> anyhow::Result<(Vec<Value>, Vec<String>)> {
 fn css_rows(raw: &Value) -> anyhow::Result<(Vec<Value>, Vec<String>)> {
     let (rows, field_errors) = unpack_rows(raw, "field_errors", "css")?;
     if rows.is_empty() && !field_errors.is_empty() {
-        bail_user!(
-            "css: {} field selector(s) invalid (first: {}); fix fields[].selector and retry",
-            field_errors.len(),
-            field_errors[0]
-        )
+        bail_user!("css: {} field selector(s) invalid (first: {}); fix fields[].selector and retry", field_errors.len(), field_errors[0])
     }
     Ok((rows, field_errors))
 }
@@ -895,12 +732,7 @@ fn extract_expr(req: &ExtractReq) -> anyhow::Result<String> {
     let mut expr = String::from("(()=>{");
     match &req.source {
         Source::Css(selector) => {
-            expr.push_str(&format!(
-                "const sel={};const lim={};const fields={};const ferrs=[];",
-                lit(&json!(selector)),
-                req.limit,
-                fields
-            ));
+            expr.push_str(&format!("const sel={};const lim={};const fields={};const ferrs=[];", lit(&json!(selector)), req.limit, fields));
             expr.push_str(ROW_JS);
             // Chrome querySelector(All) error-recovers some invalid selectors (e.g. an
             // unbalanced quote) to 0 matches instead of throwing, so validate syntax with
@@ -930,13 +762,20 @@ fn extract_expr(req: &ExtractReq) -> anyhow::Result<String> {
     Ok(expr)
 }
 
-async fn execute_extract(
-    ctx: &ToolContext,
-    req: &ExtractReq,
-    token: &CancelToken,
-    deadline: Instant,
-) -> anyhow::Result<Value> {
+/// Whether this tab holds a value `fill_secret` filled (the tab secret registry is non-empty).
+async fn tab_has_filled_secret(ctx: &ToolContext, tab: TabId) -> bool {
+    browse_core::secrets::tab_registry(ctx, tab).await.map(|registry| !registry.is_empty()).unwrap_or(false)
+}
+
+const EXTRACT_MAIN_REFUSAL: &str = "extract with world \"main\" is refused on a tab where fill_secret filled a secret: main-world script could transform the filled value past redaction. Use isolated-world extract instead.";
+
+async fn execute_extract(ctx: &ToolContext, req: &ExtractReq, token: &CancelToken, deadline: Instant) -> anyhow::Result<Value> {
     is_cancelled_or_timed_out(token, deadline, "extract")?;
+    // G03: main-world extract is refused while a secret is registered, checked again at run time (an async
+    // job may start after a fill that postdated the call-time check). The refusal precedes any page eval.
+    if req.world == World::Main && tab_has_filled_secret(ctx, req.tab).await {
+        bail_user!("{EXTRACT_MAIN_REFUSAL}");
+    }
     let driver = ctx.browser.tab_driver(req.tab).await?;
     let expr = extract_expr(req)?;
     let raw = eval_json(driver.as_ref(), &expr, req.world, "extract", token, deadline).await?;
@@ -957,6 +796,8 @@ async fn execute_extract(
     let processed = process_rows(raw, req.limit, req.schema.as_ref(), &req.required, req.dedupe_key.as_deref())?;
     let mut rows = processed.rows;
     let mut truncated = processed.cell_truncated;
+    // Values fill_secret filled into this tab are scrubbed from the rows at any length.
+    let registry = browse_core::secrets::tab_registry(ctx, req.tab).await.ok().filter(|registry| !registry.is_empty());
     loop {
         let row_count = rows.len();
         let mut out = json!({
@@ -970,23 +811,16 @@ async fn execute_extract(
             "dropped_required": processed.dropped_required,
             "duplicates_removed": processed.duplicates_removed,
         });
-        if is_json_ld {
-            if let Some(object) = out.as_object_mut() {
-                object.insert("parse_errors".into(), json!(parse_errors.len()));
-                object.insert(
-                    "parse_error_first".into(),
-                    parse_errors.first().map_or(Value::Null, |first| json!(first)),
-                );
-            }
+        if is_json_ld && let Some(object) = out.as_object_mut() {
+            object.insert("parse_errors".into(), json!(parse_errors.len()));
+            object.insert("parse_error_first".into(), parse_errors.first().map_or(Value::Null, |first| json!(first)));
         }
-        if is_css {
-            if let Some(object) = out.as_object_mut() {
-                object.insert("field_errors".into(), json!(field_errors.len()));
-                object.insert(
-                    "field_error_first".into(),
-                    field_errors.first().map_or(Value::Null, |first| json!(first)),
-                );
-            }
+        if is_css && let Some(object) = out.as_object_mut() {
+            object.insert("field_errors".into(), json!(field_errors.len()));
+            object.insert("field_error_first".into(), field_errors.first().map_or(Value::Null, |first| json!(first)));
+        }
+        if let Some(registry) = &registry {
+            registry.redact_value(&mut out);
         }
         if serde_json::to_string(&out)?.len() <= req.max_bytes {
             return Ok(out);
@@ -1038,10 +872,10 @@ fn cookies_json(headers: &[crate::redaction::Header], set_cookie: bool) -> Value
     for header in headers {
         let lower = header.name.to_ascii_lowercase();
         if set_cookie && lower == "set-cookie" {
-            if let Some(pair) = header.value.split(';').next() {
-                if let Some((name, value)) = pair.split_once('=') {
-                    cookies.push(json!({ "name": name.trim(), "value": value.trim() }));
-                }
+            if let Some(pair) = header.value.split(';').next()
+                && let Some((name, value)) = pair.split_once('=')
+            {
+                cookies.push(json!({ "name": name.trim(), "value": value.trim() }));
             }
         } else if !set_cookie && lower == "cookie" {
             for pair in header.value.split(';') {
@@ -1058,14 +892,16 @@ fn query_json(url: &str) -> Value {
     let Some(query) = url.split_once('?').map(|(_, query)| query.split('#').next().unwrap_or("")) else {
         return json!([]);
     };
-    json!(query
-        .split('&')
-        .filter(|pair| !pair.is_empty())
-        .map(|pair| {
-            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-            json!({ "name": name, "value": value })
-        })
-        .collect::<Vec<_>>())
+    json!(
+        query
+            .split('&')
+            .filter(|pair| !pair.is_empty())
+            .map(|pair| {
+                let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+                json!({ "name": name, "value": value })
+            })
+            .collect::<Vec<_>>()
+    )
 }
 
 fn entry_to_har(entry: &CapturedEntry) -> Value {
@@ -1077,10 +913,10 @@ fn entry_to_har(entry: &CapturedEntry) -> Value {
         "headers": headers_json(&entry.request.headers),
         "queryString": query_json(&entry.request.url),
     });
-    if let Some(body) = &entry.request.body {
-        if let Some(text) = &body.text {
-            request["postData"] = json!({ "mimeType": body.mime_type, "text": text });
-        }
+    if let Some(body) = &entry.request.body
+        && let Some(text) = &body.text
+    {
+        request["postData"] = json!({ "mimeType": body.mime_type, "text": text });
     }
     let response = match &entry.response {
         Some(response) => {
@@ -1117,19 +953,15 @@ fn entry_to_har(entry: &CapturedEntry) -> Value {
     })
 }
 
-/// Redacts via the network capture finisher, then maps to HAR 1.2 (serde_json; `har` crate is not vendored).
-fn har_bytes(entries: &[CapturedEntry]) -> anyhow::Result<(Vec<u8>, usize, bool, usize)> {
-    let (redacted, omissions) = crate::network::finish(entries);
+/// Redacts via the network capture finisher (seeded with the tab's filled secrets, so a short vault value echoed
+/// under an innocent name is scrubbed from the file too), then maps to HAR 1.2 (serde_json; `har` crate is not vendored).
+fn har_bytes(entries: &[CapturedEntry], seed: &[String]) -> anyhow::Result<(Vec<u8>, usize, bool, usize)> {
+    let (redacted, omissions) = crate::network::finish(entries, seed);
     let mut har_entries: Vec<Value> = redacted.iter().map(entry_to_har).collect();
     let mut truncated = false;
     loop {
-        let first = har_entries
-            .first()
-            .and_then(|entry| entry.get("startedDateTime"))
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_string();
-        let har = json!({
+        let first = har_entries.first().and_then(|entry| entry.get("startedDateTime")).and_then(Value::as_str).unwrap_or("").to_string();
+        let mut har = json!({
             "log": {
                 "version": "1.2",
                 "creator": { "name": "ephemeral-browse", "version": env!("CARGO_PKG_VERSION") },
@@ -1137,6 +969,16 @@ fn har_bytes(entries: &[CapturedEntry]) -> anyhow::Result<(Vec<u8>, usize, bool,
                 "entries": har_entries,
             }
         });
+        // T-LEAK-10: finish() above already seeded its redactor with the tab registry; scrub the assembled
+        // HAR once more with the same seed so no field finish() does not visit (e.g. status text) can carry
+        // a filled value into the file, whenever the export runs relative to the capture stop.
+        if !seed.is_empty() {
+            let registry = browse_core::secrets::SecretRegistry::new();
+            for value in seed {
+                registry.register(value);
+            }
+            registry.redact_value(&mut har);
+        }
         let bytes = serde_json::to_string(&har)?.into_bytes();
         if bytes.len() <= HAR_MAX_BYTES {
             let count = har_entries_len(&har);
@@ -1170,12 +1012,7 @@ where
     }
 }
 
-async fn execute_har(
-    ctx: &ToolContext,
-    req: &HarReq,
-    token: &CancelToken,
-    deadline: Instant,
-) -> anyhow::Result<Value> {
+async fn execute_har(ctx: &ToolContext, req: &HarReq, token: &CancelToken, deadline: Instant) -> anyhow::Result<Value> {
     is_cancelled_or_timed_out(token, deadline, "network_har")?;
     // Drain-before-export: a finished request is committed asynchronously (finalizer fetches bodies, then
     // pushes), so an immediate snapshot can silently miss it under load. Wait (bounded) for the capture to
@@ -1201,7 +1038,8 @@ async fn execute_har(
         );
     };
     is_cancelled_or_timed_out(token, deadline, "network_har")?;
-    let (bytes, count, truncated, omissions) = har_bytes(&entries)?;
+    let seed = browse_core::secrets::tab_values(ctx, req.tab).await;
+    let (bytes, count, truncated, omissions) = har_bytes(&entries, &seed)?;
     let raw = req.path.clone().unwrap_or_else(|| format!("network-{}.har", req.tab));
     let roots = ctx.file_roots.clone();
     let path = tokio::task::spawn_blocking(move || files::output_path(&roots, &raw, "network_har path"))
@@ -1252,30 +1090,28 @@ fn parse_download(args: &Value) -> anyhow::Result<DownloadReq> {
     if url.is_some() == selector.is_some() {
         bail_user!("pass exactly one of url or selector");
     }
-    let path = arg_str(args, "path")?.filter(|text| !text.is_empty()).ok_or_else(|| {
-        anyhow::Error::new(crate::UserError("path is required: where to save the download".into()))
-    })?;
+    let path = arg_str(args, "path")?
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| anyhow::Error::new(crate::UserError("path is required: where to save the download".into())))?;
     Ok(DownloadReq {
         tab,
         url,
         selector,
         path: path.to_string(),
         overwrite: arg_bool(args, "overwrite")?.unwrap_or(false),
-        max_bytes: arg_int(args, "max_bytes", 1, MAX_DOWNLOAD_BYTES as i64)?.unwrap_or(MAX_DOWNLOAD_BYTES as i64)
-            as usize,
+        max_bytes: arg_int(args, "max_bytes", 1, MAX_DOWNLOAD_BYTES as i64)?.unwrap_or(MAX_DOWNLOAD_BYTES as i64) as usize,
         timeout_ms: arg_int(args, "timeout_ms", 1, 120_000)?.unwrap_or(30_000) as u64,
         is_async: arg_bool(args, "async")?.unwrap_or(false),
         idempotency_key: idem_arg(args)?,
     })
 }
 
+/// Shared core normalizer (ORIGIN-DUP), this caller's flags pinned by `origin_of_matches_pinned_table`.
 fn origin_of(url: &str) -> Option<String> {
-    let (scheme, rest) = url.split_once("://")?;
-    let authority = rest.split(['/', '?', '#']).next()?;
-    if authority.is_empty() || scheme.is_empty() {
-        return None;
-    }
-    Some(format!("{}://{}", scheme.to_ascii_lowercase(), authority.to_ascii_lowercase()))
+    browse_core::origin::origin_of(
+        url,
+        browse_core::origin::OriginOptions { userinfo: browse_core::origin::Userinfo::Keep, lowercase: true, ..Default::default() },
+    )
 }
 
 fn resolve_url(tab_url: &str, input: &str) -> anyhow::Result<String> {
@@ -1289,11 +1125,7 @@ fn resolve_url(tab_url: &str, input: &str) -> anyhow::Result<String> {
         let scheme = tab_url.split_once("://").map(|(scheme, _)| scheme).unwrap_or("https");
         return Ok(format!("{scheme}://{stripped}"));
     }
-    if input.starts_with('/') {
-        Ok(format!("{origin}{input}"))
-    } else {
-        Ok(format!("{origin}/{input}"))
-    }
+    if input.starts_with('/') { Ok(format!("{origin}{input}")) } else { Ok(format!("{origin}/{input}")) }
 }
 
 fn ensure_same_origin(tab_url: &str, resolved: &str) -> anyhow::Result<()> {
@@ -1313,26 +1145,10 @@ fn window_key(job_id: &str) -> String {
 
 async fn delete_window_buffer(driver: &dyn TabDriver, key: &str) {
     let expr = format!("(()=>{{delete window[{}];return true;}})()", lit(&json!(key)));
-    let _ = eval_json(
-        driver,
-        &expr,
-        World::Isolated,
-        "download cleanup",
-        &CancelToken::new(),
-        Instant::now() + Duration::from_secs(2),
-    )
-    .await;
+    let _ = eval_json(driver, &expr, World::Isolated, "download cleanup", &CancelToken::new(), Instant::now() + Duration::from_secs(2)).await;
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn execute_download(
-    ctx: &ToolContext,
-    req: &DownloadReq,
-    dest: &PathBuf,
-    job_id: &str,
-    token: &CancelToken,
-    deadline: Instant,
-) -> anyhow::Result<Value> {
+async fn execute_download(ctx: &ToolContext, req: &DownloadReq, dest: &Path, job_id: &str, token: &CancelToken, deadline: Instant) -> anyhow::Result<Value> {
     is_cancelled_or_timed_out(token, deadline, "download")?;
     let driver = ctx.browser.tab_driver(req.tab).await?;
     let frames = driver.frames().await?;
@@ -1340,10 +1156,8 @@ async fn execute_download(
     let resolved = match (&req.url, &req.selector) {
         (Some(url), None) => resolve_url(&tab_url, url)?,
         (None, Some(selector)) => {
-            let expr = format!(
-                "(()=>{{const el=document.querySelector({});return el?(el.href||el.getAttribute('href')||null):null;}})()",
-                lit(&json!(selector))
-            );
+            let expr =
+                format!("(()=>{{const el=document.querySelector({});return el?(el.href||el.getAttribute('href')||null):null;}})()", lit(&json!(selector)));
             let href = eval_json(driver.as_ref(), &expr, World::Isolated, "download", token, deadline).await?;
             let Some(href) = href.as_str().filter(|text| !text.is_empty()) else {
                 bail_user!("selector {selector:?} matched no element with an href");
@@ -1389,7 +1203,7 @@ async fn execute_download(
         let token = token.clone();
         async move {
             let mut file = files::create_new(&roots, &partial, "download path")?;
-            let mut hasher = Sha256Mini::new();
+            let mut hasher = Sha256::new();
             let mut written: usize = 0;
             let total = total as usize;
             while written < total {
@@ -1484,7 +1298,8 @@ impl Tool for ExtractTool {
                 returning silent nulls/empty). \
                 Optional schema (type/properties/items/required only) and required \
                 drop invalid rows; counts are returned. Returns {job_id,rows,row_count,truncated,dropped_schema,\
-                dropped_required,duplicates_removed}."
+                dropped_required,duplicates_removed}. While this tab holds a value fill_secret filled, \
+                world \"main\" is refused (use isolated); isolated rows are scrubbed of the filled value."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -1499,7 +1314,7 @@ impl Tool for ExtractTool {
                     "dedupe_key": { "type": "string", "description": "Field to dedupe rows by (default: whole row)." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 1000, "description": "Max rows (default 100)." },
                     "max_bytes": { "type": "integer", "minimum": 1, "maximum": 5242880, "description": "Max output bytes (default 1048576)." },
-                    "world": { "type": "string", "enum": ["isolated", "main"], "description": "Script world (default isolated)." },
+                    "world": { "type": "string", "enum": ["isolated", "main"], "description": "Script world (default isolated). \"main\" is refused on a tab where fill_secret filled a secret." },
                     "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 120000, "description": "Default 30000." },
                     "async": { "type": "boolean", "description": "Run in background; poll job_status (default false)." },
                     "idempotency_key": { "type": "string" }
@@ -1516,6 +1331,10 @@ impl Tool for ExtractTool {
             async {
                 let req = parse_extract(&args)?;
                 let tab = req.tab;
+                // G03: refuse main-world extract before any job (sync or async) runs a page eval.
+                if req.world == World::Main && tab_has_filled_secret(&ctx, tab).await {
+                    bail_user!("{EXTRACT_MAIN_REFUSAL}");
+                }
                 let timeout_ms = req.timeout_ms;
                 let is_async = req.is_async;
                 let idem = req.idempotency_key.clone().map(|key| (key, format!("extract:{tab}")));
@@ -1541,7 +1360,7 @@ impl Tool for NetworkHarTool {
             description: "Export this tab's existing network capture (started with the network tool, action=start) as a \
                 redacted HAR 1.2 file in the file roots. Does not start or stop capture; errors if no capture has run. \
                 Waits up to 10 s for in-flight capture finalizers to land before exporting. \
-                Credentials are always redacted (headers, URL, bodies). Returns {job_id,path,entries,bytes,sha256,truncated,omissions,pending} \
+                Credentials are always redacted (headers, URL, bodies), seeded with the values fill_secret filled into this tab, including when the export runs after capture has stopped. Returns {job_id,path,entries,bytes,sha256,truncated,omissions,pending} \
                 where omissions counts bodies dropped during redaction and pending counts capture requests not yet finalized \
                 at export (0 normally; >0 means the wait timed out and the HAR may be partial)."
                 .into(),
@@ -1566,6 +1385,8 @@ impl Tool for NetworkHarTool {
             async {
                 let req = parse_har(&args)?;
                 let tab = req.tab;
+                // B10: refuse the HAR export before any capture material is read or written.
+                browse_page::refuse_if_password_revealed(&ctx, tab).await?;
                 let dest_label = req.path.clone().unwrap_or_else(|| format!("network-{tab}.har"));
                 let idem = req.idempotency_key.clone().map(|key| (key, dest_label));
                 let is_async = req.is_async;
@@ -1622,19 +1443,16 @@ impl Tool for DownloadTool {
                     .await
                     .map_err(|error| anyhow::anyhow!("download path check failed: {error}"))??;
                 let dest_label = dest.display().to_string();
-                if let Some(key) = &req.idempotency_key {
-                    if let Some(mut prior) = self.store.idem_result(key, &dest_label) {
-                        if let Some(object) = prior.as_object_mut() {
-                            object.insert("idempotent_hit".into(), json!(true));
-                        }
-                        return crate::json_output(&prior);
+                if let Some(key) = &req.idempotency_key
+                    && let Some(mut prior) = self.store.idem_result(key, &dest_label)
+                {
+                    if let Some(object) = prior.as_object_mut() {
+                        object.insert("idempotent_hit".into(), json!(true));
                     }
+                    return crate::json_output(&prior);
                 }
                 if !req.overwrite && dest.exists() {
-                    bail_user!(
-                        "download destination {} already exists; pass overwrite=true or another path",
-                        dest.display()
-                    );
+                    bail_user!("download destination {} already exists; pass overwrite=true or another path", dest.display());
                 }
                 let tab = req.tab;
                 let timeout_ms = req.timeout_ms;
@@ -1656,9 +1474,7 @@ impl Tool for DownloadTool {
 }
 
 fn parse_job_id(args: &Value) -> anyhow::Result<String> {
-    let job_id = arg_str(args, "job_id")?.filter(|text| !text.is_empty()).ok_or_else(|| {
-        anyhow::Error::new(crate::UserError("job_id is required".into()))
-    })?;
+    let job_id = arg_str(args, "job_id")?.filter(|text| !text.is_empty()).ok_or_else(|| anyhow::Error::new(crate::UserError("job_id is required".into())))?;
     Ok(job_id.to_string())
 }
 
@@ -1690,9 +1506,7 @@ impl Tool for JobStatusTool {
                 match self.store.status_json(&job_id) {
                     Some(status) => crate::json_output(&status),
                     None => {
-                        bail_user!(
-                            "unknown job_id {job_id:?}; scrape jobs are kept in memory (last 128) and lost on relay restart — start a new job"
-                        );
+                        bail_user!("unknown job_id {job_id:?}; scrape jobs are kept in memory (last 128) and lost on relay restart — start a new job");
                     }
                 }
             }
@@ -1730,9 +1544,7 @@ impl Tool for JobCancelTool {
                 match self.store.cancel(&job_id) {
                     Some(status) => crate::json_output(&json!({ "job_id": job_id, "status": status })),
                     None => {
-                        bail_user!(
-                            "unknown job_id {job_id:?}; scrape jobs are kept in memory (last 128) and lost on relay restart — start a new job"
-                        );
+                        bail_user!("unknown job_id {job_id:?}; scrape jobs are kept in memory (last 128) and lost on relay restart — start a new job");
                     }
                 }
             }
@@ -1752,28 +1564,24 @@ mod tests {
         assert_eq!(sha256_hex(b""), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
         assert_eq!(sha256_hex(b"abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
         // FIPS multi-block vector, fed in odd-sized chunks to exercise buffering.
-        let mut hasher = Sha256Mini::new();
+        let mut hasher = Sha256::new();
         for chunk in b"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq".chunks(7) {
             hasher.update(chunk);
         }
-        assert_eq!(
-            hex(&hasher.finalize()),
-            "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
-        );
-        assert_eq!(
-            sha256_hex(&vec![b'a'; 1_000_000]),
-            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
-        );
+        assert_eq!(hex(&hasher.finalize()), "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1");
+        assert_eq!(sha256_hex(&vec![b'a'; 1_000_000]), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
     }
 
     #[test]
     fn schema_subset_accepts_and_rejects_unknown_keywords() {
-        assert!(validate_schema_subset(&json!({
-            "type": "object",
-            "properties": { "name": { "type": "string" }, "tags": { "type": "array", "items": { "type": "integer" } } },
-            "required": ["name"],
-        }))
-        .is_ok());
+        assert!(
+            validate_schema_subset(&json!({
+                "type": "object",
+                "properties": { "name": { "type": "string" }, "tags": { "type": "array", "items": { "type": "integer" } } },
+                "required": ["name"],
+            }))
+            .is_ok()
+        );
         assert!(validate_schema_subset(&json!({ "type": "object", "format": "date" })).is_err(), "unknown keyword");
         assert!(validate_schema_subset(&json!({ "type": "object", "properties": { "n": { "minimum": 1 } } })).is_err());
         assert!(validate_schema_subset(&json!({ "type": "weird" })).is_err());
@@ -1840,17 +1648,11 @@ mod tests {
                 status: 200,
                 status_text: "OK".into(),
                 headers: vec![Header { name: "Content-Type".into(), value: "application/json".into() }],
-                body: Some(CapturedBody {
-                    size: Some(2),
-                    mime_type: "application/json".into(),
-                    text: Some("{}".into()),
-                    truncated: false,
-                    omitted: None,
-                }),
+                body: Some(CapturedBody { size: Some(2), mime_type: "application/json".into(), text: Some("{}".into()), truncated: false, omitted: None }),
             }),
             failure: None,
         };
-        let (bytes, count, truncated, omissions) = har_bytes(&[entry]).unwrap();
+        let (bytes, count, truncated, omissions) = har_bytes(&[entry], &[]).unwrap();
         let text = String::from_utf8(bytes).unwrap();
         assert_eq!(count, 1);
         assert!(!truncated);
@@ -1866,11 +1668,54 @@ mod tests {
     }
 
     #[test]
+    fn har_bytes_scrubs_seeded_vault_values() {
+        use crate::network::{CapturedBody, CapturedEntry, CapturedRequest};
+        // T-LEAK-09/11: filled secrets of every length class (PIN4, OTP7, MID10, LONG16+) echoed in query
+        // values and an innocent JSON field never reach the written HAR bytes once har_bytes is seeded with
+        // the tab's registry.
+        let entry = CapturedEntry {
+            id: "request-9".into(),
+            started_date_time: "2026-12-10T00:00:00.000Z".into(),
+            duration_ms: 7,
+            request: CapturedRequest {
+                method: "POST".into(),
+                url: "https://api.test/login?next=4821&otp=7392046&mid=midcanary9".into(),
+                headers: vec![],
+                resource_type: "Fetch".into(),
+                body: Some(CapturedBody {
+                    size: Some(24),
+                    mime_type: "application/json".into(),
+                    text: Some(r#"{"note":"the pin is 4821 ok","otp":"7392046","mid":"midcanary9","long":"LONGCANARY-16plus-value"}"#.into()),
+                    truncated: false,
+                    omitted: None,
+                }),
+                redirected_from: None,
+            },
+            response: None,
+            failure: None,
+        };
+        let seed: Vec<String> = ["4821", "7392046", "midcanary9", "LONGCANARY-16plus-value"].iter().map(|value| value.to_string()).collect();
+        let (bytes, count, _, _) = har_bytes(&[entry], &seed).unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert_eq!(count, 1);
+        for secret in ["4821", "7392046", "midcanary9", "LONGCANARY-16plus-value"] {
+            assert!(!text.contains(secret), "the seeded {secret} leaked into HAR bytes: {text}");
+        }
+        assert!(text.contains("[redacted]"), "{text}");
+        let har: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            har["log"]["entries"][0]["request"]["postData"]["text"],
+            r#"{"note":"the pin is [redacted] ok","otp":"[redacted]","mid":"[redacted]","long":"[redacted]"}"#
+        );
+        assert_eq!(har["log"]["entries"][0]["request"]["queryString"][0]["value"], "[redacted]");
+        assert_eq!(har["log"]["entries"][0]["request"]["queryString"][1]["value"], "[redacted]");
+        assert_eq!(har["log"]["entries"][0]["request"]["queryString"][2]["value"], "[redacted]");
+    }
+
+    #[test]
     fn json_ld_rows_partial_all_invalid_and_empty() {
         // All-invalid: actionable error naming count + first parse message, never silent empty.
-        let err = json_ld_rows(&json!({ "rows": [], "parse_errors": ["Unexpected token } in JSON", "also bad"] }))
-            .unwrap_err()
-            .to_string();
+        let err = json_ld_rows(&json!({ "rows": [], "parse_errors": ["Unexpected token } in JSON", "also bad"] })).unwrap_err().to_string();
         assert!(err.contains("json_ld: 2 script(s) failed to parse"), "{err}");
         assert!(err.contains("Unexpected token } in JSON"), "{err}");
         // Partial: rows proceed, errors carried for the caller to report.
@@ -1930,13 +1775,7 @@ mod tests {
 
     #[test]
     fn css_selector_structure_valid_and_invalid() {
-        for valid in [
-            "input[value=\"x\"]",
-            "div > .a:hover",
-            ":not(.a, .b)",
-            "a[href^=\"https://x\"] > span::before",
-            "input[data-q=\"a\\\"b\"]",
-        ] {
+        for valid in ["input[value=\"x\"]", "div > .a:hover", ":not(.a, .b)", "a[href^=\"https://x\"] > span::before", "input[data-q=\"a\\\"b\"]"] {
             assert!(validate_css_selector(valid, "css").is_ok(), "valid: {valid:?}");
         }
         for (invalid, reason) in [
@@ -1994,12 +1833,14 @@ mod tests {
         .unwrap();
         assert!(matches!(req.source, Source::JsonLd));
         // Balanced-but-grammar-invalid passes Rust (JS layer catches it in-page).
-        assert!(parse_extract(&json!({
-            "tab": 1,
-            "css": ".item",
-            "fields": [{ "name": "f", "selector": "..foo" }],
-        }))
-        .is_ok());
+        assert!(
+            parse_extract(&json!({
+                "tab": 1,
+                "css": ".item",
+                "fields": [{ "name": "f", "selector": "..foo" }],
+            }))
+            .is_ok()
+        );
     }
 
     #[test]
@@ -2067,6 +1908,23 @@ mod tests {
         }
         assert_eq!(store.len(), MAX_REGISTRY);
         assert!(store.status_json(&first_id).is_none(), "oldest pruned");
+    }
+
+    #[test]
+    fn origin_of_matches_pinned_table() {
+        // Equivalence pin (ORIGIN-DUP): this caller's semantics (lowercase, userinfo kept) must survive the
+        // shared core helper unchanged.
+        let cases: &[(&str, Option<&str>)] = &[
+            ("https://Ex.com:8443/a?x=1", Some("https://ex.com:8443")),
+            ("https://user@ex.com/a#t", Some("https://user@ex.com")),
+            ("http://ex.com", Some("http://ex.com")),
+            ("about:blank", None),
+            ("https:///a", None),
+            ("ex.com/a", None),
+        ];
+        for (url, expected) in cases {
+            assert_eq!(origin_of(url).as_deref(), *expected, "{url:?}");
+        }
     }
 
     #[test]

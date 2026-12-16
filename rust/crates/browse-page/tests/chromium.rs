@@ -130,10 +130,7 @@ async fn snapshot_navigation_controls_stay_visible() {
     let carol = ref_of(&snapshot, "button \"carol\"");
     assert!(carol.starts_with('e'), "carol keeps a compact ref ({carol}):\n{snapshot}");
     // A pure link list still collapses at its expanded children's heading depth, under the C nav heading.
-    assert!(
-        snapshot.lines().any(|line| line == "  - navigation \"Sections\" [3 links, collapsed]"),
-        "{snapshot}"
-    );
+    assert!(snapshot.lines().any(|line| line == "  - navigation \"Sections\" [3 links, collapsed]"), "{snapshot}");
     assert!(!snapshot.contains("link \"Alpha\""), "{snapshot}");
     // An aside with enough links still collapses; a hidden button does not keep a link nav open.
     assert!(snapshot.contains("- navigation \"Aside links\" [8 links, collapsed]"), "{snapshot}");
@@ -155,11 +152,7 @@ async fn snapshot_navigation_controls_stay_visible() {
     assert!(found_link.contains("link \"Alpha\""), "{found_link}");
     // A find snapshot must not replace the diff baseline: the page did not change since the first snapshot.
     let diff = h.ok("snapshot", json!({ "diff": true })).await;
-    assert_eq!(
-        diff,
-        format!("0 additions, 0 removals, {} unchanged", snapshot.lines().count()),
-        "{diff}"
-    );
+    assert_eq!(diff, format!("0 additions, 0 removals, {} unchanged", snapshot.lines().count()), "{diff}");
 
     // interactive asks for controls, so the summary would hide exactly what was asked for.
     let interactive = h.ok("snapshot", json!({ "interactive": true })).await;
@@ -180,12 +173,7 @@ async fn snapshot_main_scope_note() {
     );
     h.ok("navigate", json!({ "url": page })).await;
     let snapshot = h.ok("snapshot", json!({})).await;
-    assert!(
-        snapshot.starts_with(
-            "scoped to <main>; 1 landmark and 2 controls outside it are not shown (within: \"body\" to include them)\n"
-        ),
-        "{snapshot}"
-    );
+    assert!(snapshot.starts_with("scoped to <main>; 1 landmark and 2 controls outside it are not shown (within: \"body\" to include them)\n"), "{snapshot}");
     assert!(snapshot.contains("button \"Send message\""), "{snapshot}");
     assert!(!snapshot.contains("Thread one"), "{snapshot}");
     // An explicit within disables main scoping, so the nav rows are captured instead of noted.
@@ -222,10 +210,7 @@ async fn snapshot_main_scope_and_iframes_outside_it() {
     let live = h.server.page("/live-main", &format!(r#"<!doctype html><main><a href="/a">01 Blackout</a></main>{overlay}"#));
     h.ok("navigate", json!({ "url": live })).await;
     let snapshot = h.ok("snapshot", json!({})).await;
-    assert!(
-        snapshot.starts_with("scoped to <main>; 1 iframe outside it is not shown (within: \"body\" to include them)\n"),
-        "{snapshot}"
-    );
+    assert!(snapshot.starts_with("scoped to <main>; 1 iframe outside it is not shown (within: \"body\" to include them)\n"), "{snapshot}");
     let whole = h.ok("snapshot", json!({ "within": "body" })).await;
     assert!(whole.contains("button \"Shoot\""), "{whole}");
 }
@@ -233,8 +218,16 @@ async fn snapshot_main_scope_and_iframes_outside_it() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn table_rows_name_their_columns_once() {
     let h = harness!(false);
-    let table = |id: &str, head: &str| format!("<table id={id}><thead{head}><tr><th>Team</th><th>Wins</th></tr></thead><tbody><tr id={id}-a><td>Islanders</td><td>25</td></tr><tr><td>Rangers</td><td>36</td></tr></tbody></table>");
-    let page = format!("<!doctype html><title>Teams</title>{}{}<button id=win onclick=\"document.querySelector('#shown tr:last-child td:last-child').textContent='37'\">Win</button>", table("shown", ""), table("hidden", " style=\"display:none\""));
+    let table = |id: &str, head: &str| {
+        format!(
+            "<table id={id}><thead{head}><tr><th>Team</th><th>Wins</th></tr></thead><tbody><tr id={id}-a><td>Islanders</td><td>25</td></tr><tr><td>Rangers</td><td>36</td></tr></tbody></table>"
+        )
+    };
+    let page = format!(
+        "<!doctype html><title>Teams</title>{}{}<button id=win onclick=\"document.querySelector('#shown tr:last-child td:last-child').textContent='37'\">Win</button>",
+        table("shown", ""),
+        table("hidden", " style=\"display:none\"")
+    );
     let url = h.server.page("/teams", &page);
     h.json("navigate", json!({ "url": url })).await;
 
@@ -257,7 +250,10 @@ async fn table_rows_name_their_columns_once() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn elements_without_a_name_show_none() {
     let h = harness!(false);
-    let url = h.server.page("/unnamed", "<!doctype html><title>Unnamed</title><button onclick=\"this.textContent='Saved'\"></button><input name=q><ul><li>One</li><li>Two</li></ul>");
+    let url = h.server.page(
+        "/unnamed",
+        "<!doctype html><title>Unnamed</title><button onclick=\"this.textContent='Saved'\"></button><input name=q><ul><li>One</li><li>Two</li></ul>",
+    );
     h.json("navigate", json!({ "url": url })).await;
     let snapshot = h.ok("snapshot", json!({})).await;
     let button = ref_of(&snapshot, "- button [");
@@ -304,7 +300,8 @@ async fn stealth_isolated_world_and_main_world() {
     assert_eq!(isolated, "\"undefined\"");
     let main = h.ok("eval", json!({ "expression": "window.pageSecret", "world": "main" })).await;
     assert_eq!(main, "42");
-    let globals = h.ok("eval", json!({ "expression": "Object.getOwnPropertyNames(window).filter((name) => !window.baseline.has(name))", "world": "main" })).await;
+    let globals =
+        h.ok("eval", json!({ "expression": "Object.getOwnPropertyNames(window).filter((name) => !window.baseline.has(name))", "world": "main" })).await;
     assert_eq!(globals, "[]");
     let with_el = h.ok("eval", json!({ "expression": "(el, arg) => el.textContent + arg", "selector": "button", "arg": "!", "world": "main" })).await;
     assert_eq!(with_el, "\"Go!\"");
@@ -658,46 +655,14 @@ async fn upload_clicks_a_button_that_opens_a_file_chooser() {
     let file = h.files.0.join("chooser.txt");
     std::fs::write(&file, "through the chooser").unwrap();
 
-    let uploaded = h
-        .json(
-            "upload",
-            json!({ "selector": "#attach", "files": [file.display().to_string()] }),
-        )
-        .await;
+    let uploaded = h.json("upload", json!({ "selector": "#attach", "files": [file.display().to_string()] })).await;
     assert_eq!(uploaded["files"][0], "chooser.txt");
     assert_eq!(uploaded["via"], "paths", "{uploaded}");
-    assert_eq!(
-        h.ok(
-            "eval",
-            json!({ "expression": "document.getElementById('file').files[0].name" })
-        )
-        .await,
-        "\"chooser.txt\""
-    );
-    assert_eq!(
-        h.ok(
-            "eval",
-            json!({ "expression": "document.getElementById('file').files[0].text()" })
-        )
-        .await,
-        "\"through the chooser\""
-    );
-    assert_eq!(
-        h.ok("eval", json!({ "expression": "window.uploadChanges" }))
-            .await,
-        "1"
-    );
-    assert_eq!(
-        h.ok("eval", json!({ "expression": "window.uploadTrusted" }))
-            .await,
-        "true",
-        "the change event is trusted"
-    );
-    assert_eq!(
-        chooser_states(&h.tab.calls()),
-        vec![true, false],
-        "interception is enabled before the click and disabled after"
-    );
+    assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('file').files[0].name" })).await, "\"chooser.txt\"");
+    assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('file').files[0].text()" })).await, "\"through the chooser\"");
+    assert_eq!(h.ok("eval", json!({ "expression": "window.uploadChanges" })).await, "1");
+    assert_eq!(h.ok("eval", json!({ "expression": "window.uploadTrusted" })).await, "true", "the change event is trusted");
+    assert_eq!(chooser_states(&h.tab.calls()), vec![true, false], "interception is enabled before the click and disabled after");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -712,12 +677,7 @@ async fn upload_clicks_a_button_that_creates_the_input_while_clicking() {
     let file = h.files.0.join("dynamic.txt");
     std::fs::write(&file, "made while clicking").unwrap();
 
-    let uploaded = h
-        .json(
-            "upload",
-            json!({ "selector": "#attach", "files": [file.display().to_string()] }),
-        )
-        .await;
+    let uploaded = h.json("upload", json!({ "selector": "#attach", "files": [file.display().to_string()] })).await;
     assert_eq!(uploaded["files"][0], "dynamic.txt", "{uploaded}");
     assert_eq!(h.ok("eval", json!({ "expression": "document.body.dataset.name" })).await, "\"dynamic.txt\"");
     assert_eq!(h.ok("eval", json!({ "expression": "document.body.dataset.trusted" })).await, "\"true\"");
@@ -732,21 +692,9 @@ async fn upload_reports_a_button_that_opens_no_file_chooser() {
     let file = h.files.0.join("unused.txt");
     std::fs::write(&file, "never uploaded").unwrap();
 
-    let error = h
-        .err(
-            "upload",
-            json!({ "selector": "#plain", "files": [file.display().to_string()], "timeout": 1000 }),
-        )
-        .await;
-    assert!(
-        error.contains("clicked") && error.contains("it isn't a file input or its label") && error.contains("opened no file chooser"),
-        "{error}"
-    );
-    assert_eq!(
-        chooser_states(&h.tab.calls()),
-        vec![true, false],
-        "interception is disabled after the error"
-    );
+    let error = h.err("upload", json!({ "selector": "#plain", "files": [file.display().to_string()], "timeout": 1000 })).await;
+    assert!(error.contains("clicked") && error.contains("it isn't a file input or its label") && error.contains("opened no file chooser"), "{error}");
+    assert_eq!(chooser_states(&h.tab.calls()), vec![true, false], "interception is disabled after the error");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -763,12 +711,7 @@ async fn upload_by_button_respects_multiple_and_disarms_on_failure() {
     std::fs::write(&one, "one").unwrap();
     std::fs::write(&two, "two").unwrap();
 
-    let error = h
-        .err(
-            "upload",
-            json!({ "selector": "#attach", "files": [one.display().to_string(), two.display().to_string()] }),
-        )
-        .await;
+    let error = h.err("upload", json!({ "selector": "#attach", "files": [one.display().to_string(), two.display().to_string()] })).await;
     assert!(error.contains("takes a single file"), "{error}");
     assert_eq!(chooser_states(&h.tab.calls()), vec![true, false], "interception is disabled after the failure");
     assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('file').files.length" })).await, "0");
@@ -823,8 +766,7 @@ async fn upload_clicks_into_a_cross_origin_iframe() {
     );
     let url = h.server.page("/chooser-outer", &format!(r#"<!doctype html><iframe title="Cross" src="{inner}" style="width:400px;height:300px"></iframe>"#));
     h.ok("navigate", json!({ "url": url })).await;
-    h.ok("wait_for", json!({ "selector": "iframe[title=Cross]" }))
-        .await;
+    h.ok("wait_for", json!({ "selector": "iframe[title=Cross]" })).await;
     let file = h.files.0.join("frame.txt");
     std::fs::write(&file, "inside the frame").unwrap();
 
@@ -875,18 +817,19 @@ async fn upload_accepts_inline_files_and_mixes_them_with_paths() {
     let local = h.files.0.join("local.txt");
     std::fs::write(&local, "local bytes").unwrap();
     // Inline bytes always copy in, even with the browser on this machine, and a mix with paths copies those too.
-    let uploaded = h.json(
-        "upload",
-        json!({
-            "selector": "#file",
-            "files": [
-                { "name": "notes.txt", "data": "aGVsbG8gaW5saW5l", "mimeType": "text/plain", "lastModified": 1_700_000_000_000u64 },
-                { "name": "extra.json", "data": "e30=" },
-                local.display().to_string(),
-            ],
-        }),
-    )
-    .await;
+    let uploaded = h
+        .json(
+            "upload",
+            json!({
+                "selector": "#file",
+                "files": [
+                    { "name": "notes.txt", "data": "aGVsbG8gaW5saW5l", "mimeType": "text/plain", "lastModified": 1_700_000_000_000u64 },
+                    { "name": "extra.json", "data": "e30=" },
+                    local.display().to_string(),
+                ],
+            }),
+        )
+        .await;
     assert_eq!(uploaded["via"], "copy", "{uploaded}");
     assert_eq!(uploaded["files"], json!(["notes.txt", "extra.json", "local.txt"]));
     assert!(!h.tab.methods().iter().any(|m| m == "DOM.setFileInputFiles"), "{:?}", h.tab.methods());
@@ -956,7 +899,8 @@ async fn upload_falls_back_to_copy_when_the_browser_sees_other_files() {
     let h = harness!(false);
     let url = h.server.page("/upload-mismatch", r#"<!doctype html><input id="file" type="file" multiple>"#);
     h.ok("navigate", json!({ "url": url })).await;
-    h.ok("eval", json!({ "expression": "window.uploadChanges = 0; document.getElementById('file').addEventListener('change', () => window.uploadChanges++)" })).await;
+    h.ok("eval", json!({ "expression": "window.uploadChanges = 0; document.getElementById('file').addEventListener('change', () => window.uploadChanges++)" }))
+        .await;
     // A browser on another filesystem resolves the sentinel and the real paths to a missing file: the probe sees
     // different bytes and sizes, so browse copies instead.
     h.tab.rewrite_files_to(&h.files.0.join("missing.txt").display().to_string());
@@ -975,7 +919,8 @@ async fn upload_falls_back_to_copy_when_the_probe_sees_another_file() {
     let h = harness!(false);
     let url = h.server.page("/upload-other-file", r#"<!doctype html><input id="file" type="file" multiple>"#);
     h.ok("navigate", json!({ "url": url })).await;
-    h.ok("eval", json!({ "expression": "window.uploadChanges = 0; document.getElementById('file').addEventListener('change', () => window.uploadChanges++)" })).await;
+    h.ok("eval", json!({ "expression": "window.uploadChanges = 0; document.getElementById('file').addEventListener('change', () => window.uploadChanges++)" }))
+        .await;
     let real = h.files.0.join("real.txt");
     let other = h.files.0.join("other.txt");
     std::fs::write(&real, "the real bytes").unwrap();
@@ -1014,7 +959,8 @@ async fn upload_paths_refuses_two_files_without_multiple() {
     let h = harness!(false);
     let url = h.server.page("/upload-single", r#"<!doctype html><input id="file" type="file">"#);
     h.ok("navigate", json!({ "url": url })).await;
-    h.ok("eval", json!({ "expression": "window.uploadChanges = 0; document.getElementById('file').addEventListener('change', () => window.uploadChanges++)" })).await;
+    h.ok("eval", json!({ "expression": "window.uploadChanges = 0; document.getElementById('file').addEventListener('change', () => window.uploadChanges++)" }))
+        .await;
     let one = h.files.0.join("one.txt");
     let two = h.files.0.join("two.txt");
     std::fs::write(&one, "one").unwrap();
@@ -1053,6 +999,141 @@ async fn drag_hover_select_reload_and_challenge() {
     let result = h.json("navigate", json!({ "url": blocked })).await;
     assert_eq!(result["challenge"]["kind"], "block", "{result}");
     assert!(result["warning"].as_str().unwrap().contains("refused the visit"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_challenge_carries_the_first_visible_selector_and_its_page_rect() {
+    let h = harness!(false);
+    let challenge = h.server.page(
+        "/challenge-rect",
+        r#"<!doctype html><title>Just a moment...</title><body>
+<div id="cf-error-details" style="position:absolute;left:10px;top:20px;width:200px;height:40px;margin:0">Sorry, you have been blocked</div>
+<div class="cf-turnstile" style="position:absolute;left:400px;top:300px;width:80px;height:60px;margin:0"></div>"#,
+    );
+    let result = h.json("navigate", json!({ "url": challenge })).await;
+    assert_eq!(result["challenge"]["kind"], "block", "{result}");
+    // `.cf-turnstile` comes before `#cf-error-details` in probe order, so it is the one the handoff points at.
+    assert_eq!(result["challenge"]["selector"], ".cf-turnstile", "{result}");
+    let frame = result["challenge"]["frame"].as_str().unwrap_or_default();
+    assert!(!frame.is_empty(), "{result}");
+    let rect = &result["challenge"]["rect_css"];
+    assert_eq!(rect["x"].as_f64(), Some(400.0), "{result}");
+    assert_eq!(rect["y"].as_f64(), Some(300.0), "{result}");
+    assert_eq!(rect["width"].as_f64(), Some(80.0), "{result}");
+    assert_eq!(rect["height"].as_f64(), Some(60.0), "{result}");
+}
+
+const HITL_PAGE: &str = r#"<!doctype html><title>Just a moment...</title><body>
+<p id="status">checking</p>
+<div class="cf-turnstile" id="widget" style="position:absolute;left:400px;top:300px;width:200px;height:120px;margin:0;background:#fa0">
+<button id="box" style="position:absolute;left:20px;top:20px;width:40px;height:40px;margin:0" onclick="solve()">check</button>
+</div>
+<script>
+function solve(){ document.title='Done'; document.getElementById('status').textContent='solved'; document.getElementById('widget').remove(); }
+document.getElementById('widget').addEventListener('click', function(e){ if(e.target.id!=='box') document.getElementById('status').textContent='wrong'; });
+</script>"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hitl_frame_click_resume_at_an_offset_under_2x() {
+    let h = harness!(false);
+    let url = h.server.page("/hitl", HITL_PAGE);
+    h.json("navigate", json!({ "url": url })).await;
+
+    let started = h.json("hitl", json!({ "action": "start", "timeoutSeconds": 60 })).await;
+    assert_eq!(json!([started["ok"], started["state"], started["selector"]]), json!([true, "active", ".cf-turnstile"]), "{started}");
+    assert_eq!(started["rect_css"], json!({ "x": 400.0, "y": 300.0, "width": 200.0, "height": 120.0 }), "{started}");
+    let session = started["sessionId"].as_str().unwrap().to_string();
+    assert!(!session.is_empty(), "{started}");
+
+    // Starting again returns the same session instead of opening another.
+    let again = h.json("hitl", json!({ "action": "start" })).await;
+    assert_eq!(json!([again["sessionId"], again["reused"]]), json!([session.as_str(), true]), "{again}");
+
+    // At a 2x device scale the frame is still one image pixel per CSS pixel.
+    h.ok("emulate", json!({ "viewport": { "width": 1000, "height": 800, "deviceScaleFactor": 2 } })).await;
+    assert_eq!(h.ok("eval", json!({ "expression": "window.devicePixelRatio" })).await, "2");
+    let frame = h.json("hitl", json!({ "action": "frame", "sessionId": session, "format": "png" })).await;
+    assert_eq!(json!([frame["ok"], frame["seq"], frame["width"], frame["height"]]), json!([true, 1, 200, 120]), "{frame}");
+    assert_eq!(frame["rect_css"]["x"], 400.0, "{frame}");
+
+    // The crop came from a clip-less viewport capture: no Page.captureScreenshot carried a clip.
+    let captures: Vec<Value> = h.tab.calls().into_iter().filter(|(m, _, _)| m == "Page.captureScreenshot").map(|(_, _, p)| p).collect();
+    assert!(!captures.is_empty(), "no capture recorded");
+    for params in &captures {
+        assert!(params.get("clip").is_none(), "clip sent on a visible tab: {params}");
+        assert_eq!(params["captureBeyondViewport"], json!(false), "{params}");
+    }
+
+    // Fractions outside the crop are refused before anything is clicked.
+    let err = h.err("hitl", json!({ "action": "click", "sessionId": session, "fx": 1.5, "fy": 0.5 })).await;
+    assert!(err.contains("fx"), "{err}");
+
+    // The crop centre is the widget, not its checkbox button: wrong target.
+    let centre = h.json("hitl", json!({ "action": "click", "sessionId": session, "fx": 0.5, "fy": 0.5 })).await;
+    assert_eq!(json!([centre["ok"], centre["point"]["x"], centre["point"]["y"]]), json!([true, 500.0, 360.0]), "{centre}");
+    assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('status').textContent" })).await, "\"wrong\"");
+
+    // The button's centre in crop fractions: page (440, 340) inside the (400, 300, 200x120) widget.
+    let hit = h.json("hitl", json!({ "action": "click", "sessionId": session, "fx": 0.2, "fy": 1.0 / 3.0 })).await;
+    assert_eq!(hit["ok"], true, "{hit}");
+    assert!((hit["point"]["x"].as_f64().unwrap() - 440.0).abs() < 0.01, "{hit}");
+    assert!((hit["point"]["y"].as_f64().unwrap() - 340.0).abs() < 0.01, "{hit}");
+    assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('status').textContent" })).await, "\"solved\"");
+    assert_eq!(h.ok("eval", json!({ "expression": "document.querySelector('.cf-turnstile') === null" })).await, "true");
+
+    // A resume naming another session completes nothing; the right one re-probes, clears and replays idempotently.
+    let mismatch = h.json("hitl", json!({ "action": "resume", "sessionId": "bogus" })).await;
+    assert_eq!(json!([mismatch["ok"], mismatch["state"], mismatch["fallback"]]), json!([false, "mismatch", "handoff"]), "{mismatch}");
+    let resumed = h.json("hitl", json!({ "action": "resume", "sessionId": session })).await;
+    assert_eq!(json!([resumed["ok"], resumed["state"], resumed["outcome"]]), json!([true, "cleared", "cleared"]), "{resumed}");
+    let replay = h.json("hitl", json!({ "action": "resume", "sessionId": session })).await;
+    assert_eq!(json!([replay["ok"], replay["outcome"], replay["idempotent"]]), json!([true, "cleared", true]), "{replay}");
+    let status = h.json("hitl", json!({ "action": "status", "sessionId": session })).await;
+    assert_eq!(json!([status["ok"], status["state"]]), json!([true, "completed"]), "{status}");
+
+    // After completion a frame falls back to handoff instead of capturing.
+    let late = h.json("hitl", json!({ "action": "frame", "sessionId": session })).await;
+    assert_eq!(json!([late["ok"], late["fallback"]]), json!([false, "handoff"]), "{late}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hitl_fallbacks_expiry_and_resume_while_blocked() {
+    let h = harness!(false);
+
+    // No challenge: nothing to start, and no handoff is needed.
+    let plain = h.server.page("/plain", "<!doctype html><title>Home</title><main><h1>Welcome</h1></main>");
+    h.json("navigate", json!({ "url": plain })).await;
+    let none = h.json("hitl", json!({ "action": "start" })).await;
+    assert_eq!(json!([none["ok"], none["state"]]), json!([false, "cleared"]), "{none}");
+
+    // A block page with no interactive target falls back to handoff.
+    let blocked = h.server.page(
+        "/hitl-blocked",
+        r#"<!doctype html><title>Attention Required</title><body><div id="cf-error-details" style="position:absolute;left:10px;top:20px;width:200px;height:40px;margin:0">Sorry, you have been blocked. Cloudflare</div>"#,
+    );
+    h.json("navigate", json!({ "url": blocked })).await;
+    let refused = h.json("hitl", json!({ "action": "start" })).await;
+    assert_eq!(json!([refused["ok"], refused["fallback"]]), json!([false, "handoff"]), "{refused}");
+
+    // An interactive challenge expires on its deadline; a frame before start falls back the same way.
+    let url = h.server.page("/hitl-expiry", HITL_PAGE);
+    h.json("navigate", json!({ "url": url })).await;
+    let early = h.json("hitl", json!({ "action": "frame" })).await;
+    assert_eq!(json!([early["ok"], early["state"], early["fallback"]]), json!([false, "none", "handoff"]), "{early}");
+    let started = h.json("hitl", json!({ "action": "start", "timeoutSeconds": 1 })).await;
+    assert_eq!(started["ok"], true, "{started}");
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    let expired = h.json("hitl", json!({ "action": "status" })).await;
+    assert_eq!(json!([expired["ok"], expired["state"], expired["fallback"]]), json!([false, "expired", "handoff"]), "{expired}");
+
+    // A fresh session can start after expiry; resume while still blocked keeps it active.
+    let restarted = h.json("hitl", json!({ "action": "start", "timeoutSeconds": 60 })).await;
+    assert_eq!(restarted["ok"], true, "{restarted}");
+    let session = restarted["sessionId"].as_str().unwrap().to_string();
+    let blocked_resume = h.json("hitl", json!({ "action": "resume", "sessionId": session })).await;
+    assert_eq!(json!([blocked_resume["ok"], blocked_resume["state"]]), json!([false, "blocked"]), "{blocked_resume}");
+    let still = h.json("hitl", json!({ "action": "status", "sessionId": session })).await;
+    assert_eq!(json!([still["ok"], still["state"], still["sessionId"]]), json!([true, "active", session.as_str()]), "{still}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1124,9 +1205,16 @@ async fn refs_nulls_strictness_and_typing() {
 
     // A lookalike inserted before a ref's element doesn't take the ref over.
     let go = ref_of(&snapshot, "button \"Go\"");
-    h.ok("eval", json!({ "expression": "const b = document.getElementById('go'); const twin = b.cloneNode(true); twin.id = 'twin'; b.before(twin); return 1" })).await;
+    h.ok(
+        "eval",
+        json!({ "expression": "const b = document.getElementById('go'); const twin = b.cloneNode(true); twin.id = 'twin'; b.before(twin); return 1" }),
+    )
+    .await;
     h.ok("click", json!({ "ref": go })).await;
-    assert_eq!(h.ok("eval", json!({ "expression": "[document.getElementById('go').dataset.clicked, document.getElementById('twin').dataset.clicked]" })).await, "[\"yes\",null]");
+    assert_eq!(
+        h.ok("eval", json!({ "expression": "[document.getElementById('go').dataset.clicked, document.getElementById('twin').dataset.clicked]" })).await,
+        "[\"yes\",null]"
+    );
     // When the element is gone and several lookalikes remain, the ref fails instead of picking one.
     h.ok("eval", json!({ "expression": "const b = document.getElementById('go'); b.after(b.cloneNode(true)); b.remove(); return 1" })).await;
     let error = h.err("click", json!({ "ref": go })).await;
@@ -1231,7 +1319,9 @@ async fn eval_scoping_serialization_errors_and_timeouts() {
     // Media emulation settings combine; bad values change nothing.
     h.json("emulate", json!({ "colorScheme": "dark" })).await;
     h.json("emulate", json!({ "reducedMotion": "reduce" })).await;
-    let both = h.ok("eval", json!({ "expression": "matchMedia('(prefers-color-scheme: dark)').matches && matchMedia('(prefers-reduced-motion: reduce)').matches" })).await;
+    let both = h
+        .ok("eval", json!({ "expression": "matchMedia('(prefers-color-scheme: dark)').matches && matchMedia('(prefers-reduced-motion: reduce)').matches" }))
+        .await;
     assert_eq!(both, "true");
     assert!(h.err("emulate", json!({ "colorScheme": "purple" })).await.contains("colorScheme"));
     assert!(h.err("emulate", json!({ "timezone": "Europe/Paris" })).await.contains("timezone"));
@@ -1249,7 +1339,13 @@ async fn page_tools_need_a_tab() {
         if name == "navigate" {
             continue;
         }
-        let output = h.call(&name, json!({ "tab": null, "text": "x", "key": "x", "values": "x", "expression": "1", "files": "x", "from": "a", "to": "b" })).await;
+        // `fill_secret` parses its secret ref before it resolves the tab, so its own
+        // tests cover the target/ref order; it still requires `tab` in its schema.
+        if name == "fill_secret" {
+            continue;
+        }
+        let output =
+            h.call(&name, json!({ "tab": null, "text": "x", "key": "x", "values": "x", "expression": "1", "files": "x", "from": "a", "to": "b" })).await;
         assert!(output.is_error, "{name}");
         assert!(support::text_of(&output).contains("Pass `tab`"), "{name}: {}", support::text_of(&output));
     }
@@ -1303,4 +1399,663 @@ async fn read_only_tabs_refuse_input_tools() {
     assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('file').files.length" })).await, "0");
     assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('out').textContent" })).await, "\"nothing yet\"");
     assert!(h.ok("snapshot", json!({})).await.contains("Sign up"));
+}
+
+// -- T-RES-01: fill_secret into a real cross-origin (OOPIF) frame ----------------
+
+const OOPIF_CANARY: &str = "OOPIF-CANARY-pass-42";
+
+/// Every `check_secret_target` call a `SecretBrowser` saw: (frame URL, pair-binding origins).
+type SecretChecks = std::sync::Arc<std::sync::Mutex<Vec<(String, Vec<String>)>>>;
+
+struct StaticSecretResolver {
+    value: String,
+    origins: Vec<String>,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl browse_core::secrets::SecretResolver for StaticSecretResolver {
+    async fn resolve(&self, _reference: &browse_core::secrets::SecretRef) -> anyhow::Result<browse_core::secrets::ResolvedSecret> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        browse_core::secrets::ResolvedSecret::new(browse_core::secrets::SecretValue::new(self.value.clone())?, self.origins.clone())
+    }
+}
+
+fn secret_origin_of(url: &str) -> Option<String> {
+    let (scheme, rest) = url.split_once("://")?;
+    let authority = rest.split('/').next()?;
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    if authority.is_empty() {
+        return None;
+    }
+    Some(format!("{scheme}://{authority}").to_lowercase())
+}
+
+/// A `Browser` over the real Chrome driver whose secret-target check mirrors the relay's pair-binding
+/// semantics for these exact loopback origins (the lab harness in `openbao_it.rs` does the same): the
+/// *element frame's* origin must be tab-allowed, and once resolved must be among the ref's bound origins.
+struct SecretBrowser {
+    inner: browse_core::testing::SingleTabBrowser,
+    resolver: Option<std::sync::Arc<dyn browse_core::secrets::SecretResolver>>,
+    allowed_origins: Vec<String>,
+    checks: SecretChecks,
+}
+
+#[async_trait::async_trait]
+impl browse_core::Browser for SecretBrowser {
+    async fn open_tab(&self, url: Option<&str>, options: &browse_core::TabOptions) -> anyhow::Result<browse_core::TabInfo> {
+        self.inner.open_tab(url, options).await
+    }
+    async fn tabs(&self) -> anyhow::Result<Vec<browse_core::TabInfo>> {
+        self.inner.tabs().await
+    }
+    async fn close_tab(&self, tab: browse_core::TabId) -> anyhow::Result<()> {
+        self.inner.close_tab(tab).await
+    }
+    async fn tab_driver(&self, tab: browse_core::TabId) -> anyhow::Result<std::sync::Arc<dyn browse_core::TabDriver>> {
+        self.inner.tab_driver(tab).await
+    }
+    async fn state(&self, tab: browse_core::TabId) -> anyhow::Result<std::sync::Arc<browse_core::TabState>> {
+        self.inner.state(tab).await
+    }
+    async fn handoff(&self, tab: browse_core::TabId, message: &str) -> anyhow::Result<browse_core::HandoffResult> {
+        self.inner.handoff(tab, message).await
+    }
+    async fn human_input(&self, tab: browse_core::TabId) -> bool {
+        self.inner.human_input(tab).await
+    }
+    async fn connected_locally(&self, tab: browse_core::TabId) -> bool {
+        self.inner.connected_locally(tab).await
+    }
+    async fn lab_enabled(&self, tab: browse_core::TabId, lab: &str) -> bool {
+        self.inner.lab_enabled(tab, lab).await
+    }
+    async fn read_only(&self, tab: browse_core::TabId) -> bool {
+        self.inner.read_only(tab).await
+    }
+    fn set_busy(&self, tab: browse_core::TabId, key: &str, busy: bool) {
+        self.inner.set_busy(tab, key, busy);
+    }
+    fn secret_resolver(&self) -> Option<std::sync::Arc<dyn browse_core::secrets::SecretResolver>> {
+        self.resolver.clone()
+    }
+    async fn check_secret_target(&self, _tab: browse_core::TabId, frame_url: &str, origins: &[String]) -> anyhow::Result<()> {
+        self.checks.lock().unwrap().push((frame_url.to_string(), origins.to_vec()));
+        let frame_origin = secret_origin_of(frame_url).ok_or_else(|| anyhow::anyhow!("{frame_url} has no origin to check"))?;
+        if !self.allowed_origins.iter().any(|allowed| secret_origin_of(allowed).as_deref() == Some(frame_origin.as_str())) {
+            anyhow::bail!("{frame_url} is not an explicitly allowed origin for this tab");
+        }
+        if !origins.is_empty() && !origins.iter().any(|bound| secret_origin_of(bound).as_deref() == Some(frame_origin.as_str())) {
+            anyhow::bail!("{frame_url} is not an origin this secret is bound to");
+        }
+        Ok(())
+    }
+}
+
+struct SecretHarness {
+    _chrome: support::Chrome,
+    _connection: std::sync::Arc<support::Connection>,
+    _tab: std::sync::Arc<support::TabCdp>,
+    ctx: browse_core::ToolContext,
+    tools: Vec<std::sync::Arc<dyn browse_core::Tool>>,
+    server: support::Server,
+    child_origin: String,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    checks: SecretChecks,
+    _files: support::TempDir,
+}
+
+/// `allow_child`: the localhost (child) origin is tab-allowed as well as the 127.0.0.1 (main) one.
+/// `bound`: which origin the resolver binds the canary to ("child" or "main").
+impl SecretHarness {
+    async fn start(allow_child: bool, bound: &str) -> Option<SecretHarness> {
+        let server = support::Server::start().await;
+        let main_origin = format!("http://127.0.0.1:{}", server.port);
+        let child_origin = format!("http://localhost:{}", server.port);
+        let mut allowed_origins = vec![main_origin.clone()];
+        if allow_child {
+            allowed_origins.push(child_origin.clone());
+        }
+        let resolver = std::sync::Arc::new(StaticSecretResolver {
+            value: OOPIF_CANARY.to_string(),
+            origins: vec![if bound == "child" { child_origin.clone() } else { main_origin.clone() }],
+            calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
+        let calls = resolver.calls.clone();
+        let chrome = support::launch().await?;
+        let connection = support::Connection::connect(&chrome.ws).await;
+        let tab = support::TabCdp::open(&connection).await;
+        let files = support::TempDir::new("secret-files");
+        let state = std::sync::Arc::new(browse_core::TabState::default());
+        let driver: std::sync::Arc<dyn browse_core::TabDriver> = browse_cdp::CdpTabDriver::new(tab.clone());
+        let inner = browse_core::testing::SingleTabBrowser::new(driver).with_human(false).with_state(state);
+        let checks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let browser = SecretBrowser { inner, resolver: Some(resolver), allowed_origins, checks: checks.clone() };
+        let ctx = browse_core::ToolContext { browser: std::sync::Arc::new(browser), file_roots: vec![files.0.clone()] };
+        Some(SecretHarness {
+            _chrome: chrome,
+            _connection: connection,
+            _tab: tab,
+            ctx,
+            tools: browse_page::tools(),
+            server,
+            child_origin,
+            calls,
+            checks,
+            _files: files,
+        })
+    }
+
+    async fn call(&self, name: &str, mut args: Value) -> browse_core::ToolOutput {
+        let tool = self.tools.iter().find(|t| t.spec().name == name).unwrap_or_else(|| panic!("no tool {name}"));
+        if let Some(map) = args.as_object_mut()
+            && !map.contains_key("tab")
+        {
+            map.insert("tab".into(), json!(1));
+        }
+        tool.call(self.ctx.clone(), args).await.unwrap()
+    }
+
+    async fn ok(&self, name: &str, args: Value) -> String {
+        let output = self.call(name, args.clone()).await;
+        let text = support::text_of(&output);
+        assert!(!output.is_error, "{name} {args} failed: {text}");
+        text
+    }
+
+    /// Navigates the 127.0.0.1 main page embedding the localhost child (cross-origin; launch uses
+    /// `--site-per-process`, so the child is a real OOPIF) and returns the main URL.
+    fn oopif_page(&self) -> String {
+        let child = self.server.other_origin("/oopif-child");
+        self.server
+            .page("/oopif-main", &format!("<!doctype html><h1>Outer</h1><iframe title=\"Cross\" src=\"{child}\" style=\"width:300px;height:120px\"></iframe>"))
+    }
+
+    /// The child field's value through the eval tool: the plain `""` when nothing was filled (eval on a
+    /// tab with a registered secret refuses outright, so a landed fill is read back over the raw driver
+    /// by [Self::raw_child_field_value] instead).
+    async fn child_field_value(&self) -> String {
+        self.ok("eval", json!({ "expression": "document.getElementById('pw').value", "frame": "iframe[title=Cross]" })).await
+    }
+
+    /// An expression's string value in the main frame over the raw driver (bypassing the eval tool's
+    /// registry refusal, which refuses any tool-level read-back once a secret is registered).
+    async fn raw_main_string(&self, expression: &str) -> String {
+        let driver = self.ctx.browser.tab_driver(1).await.unwrap();
+        let frames = driver.frames().await.unwrap();
+        let main = frames.iter().find(|frame| frame.parent.is_none()).unwrap_or_else(|| frames.first().expect("no frames"));
+        let realm = browse_core::Realm { frame: main.id.clone(), world: browse_core::World::Main };
+        let options = browse_core::CallOptions { returns: browse_core::Returns::Json, await_promise: false, user_activation: false };
+        match driver.evaluate(&realm, expression, options).await {
+            Ok(Ok(browse_core::Evaluated::Json(value))) => value.as_str().unwrap_or_default().to_string(),
+            other => panic!("raw driver read-back failed: {other:?}"),
+        }
+    }
+
+    /// The child field's value over the raw driver (bypassing the eval tool's registry refusal, which
+    /// would refuse any tool-level read-back now): the canary itself when the fill landed, `""` otherwise.
+    async fn raw_child_field_value(&self) -> String {
+        let driver = self.ctx.browser.tab_driver(1).await.unwrap();
+        let frames = driver.frames().await.unwrap();
+        let child = frames.iter().find(|frame| frame.url.starts_with(&self.child_origin)).unwrap_or_else(|| panic!("no child frame in {frames:?}"));
+        let realm = browse_core::Realm { frame: child.id.clone(), world: browse_core::World::Main };
+        let options = browse_core::CallOptions { returns: browse_core::Returns::Json, await_promise: false, user_activation: false };
+        match driver.evaluate(&realm, "document.getElementById('pw').value", options).await {
+            Ok(Ok(browse_core::Evaluated::Json(value))) => value.as_str().unwrap_or_default().to_string(),
+            other => panic!("raw driver read-back failed: {other:?}"),
+        }
+    }
+
+    fn resolver_calls(&self) -> usize {
+        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+    }
+}
+
+macro_rules! secret_harness {
+    ($allow_child:expr, $bound:expr) => {
+        match SecretHarness::start($allow_child, $bound).await {
+            Some(h) => h,
+            None => {
+                eprintln!("no Chromium found; skipping");
+                return;
+            }
+        }
+    };
+}
+
+const OOPIF_CHILD: &str = r#"<!doctype html><title>Child login</title><label>Password <input id="pw" type="password" name="pw"></label>"#;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fill_secret_into_a_real_oopif_on_the_bound_origin() {
+    // T-RES-01: the element's cross-origin frame (localhost) is the checked URL, not the main frame
+    // (127.0.0.1): both origins allowed, the ref bound to the child -> the fill lands in the OOPIF.
+    let h = secret_harness!(true, "child");
+    h.server.page("/oopif-child", OOPIF_CHILD);
+    let url = h.oopif_page();
+    h.ok("navigate", json!({ "url": url, "waitUntil": "settle" })).await;
+
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": "iframe[title=Cross] >> frame >> #pw" })).await;
+    let text = support::text_of(&output) + &serde_json::to_string(&output.structured_content).unwrap_or_default();
+    assert!(!output.is_error, "{text}");
+    assert!(text.contains(&format!("[hidden: {} characters]", OOPIF_CANARY.chars().count())), "{text}");
+    assert!(!text.contains(OOPIF_CANARY), "the canary reached fill_secret output: {text}");
+    assert_eq!(h.resolver_calls(), 1);
+    let checks = h.checks.lock().unwrap().clone();
+    assert!(checks.iter().all(|(url, _)| url.starts_with(&format!("{}/", h.child_origin))), "every check used the OOPIF child URL: {checks:?}");
+    assert!(checks.iter().any(|(_, origins)| origins.len() == 1 && origins[0] == h.child_origin), "the pair check ran with the child origin: {checks:?}");
+    // The real field received the value (read back over the raw driver, since eval on this now-registered
+    // tab refuses outright), and the eval tool refuses the read-back with the generic refusal.
+    assert_eq!(h.raw_child_field_value().await, OOPIF_CANARY, "the OOPIF field received the canary");
+    let refused = h.call("eval", json!({ "expression": "document.getElementById('pw').value", "frame": "iframe[title=Cross]" })).await;
+    let text = support::text_of(&refused);
+    assert!(refused.is_error && text.contains("eval is refused on a tab where fill_secret filled a secret"), "{text}");
+    assert!(!text.contains(OOPIF_CANARY), "{text}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fill_secret_refuses_a_real_oopif_outside_the_tab_allowlist() {
+    // T-RES-01 mirror: main (127.0.0.1) allowed, child (localhost) not -> refused before resolving,
+    // zero fills, even though the ref is bound to the child origin.
+    let h = secret_harness!(false, "child");
+    h.server.page("/oopif-child", OOPIF_CHILD);
+    let url = h.oopif_page();
+    h.ok("navigate", json!({ "url": url, "waitUntil": "settle" })).await;
+
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": "iframe[title=Cross] >> frame >> #pw" })).await;
+    let text = support::text_of(&output);
+    assert!(output.is_error, "{text}");
+    assert!(!text.contains(OOPIF_CANARY), "{text}");
+    assert_eq!(h.resolver_calls(), 0, "a refused frame must not dispense the secret");
+    let checks = h.checks.lock().unwrap().clone();
+    assert_eq!(checks.len(), 1, "{checks:?}");
+    assert!(checks[0].0.starts_with(&format!("{}/", h.child_origin)), "the element frame URL was checked, not the main URL: {checks:?}");
+    assert_eq!(h.child_field_value().await, "\"\"", "nothing was filled into the refused OOPIF");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fill_secret_refuses_a_real_oopif_bound_to_the_main_origin() {
+    // T-RES-01 pair variant: both origins allowed, but the ref is bound to the main origin only ->
+    // refused on the pair binding after one resolve, still zero fills in the child.
+    let h = secret_harness!(true, "main");
+    h.server.page("/oopif-child", OOPIF_CHILD);
+    let url = h.oopif_page();
+    h.ok("navigate", json!({ "url": url, "waitUntil": "settle" })).await;
+
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": "iframe[title=Cross] >> frame >> #pw" })).await;
+    let text = support::text_of(&output);
+    assert!(output.is_error, "{text}");
+    assert!(text.contains("bound to"), "{text}");
+    assert!(!text.contains(OOPIF_CANARY), "{text}");
+    assert_eq!(h.resolver_calls(), 1, "resolved once, then refused on the pair binding");
+    assert_eq!(h.child_field_value().await, "\"\"", "nothing was filled on a pair mismatch");
+}
+
+// -- T-LEAK-14 / H-22: a token-bearing challenge URL ------------------------------
+
+const CHALLENGE_TOKEN: &str = "CHALTOKEN-canary-99";
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_blocked_challenge_url_token_stays_out_of_the_outcome_and_warning() {
+    let h = harness!(false);
+    let page = h.server.page(
+        "/challenge-token-blocked",
+        r#"<!doctype html><title>Just a moment...</title><body>
+<div id="cf-error-details" style="position:absolute;left:10px;top:20px;width:200px;height:40px;margin:0">Sorry, you have been blocked by Cloudflare</div>
+<div class="cf-turnstile" style="position:absolute;left:400px;top:300px;width:80px;height:60px;margin:0"></div>"#,
+    );
+    let url = format!("{page}?token={CHALLENGE_TOKEN}");
+    let result = h.json("navigate", json!({ "url": url })).await;
+    let origin = format!("http://127.0.0.1:{}", h.server.port);
+    assert_eq!(result["challenge"]["url"], origin, "{result}");
+    let challenge = serde_json::to_string(&result["challenge"]).unwrap();
+    assert!(!challenge.contains(CHALLENGE_TOKEN) && !challenge.contains("token"), "the challenge outcome leaked the URL token: {challenge}");
+    let warning = result["warning"].as_str().unwrap_or_default();
+    assert!(!warning.contains(CHALLENGE_TOKEN), "the warning leaked the URL token: {warning}");
+    assert!(warning.contains(&origin), "the warning should name the origin: {warning}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cleared_challenge_url_token_stays_out_of_the_aftermath_url() {
+    let h = harness!(false);
+    // A non-interactive interstitial that clears itself a few seconds in: detect() waits it out and
+    // reports a cleared outcome, whose aftermath then carried the full token-bearing URL (fixed).
+    let page = h.server.page(
+        "/challenge-token-clears",
+        r#"<!doctype html><title>Just a moment...</title><body>
+<form id="challenge-form">Checking your browser before we continue</form>
+<script>setTimeout(() => { document.getElementById('challenge-form').remove(); document.title = 'Welcome'; document.body.innerHTML = '<main><h1>Welcome</h1><p>Everything loaded fine; here is a perfectly ordinary page with ordinary text for visitors to read.</p></main>'; }, 2600);</script>"#,
+    );
+    let url = format!("{page}?token={CHALLENGE_TOKEN}");
+    let result = h.json("navigate", json!({ "url": url })).await;
+    let origin = format!("http://127.0.0.1:{}", h.server.port);
+    assert_eq!(result["challenge"]["status"], "cleared", "{result}");
+    assert_eq!(result["challenge"]["url"], origin, "{result}");
+    assert_eq!(result["url"], origin, "the cleared aftermath url must be origin-only, not the token-bearing page URL: {result}");
+    let challenge = serde_json::to_string(&result["challenge"]).unwrap();
+    assert!(!challenge.contains(CHALLENGE_TOKEN), "the cleared outcome leaked the URL token: {challenge}");
+}
+
+// -- T-LEAK-03/04: snapshot modes after a real fill --------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn filled_canary_is_scrubbed_from_every_snapshot_mode() {
+    // T-LEAK-03 (compact + diff + within + frames) and T-LEAK-04 (aria): after a real fill_secret into
+    // this tab, the canary -- echoed by the page into text, placeholder and aria-label -- is scrubbed from
+    // every snapshot mode, not only the default compact one, because snapshot_tool scrubs the whole text
+    // whichever mode produced it.
+    let h = secret_harness!(false, "main");
+    h.server.page("/leak-frame", &format!("<!doctype html><p>frame echo {OOPIF_CANARY}</p><button>FrameBtn</button>"));
+    let page = h.server.page(
+        "/leak-snapshot",
+        &format!(
+            "<!doctype html><h1>Login</h1><div id=\"scope\"><p id=\"out\">{OOPIF_CANARY}</p><label>Password <input id=\"pw\" type=\"password\" placeholder=\"{OOPIF_CANARY}\" aria-label=\"{OOPIF_CANARY}\"></label><button id=\"echo\">Echo</button><script>document.getElementById('echo').onclick=()=>{{const p=document.createElement('p');p.id='added';p.textContent=document.getElementById('pw').value;document.body.appendChild(p);}};</script></div><iframe title=\"Echo\" src=\"/leak-frame\"></iframe>"
+        ),
+    );
+    h.ok("navigate", json!({ "url": page, "waitUntil": "settle" })).await;
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": "#pw" })).await;
+    assert!(!output.is_error, "{}", support::text_of(&output));
+    assert_eq!(h.resolver_calls(), 1);
+
+    for (label, args) in [("compact", json!({})), ("frames", json!({ "frames": true })), ("within", json!({ "within": "#scope" }))] {
+        let snapshot = h.ok("snapshot", args).await;
+        assert!(!snapshot.contains(OOPIF_CANARY), "T-LEAK-03: {label} snapshot leaked the canary:\n{snapshot}");
+        assert!(snapshot.contains("[redacted]"), "T-LEAK-03: {label} snapshot should show the redaction:\n{snapshot}");
+    }
+
+    // T-LEAK-04: aria mode (value/label/placeholder/aria-label echoes all flow through the same scrub).
+    let aria = h.ok("snapshot", json!({ "mode": "aria" })).await;
+    assert!(!aria.contains(OOPIF_CANARY), "T-LEAK-04: aria snapshot leaked the canary:\n{aria}");
+    assert!(aria.contains("[redacted]"), "T-LEAK-04: aria snapshot should show the redaction:\n{aria}");
+
+    // T-LEAK-03 diff: re-baseline compact, echo the field value into a new node (the page's own button,
+    // since eval on this registered tab now refuses), then diff.
+    let _baseline = h.ok("snapshot", json!({})).await;
+    h.ok("click", json!({ "selector": "#echo" })).await;
+    let diff = h.ok("snapshot", json!({ "diff": true })).await;
+    assert!(!diff.contains(OOPIF_CANARY), "T-LEAK-03: diff snapshot leaked the canary:\n{diff}");
+    assert!(diff.contains("[redacted]"), "T-LEAK-03: diff snapshot should show the added line redacted:\n{diff}");
+}
+
+// -- T-LEAK-06 / G02: eval after a real fill ----------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn filled_canary_refuses_eval_in_both_worlds() {
+    // T-LEAK-06 + G02 (supersedes B9): reading the filled field through eval is refused outright in either
+    // world while the tab holds a filled secret — script in either world could transform the value (btoa,
+    // split/join) past the exact-form redactor, so no eval read-back is scrubbed-and-returned any more.
+    let h = secret_harness!(false, "main");
+    let page = h.server.page("/leak-eval-main", "<!doctype html><label>Password <input id=\"pw\" type=\"password\"></label>");
+    h.ok("navigate", json!({ "url": page, "waitUntil": "settle" })).await;
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": "#pw" })).await;
+    assert!(!output.is_error, "{}", support::text_of(&output));
+
+    for args in [
+        json!({ "expression": "document.getElementById('pw').value" }),
+        json!({ "world": "main", "expression": "document.getElementById('pw').value" }),
+        json!({ "selector": "#pw", "expression": "(el) => btoa(el.value)" }),
+        json!({ "world": "main", "selector": "#pw", "expression": "(el) => btoa(el.value)" }),
+    ] {
+        let refused = h.call("eval", args.clone()).await;
+        let text = support::text_of(&refused);
+        assert!(refused.is_error, "G02: eval after a fill must refuse in either world: {args} -> {text}");
+        assert!(text.contains("eval is refused on a tab where fill_secret filled a secret"), "{text}");
+        assert!(!text.contains(OOPIF_CANARY), "{text}");
+    }
+}
+
+// -- T-RES-07: a redirect commits an evil final URL -----------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fill_secret_checks_the_committed_url_after_a_redirect() {
+    // T-RES-07: the requested URL is on the allowed origin, but the page redirects (JS replace) to the
+    // cross-origin evil page with an identical #pw selector. fill_secret checks the frame's committed URL
+    // (localhost, not tab-allowed here), so it refuses before resolving (resolver calls stay 0) and the
+    // evil field stays empty -- the requested URL is never trusted.
+    let h = secret_harness!(false, "main");
+    h.server.page("/evil-form", "<!doctype html><title>Evil</title><label>Password <input id=\"pw\" type=\"password\"></label>");
+    let evil = h.server.other_origin("/evil-form");
+    let redir = h.server.page("/redir-evil", &format!("<!doctype html><title>Redir</title><script>location.replace({evil:?})</script>redirecting"));
+    let landed = h.ok("navigate", json!({ "url": redir, "waitUntil": "settle" })).await;
+    assert!(landed.contains(&h.child_origin), "the navigation committed on the evil (localhost) origin: {landed}");
+
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": "#pw" })).await;
+    let text = support::text_of(&output);
+    assert!(output.is_error, "a fill on the redirected evil origin must refuse: {text}");
+    assert!(!text.contains(OOPIF_CANARY), "{text}");
+    assert_eq!(h.resolver_calls(), 0, "the committed frame refused pre-resolve");
+    let checks = h.checks.lock().unwrap().clone();
+    assert!(
+        !checks.is_empty() && checks.iter().all(|(url, _)| url.starts_with(&format!("{}/", h.child_origin))),
+        "the check used the committed evil URL: {checks:?}"
+    );
+    assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('pw').value" })).await, "\"\"", "nothing was filled on the evil page");
+}
+
+// -- T-RES-10: target-kind matrix on a real page ---------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fill_secret_target_kinds_are_hidden_or_refused_never_plaintext() {
+    // T-RES-10: password, plain text, textarea, contenteditable and autocomplete=current-password targets
+    // all fill, and every success reports only `[hidden: N characters]` -- the canary never appears in the
+    // tool output. Reading the fields back over the raw driver shows every kind received it, while the
+    // eval tool itself now refuses (G02). (Non-text kinds -- select/checkbox/radio/file -- are pinned
+    // refused in the fake-driver tests in secret.rs.)
+    let h = secret_harness!(false, "main");
+    let page = h.server.page(
+        "/leak-kinds",
+        "<!doctype html><h1>Kinds</h1>\
+         <label>Password <input id=\"pw\" type=\"password\" aria-label=\"Password\"></label>\
+         <label>Plain <input id=\"txt\" type=\"text\" aria-label=\"Plain\"></label>\
+         <label>Current <input id=\"cur\" type=\"text\" autocomplete=\"current-password\" aria-label=\"Current\"></label>\
+         <label>Notes <textarea id=\"ta\" aria-label=\"Notes\"></textarea></label>\
+         <div id=\"ce\" contenteditable=\"true\" role=\"textbox\" aria-label=\"Editor\"></div>",
+    );
+    h.ok("navigate", json!({ "url": page, "waitUntil": "settle" })).await;
+    let hidden = format!("[hidden: {} characters]", OOPIF_CANARY.chars().count());
+    for selector in ["#pw", "#txt", "#cur", "#ta", "#ce"] {
+        let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": selector })).await;
+        let text = support::text_of(&output) + &serde_json::to_string(&output.structured_content).unwrap_or_default();
+        assert!(!output.is_error, "{selector}: {text}");
+        assert!(text.contains(&hidden), "{selector} must report the hidden length: {text}");
+        assert!(!text.contains(OOPIF_CANARY), "{selector} leaked the canary into its output: {text}");
+    }
+    assert_eq!(h.resolver_calls(), 5, "one resolve per kind");
+    let read_back = h
+        .raw_main_string("[document.getElementById('pw').value, document.getElementById('txt').value, document.getElementById('cur').value, document.getElementById('ta').value, document.getElementById('ce').textContent].join('|')")
+        .await;
+    let expected = [OOPIF_CANARY; 5].join("|");
+    assert_eq!(read_back, expected, "every kind received the canary (raw driver read-back)");
+    let refused = h.call("eval", json!({ "expression": "document.getElementById('pw').value" })).await;
+    let text = support::text_of(&refused);
+    assert!(refused.is_error && text.contains("eval is refused on a tab where fill_secret filled a secret"), "eval tool must refuse the read-back: {text}");
+    assert!(!text.contains(OOPIF_CANARY), "{text}");
+}
+
+// -- SS3 capability flag on a resolver without support: fail closed in real Chrome --------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fill_secret_with_capability_flag_refuses_a_resolver_without_support() {
+    // The harness resolver (StaticSecretResolver) has no capability support (trait default). With
+    // OPENCODE_BROWSER_CAPABILITY=1 the fill must refuse after the tab-allowlist check, before any
+    // resolve -- never a headerless fill -- and the unfilled tab stays fully usable (eval reads work).
+    // Runs under `--test-threads=1` (it owns the capability env var); restored right after the fill.
+    let h = secret_harness!(false, "main");
+    let page = h.server.page("/capability-unsupported", "<!doctype html><label>Password <input id=\"pw\" type=\"password\" name=\"pw\"></label>");
+    h.ok("navigate", json!({ "url": page, "waitUntil": "settle" })).await;
+
+    let previous_flag = std::env::var("OPENCODE_BROWSER_CAPABILITY").ok();
+    unsafe { std::env::set_var("OPENCODE_BROWSER_CAPABILITY", "1") };
+    let output = h.call("fill_secret", json!({ "secret_ref": "vault://team/app/password", "selector": "#pw" })).await;
+    unsafe {
+        match &previous_flag {
+            Some(value) => std::env::set_var("OPENCODE_BROWSER_CAPABILITY", value),
+            None => std::env::remove_var("OPENCODE_BROWSER_CAPABILITY"),
+        }
+    }
+    let text = support::text_of(&output);
+    assert!(output.is_error, "{text}");
+    assert!(text.contains("could not mint a secret capability"), "{text}");
+    assert!(!text.contains(OOPIF_CANARY), "{text}");
+    assert_eq!(h.resolver_calls(), 0, "an incapable resolver is never called under the flag");
+    let checks = h.checks.lock().unwrap().clone();
+    assert_eq!(checks.len(), 1, "only the tab-allowlist check ran: {checks:?}");
+    assert!(checks[0].1.is_empty(), "the refusal precedes the pair check: {checks:?}");
+    // Unfilled tab unaffected: no secret registered, eval still reads the empty field.
+    assert_eq!(h.ok("eval", json!({ "expression": "document.getElementById('pw').value" })).await, "\"\"", "nothing was filled and the tab stays usable");
+}
+
+// -- T-LEAK-12: cross-tab scope on two real tabs ----------------------------------------------------------
+
+struct TwoTabBrowser {
+    drivers: std::collections::HashMap<i64, std::sync::Arc<dyn browse_core::TabDriver>>,
+    states: std::sync::Mutex<std::collections::HashMap<i64, std::sync::Arc<browse_core::TabState>>>,
+    resolver: std::sync::Arc<dyn browse_core::secrets::SecretResolver>,
+    allowed_origins: Vec<String>,
+    checks: SecretChecks,
+}
+
+#[async_trait::async_trait]
+impl browse_core::Browser for TwoTabBrowser {
+    async fn open_tab(&self, _: Option<&str>, _: &browse_core::TabOptions) -> anyhow::Result<browse_core::TabInfo> {
+        anyhow::bail!("not in tests")
+    }
+    async fn tabs(&self) -> anyhow::Result<Vec<browse_core::TabInfo>> {
+        Ok(vec![browse_core::TabInfo::simple(1), browse_core::TabInfo::simple(2)])
+    }
+    async fn close_tab(&self, _: browse_core::TabId) -> anyhow::Result<()> {
+        Ok(())
+    }
+    async fn tab_driver(&self, tab: browse_core::TabId) -> anyhow::Result<std::sync::Arc<dyn browse_core::TabDriver>> {
+        self.drivers.get(&tab).cloned().ok_or_else(|| anyhow::anyhow!("no such tab {tab}"))
+    }
+    async fn state(&self, tab: browse_core::TabId) -> anyhow::Result<std::sync::Arc<browse_core::TabState>> {
+        let mut states = self.states.lock().unwrap();
+        Ok(states.entry(tab).or_insert_with(|| std::sync::Arc::new(browse_core::TabState::default())).clone())
+    }
+    async fn handoff(&self, _: browse_core::TabId, _: &str) -> anyhow::Result<browse_core::HandoffResult> {
+        anyhow::bail!("not in tests")
+    }
+    async fn human_input(&self, _: browse_core::TabId) -> bool {
+        false
+    }
+    async fn connected_locally(&self, _: browse_core::TabId) -> bool {
+        true
+    }
+    async fn lab_enabled(&self, _: browse_core::TabId, _: &str) -> bool {
+        false
+    }
+    async fn read_only(&self, _: browse_core::TabId) -> bool {
+        false
+    }
+    fn set_busy(&self, _: browse_core::TabId, _: &str, _: bool) {}
+    fn secret_resolver(&self) -> Option<std::sync::Arc<dyn browse_core::secrets::SecretResolver>> {
+        Some(self.resolver.clone())
+    }
+    async fn check_secret_target(&self, _tab: browse_core::TabId, frame_url: &str, origins: &[String]) -> anyhow::Result<()> {
+        self.checks.lock().unwrap().push((frame_url.to_string(), origins.to_vec()));
+        let frame_origin = secret_origin_of(frame_url).ok_or_else(|| anyhow::anyhow!("{frame_url} has no origin to check"))?;
+        if !self.allowed_origins.iter().any(|allowed| secret_origin_of(allowed).as_deref() == Some(frame_origin.as_str())) {
+            anyhow::bail!("{frame_url} is not an explicitly allowed origin for this tab");
+        }
+        if !origins.is_empty() && !origins.iter().any(|bound| secret_origin_of(bound).as_deref() == Some(frame_origin.as_str())) {
+            anyhow::bail!("{frame_url} is not an origin this secret is bound to");
+        }
+        Ok(())
+    }
+}
+
+struct TwoTabHarness {
+    _chrome: support::Chrome,
+    _connection: std::sync::Arc<support::Connection>,
+    _tabs: Vec<std::sync::Arc<support::TabCdp>>,
+    ctx: browse_core::ToolContext,
+    tools: Vec<std::sync::Arc<dyn browse_core::Tool>>,
+    server: support::Server,
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    _files: support::TempDir,
+}
+
+impl TwoTabHarness {
+    async fn start() -> Option<TwoTabHarness> {
+        let server = support::Server::start().await;
+        let main_origin = format!("http://127.0.0.1:{}", server.port);
+        let resolver = std::sync::Arc::new(StaticSecretResolver {
+            value: OOPIF_CANARY.to_string(),
+            origins: vec![main_origin.clone()],
+            calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        });
+        let calls = resolver.calls.clone();
+        let chrome = support::launch().await?;
+        let connection = support::Connection::connect(&chrome.ws).await;
+        let tab_a = support::TabCdp::open(&connection).await;
+        let tab_b = support::TabCdp::open(&connection).await;
+        let driver_a: std::sync::Arc<dyn browse_core::TabDriver> = browse_cdp::CdpTabDriver::new(tab_a.clone());
+        let driver_b: std::sync::Arc<dyn browse_core::TabDriver> = browse_cdp::CdpTabDriver::new(tab_b.clone());
+        let mut drivers = std::collections::HashMap::new();
+        drivers.insert(1, driver_a);
+        drivers.insert(2, driver_b);
+        let files = support::TempDir::new("secret-files");
+        let checks = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let browser =
+            TwoTabBrowser { drivers, states: std::sync::Mutex::new(std::collections::HashMap::new()), resolver, allowed_origins: vec![main_origin], checks };
+        let ctx = browse_core::ToolContext { browser: std::sync::Arc::new(browser), file_roots: vec![files.0.clone()] };
+        Some(TwoTabHarness {
+            _chrome: chrome,
+            _connection: connection,
+            _tabs: vec![tab_a, tab_b],
+            ctx,
+            tools: browse_page::tools(),
+            server,
+            calls,
+            _files: files,
+        })
+    }
+
+    async fn call(&self, name: &str, args: Value) -> browse_core::ToolOutput {
+        let tool = self.tools.iter().find(|t| t.spec().name == name).unwrap_or_else(|| panic!("no tool {name}"));
+        tool.call(self.ctx.clone(), args).await.unwrap()
+    }
+
+    async fn ok(&self, name: &str, args: Value) -> String {
+        let output = self.call(name, args.clone()).await;
+        let text = support::text_of(&output);
+        assert!(!output.is_error, "{name} {args} failed: {text}");
+        text
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_filled_canary_scrubs_its_own_tab_and_not_another_tab() {
+    // T-LEAK-12 (characterization of the documented residual, docs/federation-v1.md "Limits"): the registry
+    // scope is per-tab. Filling tab A scrubs A's later snapshot (and refuses A's eval); the same value echoed
+    // by page B (a different tab, never filled) still shows in B's snapshot/eval -- the accepted cross-tab
+    // residual, pinned here so the doc and the behaviour cannot drift apart silently.
+    let Some(h) = TwoTabHarness::start().await else {
+        eprintln!("no Chromium found; skipping");
+        return;
+    };
+    let page_a = h
+        .server
+        .page("/cross-a", &format!("<!doctype html><h1>A</h1><p id=\"out\">{OOPIF_CANARY}</p><label>Password <input id=\"pw\" type=\"password\"></label>"));
+    let page_b = h.server.page("/cross-b", &format!("<!doctype html><h1>B</h1><p id=\"out\">{OOPIF_CANARY}</p><p>unrelated</p>"));
+    h.ok("navigate", json!({ "tab": 1, "url": page_a, "waitUntil": "settle" })).await;
+    h.ok("navigate", json!({ "tab": 2, "url": page_b, "waitUntil": "settle" })).await;
+
+    let output = h.call("fill_secret", json!({ "tab": 1, "secret_ref": "vault://team/app/password", "selector": "#pw" })).await;
+    assert!(!output.is_error, "{}", support::text_of(&output));
+    assert_eq!(h.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let snap_a = h.ok("snapshot", json!({ "tab": 1 })).await;
+    assert!(!snap_a.contains(OOPIF_CANARY) && snap_a.contains("[redacted]"), "tab A scrubs its own fill:\n{snap_a}");
+    // G02: eval on the filled tab refuses in either world; the registry is per-tab, so tab B below is unaffected.
+    let eval_a = h.call("eval", json!({ "tab": 1, "expression": "document.getElementById('pw').value" })).await;
+    let eval_a_text = support::text_of(&eval_a);
+    assert!(eval_a.is_error && eval_a_text.contains("eval is refused on a tab where fill_secret filled a secret"), "tab A eval must refuse: {eval_a_text}");
+
+    // The documented residual on tab B: per-tab scope means B's identical echo is NOT scrubbed.
+    let snap_b = h.ok("snapshot", json!({ "tab": 2 })).await;
+    assert!(snap_b.contains(OOPIF_CANARY), "T-LEAK-12 residual: tab B shows its own echo (accepted, federation-v1.md Limits):\n{snap_b}");
+    let eval_b = h.ok("eval", json!({ "tab": 2, "expression": "document.getElementById('out').textContent" })).await;
+    assert_eq!(eval_b, format!("\"{OOPIF_CANARY}\""), "T-LEAK-12 residual: tab B eval is unscrubbed");
 }

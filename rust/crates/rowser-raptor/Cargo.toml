@@ -1,0 +1,17 @@
+[package]
+name = "rowser-raptor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Per-Raptor actor: bounded commands, cancellable tasks and observable state"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

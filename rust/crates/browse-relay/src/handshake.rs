@@ -10,6 +10,7 @@
 use std::collections::HashSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
@@ -23,16 +24,38 @@ use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
 
 use crate::link::{Link, LinkInfo};
 use crate::pairing::{self, Transcript};
+use crate::protocol::str_field;
 use crate::protocol::{self, EVENT_METHODS, EXTENSION_PROTOCOL_VERSION, MIN_EXTENSION_PROTOCOL_VERSION};
 use crate::relay::Relay;
 use crate::rlog;
-use browse_core::rand::{b64url, random_bytes};
-use crate::protocol::str_field;
 use crate::secrets::secrets_equal;
+use browse_core::rand::{b64url, random_bytes};
 
 pub const MAX_PRE_AUTH_BYTES: usize = 64 * 1024;
 pub const PRE_AUTH_TIMEOUT: Duration = Duration::from_secs(10);
 pub const UNPAIRED_PRESENCE_TTL: Duration = Duration::from_secs(10 * 60);
+/// Bounds messages queued for the extension socket writer. Fire-and-forget sends drop past this (counted in
+/// `dropped_outbound`); commands waiting for a reply apply backpressure in `Link::call` instead.
+pub const OUTBOUND_CHANNEL_CAP: usize = 256;
+
+/// What a drop-not-block outbound offer did.
+#[derive(Debug, PartialEq, Eq)]
+enum Offer {
+    Sent,
+    Dropped,
+    Closed,
+}
+
+fn offer(out: &mpsc::Sender<Message>, message: Message, dropped_outbound: &AtomicU64) -> Offer {
+    match out.try_send(message) {
+        Ok(()) => Offer::Sent,
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            dropped_outbound.fetch_add(1, Ordering::SeqCst);
+            Offer::Dropped
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => Offer::Closed,
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -74,12 +97,13 @@ struct Handshake {
     peer: SocketAddr,
     origin: Option<String>,
     challenge: Option<Challenge>,
-    out: mpsc::UnboundedSender<Message>,
+    out: mpsc::Sender<Message>,
+    dropped_outbound: Arc<AtomicU64>,
 }
 
 impl Handshake {
     fn send(&self, value: Value) {
-        let _ = self.out.send(Message::Text(value.to_string().into()));
+        let _ = offer(&self.out, Message::Text(value.to_string().into()), &self.dropped_outbound);
     }
 
     fn refused(&self) {
@@ -205,7 +229,13 @@ impl Handshake {
             Mode::Code | Mode::Legacy => {
                 let extension_key = str_field(pairing, "ecdh").unwrap_or("").to_string();
                 let Some(exchange) = pairing::ecdh_exchange(&extension_key) else { return close(4002, "Invalid pairing key") };
-                let transcript = Transcript { port, extension_nonce: extension_nonce.clone(), relay_nonce: relay_nonce.clone(), extension_key, relay_key: exchange.public_key.clone() };
+                let transcript = Transcript {
+                    port,
+                    extension_nonce: extension_nonce.clone(),
+                    relay_nonce: relay_nonce.clone(),
+                    extension_key,
+                    relay_key: exchange.public_key.clone(),
+                };
                 if mode == Mode::Code {
                     self.send(json!({ "method": "auth.challenge", "params": { "nonce": relay_nonce, "ecdh": exchange.public_key, "protocol": protocol } }));
                     challenge.code = Some((exchange.secret, transcript));
@@ -246,11 +276,15 @@ impl Handshake {
             self.refused();
             let exhausted = pairing::record_pairing_failure(&paths);
             rlog!("extension.rejected", reason = "wrong pairing code", exhausted = exhausted, profile = self.profile_name());
-            return close(4006, if exhausted { "Too many wrong codes: run `pair` for a new one" } else { "Pairing failed: that code is wrong, used or expired" });
+            return close(
+                4006,
+                if exhausted { "Too many wrong codes: run `pair` for a new one" } else { "Pairing failed: that code is wrong, used or expired" },
+            );
         };
         let receipt = pairing::consume_pairing_code(&paths, &code_key);
         let challenge = self.challenge.as_mut().expect("still pending");
-        let token = pairing::issue_browser_token(&paths, &challenge.key, None, receipt).map_err(|e| Closing(1011, format!("Could not store the token: {e}")))?;
+        let token =
+            pairing::issue_browser_token(&paths, &challenge.key, None, receipt).map_err(|e| Closing(1011, format!("Could not store the token: {e}")))?;
         rlog!("extension.paired", profile = str_field(&challenge.hello["params"], "profileName"));
         let wrapped = pairing::wrap_token(&session, &token);
         let proof = pairing::session_proof(&session, "relay");
@@ -327,7 +361,8 @@ where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
     let (mut sink, mut stream) = ws.split();
-    let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
+    let (out, mut outgoing) = mpsc::channel::<Message>(OUTBOUND_CHANNEL_CAP);
+    let dropped_outbound = Arc::new(AtomicU64::new(0));
     let writer = tokio::spawn(async move {
         while let Some(message) = outgoing.recv().await {
             let closing = matches!(message, Message::Close(_));
@@ -338,7 +373,7 @@ where
         let _ = sink.close().await;
     });
     let mut lookup = Some(tokio::spawn(computer_name(peer)));
-    let mut handshake = Handshake { relay: relay.clone(), peer, origin, challenge: None, out: out.clone() };
+    let mut handshake = Handshake { relay: relay.clone(), peer, origin, challenge: None, out: out.clone(), dropped_outbound: dropped_outbound.clone() };
     let mut link: Option<Arc<Link>> = None;
     let deadline = tokio::time::sleep(PRE_AUTH_TIMEOUT);
     tokio::pin!(deadline);
@@ -351,11 +386,11 @@ where
             next = stream.next() => next,
             _ = &mut deadline, if link.is_none() => {
                 rlog!("extension.rejected", reason = "handshake timeout");
-                let _ = out.send(close_frame(1008, "Handshake timed out"));
+                let _ = offer(&out, close_frame(1008, "Handshake timed out"), &dropped_outbound);
                 break;
             }
             _ = &mut stopped => {
-                let _ = out.send(close_frame(1001, "Relay closed"));
+                let _ = offer(&out, close_frame(1001, "Relay closed"), &dropped_outbound);
                 break;
             }
             _ = async { link.as_ref().expect("checked").closing.notified().await }, if link.is_some() => {
@@ -372,11 +407,11 @@ where
                 }
                 if text.len() > MAX_PRE_AUTH_BYTES {
                     rlog!("extension.rejected", reason = "message too large before pairing", bytes = text.len());
-                    let _ = out.send(close_frame(1009, "Message too large before pairing"));
+                    let _ = offer(&out, close_frame(1009, "Message too large before pairing"), &dropped_outbound);
                     break;
                 }
                 let Ok(message) = serde_json::from_str::<Value>(&text) else {
-                    let _ = out.send(close_frame(4002, "Extension hello required"));
+                    let _ = offer(&out, close_frame(4002, "Extension hello required"), &dropped_outbound);
                     break;
                 };
                 match handshake.step(message) {
@@ -398,7 +433,7 @@ where
                         relay.browsers_changed();
                     }
                     Err(Closing(code, reason)) => {
-                        let _ = out.send(close_frame(code, &reason));
+                        let _ = offer(&out, close_frame(code, &reason), &dropped_outbound);
                         break;
                     }
                 }
@@ -406,7 +441,7 @@ where
             Message::Binary(bytes) => {
                 if link.is_none() {
                     let reason = if bytes.len() > MAX_PRE_AUTH_BYTES { (1009, "Message too large before pairing") } else { (4002, "Extension hello required") };
-                    let _ = out.send(close_frame(reason.0, reason.1));
+                    let _ = offer(&out, close_frame(reason.0, reason.1), &dropped_outbound);
                     break;
                 }
             }
@@ -425,7 +460,7 @@ where
     if let Some(link) = link {
         relay.link_closed(&link, &close_reason);
     }
-    let _ = out.send(close_frame(1000, ""));
+    let _ = offer(&out, close_frame(1000, ""), &dropped_outbound);
     drop(handshake);
     drop(out);
     let mut writer = writer;
@@ -550,10 +585,39 @@ fn close_frame(code: u16, reason: &str) -> Message {
 
 #[cfg(test)]
 mod tests {
-    use super::{local_profile, profile_label};
+    use super::{Offer, local_profile, offer, profile_label};
     use crate::paths::Paths;
     use serde_json::{Value, json};
     use std::sync::Arc;
+
+    #[test]
+    fn outbound_offer_drops_when_full_counts_and_preserves_order() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let dropped = AtomicU64::new(0);
+        let (out, mut outgoing) = tokio::sync::mpsc::channel::<Message>(2);
+        let text = |n: u32| Message::Text(n.to_string().into());
+        assert_eq!(offer(&out, text(1), &dropped), Offer::Sent);
+        assert_eq!(offer(&out, text(2), &dropped), Offer::Sent);
+        assert_eq!(offer(&out, text(3), &dropped), Offer::Dropped);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        assert_eq!(outgoing.try_recv().unwrap(), text(1));
+        assert_eq!(outgoing.try_recv().unwrap(), text(2));
+        assert_eq!(offer(&out, text(3), &dropped), Offer::Sent, "a drained queue accepts again");
+    }
+
+    #[test]
+    fn outbound_offer_reports_closed_after_cleanup() {
+        use std::sync::atomic::AtomicU64;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let (out, outgoing) = tokio::sync::mpsc::channel::<Message>(1);
+        drop(outgoing);
+        let dropped = AtomicU64::new(0);
+        assert_eq!(offer(&out, Message::Ping(Vec::new().into()), &dropped), Offer::Closed);
+        assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), 0, "closed is not a full-queue drop");
+    }
 
     #[tokio::test]
     async fn only_a_local_unnamed_hello_with_the_lab_on_is_named_after_its_profile() {

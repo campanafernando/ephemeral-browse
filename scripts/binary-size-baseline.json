@@ -1,0 +1,4 @@
+{
+  "note": "Release binary sizes in bytes per build target (V1-BACKLOG B5), measured by scripts/binary-size.ts. A target without an entry is only recorded; sizes from different targets (host, zigbuild, other platforms) are never compared. Record one with: bun scripts/binary-size.ts --target <target> --binary <file> --update",
+  "targets": {}
+}

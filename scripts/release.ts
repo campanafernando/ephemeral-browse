@@ -1,11 +1,12 @@
-// Starts a stable release in GitHub Actions; nothing is built, tagged or published from this machine.
-//   bun run release --draft [notes.md]                writes release notes drafted from the commits on origin/dev since
-//                                                     the last v* tag (default release-notes.md), to rewrite for users
+// Dispatches the Release workflow in GitHub Actions; nothing is built, tagged or published from this machine.
+//   bun run release --draft [notes.md]  writes release notes drafted from the commits since the last v* tag
+//                                       (default release-notes.md), to rewrite for users
+//   bun run release check              gh workflow run release.yml -f bump=check: validates the release artifacts
+//                                       (.github/workflows/release.yml; this tree has no publish pipeline)
 //   bun run release <patch|minor|major|1.2.3> notes.md
-//                                                     gh workflow run release.yml --ref dev with the bump (or version)
-//                                                     and the notes; the same as Actions → Release → Run workflow
-// The run's plan job admits only repository admins and maintainers (.github/release/plan-release.sh), and the notes
-// must be a summary line, then ## Major / ## Improvements / ## Fixes, with no TODO left.
+//                                       dispatches with the bump (or version) and the notes; the Release workflow here
+//                                       is a dry run and rejects a publishing dispatch (RELEASING.md)
+// The notes must be a summary line, then ## Major / ## Improvements / ## Fixes, with no TODO left.
 import { $ } from "bun"
 import { existsSync } from "node:fs"
 import { readFile, writeFile } from "node:fs/promises"
@@ -15,7 +16,7 @@ import { draftNotes, PLACEHOLDER } from "./changelog.ts"
 import { parseReleaseVersion } from "./version.ts"
 
 const root = path.resolve(import.meta.dir, "..")
-const usage = "usage: bun run release --draft [notes.md] | bun run release <patch|minor|major|1.2.3> <notes.md>"
+const usage = "usage: bun run release --draft [notes.md] | bun run release check | bun run release <patch|minor|major|1.2.3> <notes.md>"
 
 function fail(message: string): never {
   console.error(`✗ ${message}`)
@@ -27,9 +28,9 @@ const { values, positionals } = parseArgs({ allowPositionals: true, options: { d
 if (values.draft) {
   const file = positionals[0] ?? "release-notes.md"
   if (existsSync(file)) fail(`${file} already exists`)
-  await $`git fetch --quiet --tags origin dev`.cwd(root).quiet().nothrow()
-  const lastTag = (await $`git describe --tags --abbrev=0 --match v* origin/dev`.cwd(root).quiet().nothrow()).text().trim()
-  const range = lastTag ? [`${lastTag}..origin/dev`] : ["-n", "50", "origin/dev"]
+  await $`git fetch --quiet --tags origin`.cwd(root).quiet().nothrow()
+  const lastTag = (await $`git describe --tags --abbrev=0 --match v* HEAD`.cwd(root).quiet().nothrow()).text().trim()
+  const range = lastTag ? [`${lastTag}..HEAD`] : ["-n", "50", "HEAD"]
   const subjects = (await $`git log --no-merges --format=%s ${range}`.cwd(root).quiet().nothrow()).text().split("\n").filter(Boolean)
   await writeFile(file, draftNotes(subjects))
   console.log(`Wrote ${file} from ${subjects.length} commit${subjects.length === 1 ? "" : "s"}${lastTag ? ` since ${lastTag}` : ""}.`)
@@ -38,6 +39,13 @@ if (values.draft) {
 }
 
 const [bump, notesFile] = positionals
+if (bump === "check") {
+  if (positionals.length !== 1) fail(usage)
+  const dispatched = await $`gh workflow run release.yml -f bump=check`.cwd(root).nothrow()
+  if (dispatched.exitCode !== 0) fail("couldn't dispatch the release check (Actions → Release → Run workflow does the same)")
+  console.log("✓ Dispatched Release (check) on the default branch. Follow it under Actions → Release (gh run watch).")
+  process.exit(0)
+}
 if (!bump || !notesFile || positionals.length > 2) fail(usage)
 const field = bump === "patch" || bump === "minor" || bump === "major" ? `bump=${bump}` : `version=${bump}`
 if (field.startsWith("version=")) {
@@ -50,6 +58,6 @@ if (field.startsWith("version=")) {
 const notes = await readFile(notesFile, "utf8").catch(() => fail(`can't read ${notesFile}`))
 if (notes.includes(PLACEHOLDER)) fail(`${notesFile} still has ${PLACEHOLDER} placeholders`)
 
-const dispatched = await $`gh workflow run release.yml --ref dev -f ${field} -F release_notes=@${notesFile}`.cwd(root).nothrow()
+const dispatched = await $`gh workflow run release.yml -f ${field} -F release_notes=@${notesFile}`.cwd(root).nothrow()
 if (dispatched.exitCode !== 0) fail("couldn't dispatch the release (Actions → Release → Run workflow does the same)")
-console.log("✓ Dispatched Release on dev. Follow it under Actions → Release (gh run watch).")
+console.log("✓ Dispatched Release on the default branch. Follow it under Actions → Release (gh run watch).")

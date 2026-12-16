@@ -37,9 +37,11 @@ pub fn parse_origin_pattern(raw: &str) -> Result<OriginRule, String> {
         _ => (None, pattern),
     };
     if let Some(scheme) = &scheme
-        && scheme != "http" && scheme != "https" {
-            return Err(format!("Origin pattern {quoted}: only http and https origins can be allowed"));
-        }
+        && scheme != "http"
+        && scheme != "https"
+    {
+        return Err(format!("Origin pattern {quoted}: only http and https origins can be allowed"));
+    }
     let rest = rest.strip_suffix('/').unwrap_or(rest);
     if rest.contains(['/', '?', '#']) {
         return Err(format!("Origin pattern {quoted} must be a host or origin, without a path"));
@@ -218,6 +220,66 @@ pub async fn resolves_to_private_address(host: &str) -> Option<String> {
     addresses.map(|a| a.ip().to_string()).find(|ip| is_private_address(ip))
 }
 
+/// Whether a secret may be filled into the element's frame: the frame URL must be https, explicitly allowed by the
+/// tab's parsed allowlist (a wildcard-only match, a private host without an exact rule, http, and about:/data:/blob:/
+/// javascript: all refuse), and — when `origins` is non-empty — its origin must be one the resolver bound to the ref.
+/// An empty `origins` is the pre-resolve tab check and skips only the pair half. Fails closed on no or unparseable
+/// patterns: unlike navigation, there is no fail-open here.
+pub fn check_secret_target_patterns(frame_url: &str, patterns: Option<&[String]>, origins: &[String]) -> Result<(), String> {
+    let Some(patterns) = patterns.filter(|patterns| !patterns.is_empty()) else {
+        return Err("this tab has no allowed origins, so no secret can be filled into it; open it with allowedOrigins naming the exact https origin".into());
+    };
+    let rules = parse_origin_patterns(patterns)?;
+    check_secret_target(frame_url, &rules, origins)
+}
+
+pub fn check_secret_target(frame_url: &str, rules: &[OriginRule], origins: &[String]) -> Result<(), String> {
+    if rules.is_empty() {
+        return Err("this tab has no allowed origins, so no secret can be filled into it; open it with allowedOrigins naming the exact https origin".into());
+    }
+    let url = Url::parse(frame_url)
+        .map_err(|_| format!("{} is not a valid URL", serde_json::to_string(&frame_url.chars().take(200).collect::<String>()).unwrap_or_default()))?;
+    if url.scheme() != "https" {
+        return Err(format!("secrets are filled only into https frames, not {}:", url.scheme()));
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("secrets are not filled into a URL with user info".into());
+    }
+    let host = unbracket(url.host_str().unwrap_or("")).to_lowercase();
+    if host.is_empty() {
+        return Err("secrets are not filled into a frame without a host".into());
+    }
+    match check_url(frame_url, rules, true) {
+        UrlDecision::Allowed { explicit: true, .. } => {}
+        UrlDecision::Allowed { .. } => {
+            return Err(format!("{host} is only matched by a wildcard allowed origin; name that exact https host to fill a secret into it"));
+        }
+        UrlDecision::Refused(reason) => return Err(reason),
+    }
+    if !origins.is_empty() {
+        let frame_origin = origin_of(frame_url);
+        let bound = origins.iter().any(|origin| origin_of(origin) == frame_origin);
+        if !bound {
+            return Err(format!("{host} is not an origin this secret is bound to; refusing to fill it there"));
+        }
+    }
+    Ok(())
+}
+
+/// The normalized origin (`https://host[:port]`) of a resolver-bound origin string, or None when it is not an https
+/// origin without user info. Shared core normalizer (ORIGIN-DUP), this caller's flags pinned by
+/// `origin_of_matches_pinned_table`.
+fn origin_of(raw: &str) -> Option<String> {
+    browse_core::origin::origin_of(
+        raw,
+        browse_core::origin::OriginOptions {
+            scheme: browse_core::origin::OriginScheme::HttpsOnly,
+            userinfo: browse_core::origin::Userinfo::Reject,
+            ..Default::default()
+        },
+    )
+}
+
 /// The full check for an agent navigation: spelling, then DNS for names an explicit pattern doesn't cover.
 pub async fn check_navigation_url(raw: &str, rules: &[OriginRule]) -> UrlDecision {
     let decision = check_url(raw, rules, false);
@@ -234,6 +296,22 @@ mod tests {
 
     fn rules(patterns: &[&str]) -> Vec<OriginRule> {
         parse_origin_patterns(&patterns.iter().map(|p| p.to_string()).collect::<Vec<_>>()).unwrap()
+    }
+
+    #[test]
+    fn origin_of_matches_pinned_table() {
+        // Equivalence pin (ORIGIN-DUP): https-only, userinfo refused, default port dropped (Url origin).
+        let cases: &[(&str, Option<&str>)] = &[
+            ("https://App.EXAMPLE:443/login", Some("https://app.example")),
+            ("https://app.example:8443/", Some("https://app.example:8443")),
+            ("https://app.example./", Some("https://app.example.")),
+            ("http://app.example/", None),
+            ("https://user@app.example/", None),
+            ("app.example", None),
+        ];
+        for (url, expected) in cases {
+            assert_eq!(origin_of(url).as_deref(), *expected, "{url:?}");
+        }
     }
 
     #[test]
@@ -262,6 +340,86 @@ mod tests {
         assert!(!check_url("http://example.com", &list, true).allowed());
         let wide = rules(&["*.internal.com"]);
         assert!(check_url("https://a.internal.com", &wide, false).allowed());
+    }
+
+    #[test]
+    fn secret_targets_need_explicit_https() {
+        let list = rules(&["example.com", "https://app.example", "*.github.com", "http://localhost:3000"]);
+        // https + an exact (non-wildcard) rule: a schemeless host rule and a scheme rule both count.
+        assert!(check_secret_target("https://example.com/login", &list, &[]).is_ok());
+        assert!(check_secret_target("https://app.example:443/login", &list, &[]).is_ok());
+        assert!(check_secret_target("https://APP.EXAMPLE/login", &list, &[]).is_ok(), "the url crate lowercases the host");
+        // http refuses even with an exact http rule; a non-default port refuses against the 443 rule.
+        assert!(check_secret_target("http://localhost:3000/", &list, &[]).is_err());
+        assert!(check_secret_target("http://app.example/", &list, &[]).is_err());
+        assert!(check_secret_target("https://app.example:8443/", &list, &[]).is_err());
+        // Wildcard-only matches are not explicit.
+        assert!(check_secret_target("https://api.github.com/", &list, &[]).is_err());
+        assert!(check_secret_target("https://github.com/", &list, &[]).is_err());
+        // Non-https schemes a navigation tolerates refuse here.
+        for url in ["about:blank", "about:srcdoc", "data:text/html,<p>x</p>", "blob:https://app.example/id", "javascript:alert(1)", "file:///etc/passwd"] {
+            assert!(check_secret_target(url, &list, &[]).is_err(), "{url} must refuse");
+        }
+        // User info and a trailing-dot host never spell the allowed host.
+        assert!(check_secret_target("https://user@app.example/", &list, &[]).is_err());
+        assert!(check_secret_target("https://app.example@evil.example/", &list, &[]).is_err());
+        assert!(check_secret_target("https://app.example./", &list, &[]).is_err(), "pinned: a trailing dot is a different spelling and refuses");
+        // T-RES-05 fragment trick: the fragment is not part of the origin -- `evil.example#@app.example` is an
+        // evil.example frame (its `@app.example` rides in the fragment), so it refuses on the tab allowlist and
+        // on the pair binding alike. An allowed host *with* a fragment is still that host's origin (the fragment
+        // never reaches a server and cannot change the origin the url crate reports).
+        assert!(check_secret_target("https://evil.example#@app.example/", &list, &[]).is_err(), "fragment trick: the host is evil.example, not app.example");
+        assert!(
+            check_secret_target("https://evil.example/login#@app.example", &list, &["https://app.example".to_string()]).is_err(),
+            "fragment trick: pair binding uses the real origin, not the fragment"
+        );
+        assert!(
+            check_secret_target("https://app.example/login#@evil.example/", &list, &[]).is_ok(),
+            "pinned: a fragment on the allowed host does not change its origin"
+        );
+        assert!(check_secret_target("https://evil.example/", &list, &[]).is_err());
+        assert!(check_secret_target("not a url", &list, &[]).is_err());
+    }
+
+    #[test]
+    fn secret_targets_fail_closed_without_an_allowlist() {
+        assert!(check_secret_target("https://app.example/", &[], &[]).is_err(), "no parsed rules refuse (never the fail-open navigation helper)");
+        assert!(check_secret_target_patterns("https://app.example/", None, &[]).is_err());
+        assert!(check_secret_target_patterns("https://app.example/", Some(&[]), &[]).is_err());
+        assert!(
+            check_secret_target_patterns("https://app.example/", Some(&["https://app.example/x".to_string()]), &[]).is_err(),
+            "an unparseable pattern refuses, naming no secret"
+        );
+        assert!(check_secret_target_patterns("https://app.example/", Some(&["https://app.example".to_string()]), &[]).is_ok());
+    }
+
+    #[test]
+    fn secret_targets_bind_the_resolver_origins() {
+        let list = rules(&["https://app.example", "https://forms.example"]);
+        let origins = &["https://app.example".to_string()];
+        assert!(check_secret_target("https://app.example/login", &list, origins).is_ok());
+        assert!(check_secret_target("https://app.example:443/login", &list, origins).is_ok(), "the default port is the same origin");
+        // Both origins are tab-allowed, but this ref is bound to app.example only (T-RES-12).
+        let error = check_secret_target("https://forms.example/login", &list, origins).unwrap_err();
+        assert!(error.contains("not an origin this secret is bound to"), "{error}");
+        // A bound http or malformed origin matches nothing.
+        assert!(check_secret_target("https://app.example/", &list, &["http://app.example".to_string()]).is_err());
+        assert!(check_secret_target("https://app.example/", &list, &["app.example".to_string()]).is_err());
+        assert!(check_secret_target("https://app.example/", &list, &["https://user@app.example".to_string()]).is_err());
+        // Several bound origins: any of them may receive it.
+        let both = &["https://forms.example".to_string(), "https://app.example".to_string()];
+        assert!(check_secret_target("https://forms.example/", &list, both).is_ok());
+    }
+
+    #[test]
+    fn secret_targets_keep_the_private_host_reading() {
+        // Pinned reading: a private host over https needs its exact non-wildcard rule, as navigation does; a
+        // wildcard never suffices for it.
+        let exact = rules(&["https://127.0.0.1:8443"]);
+        assert!(check_secret_target("https://127.0.0.1:8443/", &exact, &[]).is_ok());
+        let wide = rules(&["*.example.com"]);
+        assert!(check_secret_target("https://127.0.0.1/", &wide, &[]).is_err());
+        assert!(check_secret_target("https://a.example.com/", &wide, &[]).is_err(), "wildcard-only refuses even for a public host");
     }
 
     #[test]

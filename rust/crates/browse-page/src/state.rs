@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use anyhow::Result;
 use browse_core::{CallOptions, Evaluated, FrameId, Realm, Returns, TabId, ToolContext, World};
@@ -68,17 +69,40 @@ struct Slot {
     page: tokio::sync::OnceCell<Arc<TabPage>>,
 }
 
+/// B10 sensitive window for a TOTP code filled by the engine into a text field: captures are
+/// refused until this instant, or until navigation/submit clears it (TTL capped at 30 s).
+#[derive(Debug, Clone)]
+pub struct SensitiveCaptureWindow {
+    pub until: Instant,
+    pub main_frame: String,
+    pub main_generation: u64,
+    pub main_url: String,
+}
+
 pub struct PageTab {
     tab: TabId,
     slot: Mutex<Option<Arc<Slot>>>,
     pub refs: Mutex<RefRegistry>,
+    /// The tab's live HITL session, if any (one per tab).
+    pub hitl: Mutex<Option<crate::hitl::HitlSession>>,
+    /// The last completed HITL session, so resume can replay its outcome idempotently.
+    pub hitl_completed: Mutex<Option<crate::hitl::HitlCompleted>>,
+    /// B10 window for an automatic TOTP code fill (no secret value is stored here).
+    pub sensitive_window: Mutex<Option<SensitiveCaptureWindow>>,
 }
 
 pub async fn tab(ctx: &ToolContext, tab: TabId) -> Result<Arc<PageTab>> {
     let state = ctx.state(tab).await?;
     Ok(state
         .get_or_insert(|| {
-            Arc::new(PageTab { tab, slot: Mutex::new(None), refs: Mutex::new(RefRegistry::default()) })
+            Arc::new(PageTab {
+                tab,
+                slot: Mutex::new(None),
+                refs: Mutex::new(RefRegistry::default()),
+                hitl: Mutex::new(None),
+                hitl_completed: Mutex::new(None),
+                sensitive_window: Mutex::new(None),
+            })
         })
         .await)
 }
@@ -110,10 +134,8 @@ impl PageTab {
         let driver = ctx.browser.tab_driver(tab).await?;
         let slot = {
             let mut current = self.slot.lock().unwrap();
-            let usable = current
-                .as_ref()
-                .filter(|slot| same_driver(&slot.driver, &driver) && slot.page.get().map(|page| page.alive()).unwrap_or(true))
-                .cloned();
+            let usable =
+                current.as_ref().filter(|slot| same_driver(&slot.driver, &driver) && slot.page.get().map(|page| page.alive()).unwrap_or(true)).cloned();
             match usable {
                 Some(slot) => slot,
                 None => {
@@ -173,7 +195,14 @@ mod tests {
     async fn a_new_tab_reads_the_platform_without_the_helpers() {
         let cdp = Arc::new(BlankTab { sent: Mutex::new(Vec::new()), events: broadcast::channel(16).0 });
         let ctx = ToolContext { browser: Arc::new(SingleTabBrowser::new(CdpTabDriver::new(cdp.clone()))), file_roots: Vec::new() };
-        let tab = PageTab { tab: 1, slot: Mutex::new(None), refs: Mutex::new(RefRegistry::default()) };
+        let tab = PageTab {
+            tab: 1,
+            slot: Mutex::new(None),
+            refs: Mutex::new(RefRegistry::default()),
+            hitl: Mutex::new(None),
+            hitl_completed: Mutex::new(None),
+            sensitive_window: Mutex::new(None),
+        };
         assert_eq!(tab.page(&ctx).await.unwrap().platform().as_deref(), Some("MacIntel"));
         let scripts: Vec<String> = cdp
             .sent

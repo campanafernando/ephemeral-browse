@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1080" viewBox="0 0 1080 1080" role="img" aria-labelledby="t d">
+  <title id="t">Rowser social square</title>
+  <desc id="d">Square social card on burnt rust field with deep slate wordmark block and pilot label.</desc>
+  <!-- No raptor redraw. Type + palette only. -->
+  <rect width="1080" height="1080" fill="#D9531E"/>
+  <rect x="80" y="80" width="920" height="920" rx="40" fill="#0F172A"/>
+  <rect x="146" y="160" width="200" height="200" rx="36" fill="#FFFFFF"/>
+  <image href="swarm-icon-192.png" x="162" y="176" width="168" height="168"/>
+  <text x="140" y="470" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif"
+        font-size="150" font-weight="800" letter-spacing="-5" fill="#F5F6F8">rowser</text>
+  <text x="146" y="540" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif"
+        font-size="36" font-weight="500" fill="#94A3B8">Parallel agentic browser</text>
+  <rect x="146" y="600" width="220" height="44" rx="22" fill="none" stroke="#475569"/>
+  <text x="172" y="629" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif"
+        font-size="20" fill="#94A3B8">pilot 0.0.1</text>
+  <text x="146" y="900" font-family="system-ui, -apple-system, 'Segoe UI', Roboto, Arial, sans-serif"
+        font-size="26" fill="#475569">ephemeral.co</text>
+  <rect x="146" y="930" width="88" height="8" rx="4" fill="#D9531E"/>
+</svg>

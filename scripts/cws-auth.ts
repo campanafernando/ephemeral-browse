@@ -1,6 +1,6 @@
-// Gets the Chrome Web Store API refresh token the release workflow uses, once, on your own computer:
-//   bun scripts/cws-auth.ts    prints the refresh token once, for `bun set browse release CWS_REFRESH_TOKEN` in
-//                              anomalyco/secrets, which stores it in AWS Secrets Manager (RELEASING.md)
+// Gets the Chrome Web Store API refresh token a release workflow would use, once, on your own computer:
+//   bun scripts/cws-auth.ts    prints the refresh token once, for the operator's secret store (RELEASING.md), which
+//                              keeps it outside this repository
 // It asks for the OAuth client's ID and secret (or reads CWS_CLIENT_ID / CWS_CLIENT_SECRET), opens Google's consent page
 // in your browser with PKCE, receives the code on a one-time 127.0.0.1 redirect, and exchanges it. Nothing is written to
 // disk. Sign in as the Google account that owns (or is a member of) the Chrome Web Store publisher.

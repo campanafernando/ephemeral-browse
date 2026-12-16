@@ -1,10 +1,19 @@
 # ephemeral-v1 — fork release (capacity, no speed/lightness claim)
 
-> Status: release-prep final (gap-sweep/docs commit on `ephemeral-v1`; Rust
+> Status: release final (gap-sweep/docs commits on `ephemeral-v1`; Rust
 > code identical to `bdd22a5`, frozen binary sha256 `4f0b9438…`). The CP5
 > verdict below is measured (F5): KILL on timing — this is a capacity
-> release. One clearly-marked T8 sentence slot remains for the diagnostic
-> lane that runs before tagging.
+> release. The isolated T8 diagnostic (below) is recorded; it does not
+> change the CP5 verdict.
+
+> **Post-v1 addendum — federation `lease`:** this note is the frozen
+> `ephemeral-v1` record (Rust identical to `bdd22a5`, binary sha256 above).
+> Branch `federation-mcp` adds the generic `lease` tool as a 6th fork
+> addition on the same `browse mcp` binary — it is **not** in that frozen
+> binary. With it, the counts below are superseded: fork linked 33 → 34,
+> Plain 31 → 32, Execute 5 → 6, all_mcp 32 → 33 (`pdf` off; the 26 upstream
+> tools remain intact). See `docs/federation-v0.md` and "Post-v1 addendum"
+> below. No performance claim is made for either slice.
 
 > Fork addendum (ephemeral-browse): describes modifications to upstream `anomalyco/browse` @ `8901003`. Upstream code and documentation remain under the MIT License in `LICENSE` (© 2025 opencode). This addendum © 2026 ephemeral-browse contributors, MIT License.
 
@@ -103,10 +112,21 @@ honestly, including when ≤ upstream was not met.
 - Consequence: v1 ships as a **capacity** release (5 tools proven E2E,
   26 tools intact). R1/R2/R5 do not start on this evidence.
 
-> **[T8 SLOT]** Sentence to be updated after the isolated T8 diagnostic
-> lane (tool-slice/concurrency/lightness; no CP5 rerun): `<one sentence —
-> preliminary/not-a-claim wording only; the CP5 KILL above stands unless
-> the operator approves a new gate>`.
+> **T8 diagnostic (isolated lane, class S; diagnostic only — the CP5 KILL
+> above stands unchanged, and no speed/lightness claim is made):** on a
+> clean-load host the tool-slice measured tie/loss overall — extract-1000
+> tied (14 vs 14 ms median), fields5 measured +7% slower on the fork
+> (45 vs 42 ms), and loop20 was within noise (−5.5% median, ranges
+> overlapped); the HAR export op was faster (−42% median) but delivers a
+> different artifact (redacted HAR file, capture alive) than the upstream
+> equivalent (inline exchanges, capture ended), so that result is
+> **preliminary/not-a-claim** (HAR-only). Fork concurrency rose
+> monotonically 38.0→60.6→90.4 ops/s at N=1/2/4, but **N=8 concurrency was
+> INCONCLUSIVE in the T8 lab** (Chrome crash, 2 attempts, section stopped —
+> no N=8 number claimed; T5 had measured N=8 before, at 93.2 ops/s on the
+> older binary). Post-workload relay VmRSS (fork 107–133 MB vs upstream
+> 39–40 MB after the A blocks; idle RSS ~equal) is a high-water retention
+> observation **flagged as follow-up**, not an idle-lightness verdict.
 
 ## Install from source (v1 has no npm package, no auto-update)
 
@@ -135,12 +155,13 @@ package only**. The repo keeps the upstream binary name (`[[bin]] name =
 everywhere, so `--version` still prints the upstream version — by design there
 is no fork version string in v1.
 
-Proposed asset (final name fixed in `checklist.md` before `gh release create`):
+Release asset (host arch `x86_64`):
 
-- `ephemeral-browse-ephemeral-v1-linux-x64.tar.gz` — contains `ephemeral-browse`
-  (renamed copy of `target/release/browse`) and upstream `LICENSE`.
-- `ephemeral-browse-ephemeral-v1-linux-x64.tar.gz.sha256` (or a `SHA256SUMS`
-  asset) — verify with `sha256sum -c` before use.
+- `ephemeral-browse-ephemeral-v1-x86_64-linux.tar.gz` — contains `ephemeral-browse`
+  (renamed copy of `target/release/browse`), upstream `LICENSE`, `NOTICE`,
+  and these release notes as `RELEASE-NOTES.md`.
+- `ephemeral-browse-ephemeral-v1-x86_64-linux.tar.gz.sha256` — verify with
+  `sha256sum -c` before use.
 
 **Upstream release tooling skipped/deferred for this fork release** (upstream
 flow: `RELEASING.md:48-70`; the inherited `.github/workflows/release.yml` is
@@ -194,6 +215,21 @@ Go back to the upstream 0.3.1 binary — nothing needs migration:
 
 (Fork-side rollback of a bad GitHub tag/release: `checklist.md` §Rollback.)
 
+## Post-v1 addendum — federation `lease` (branch `federation-mcp`, not in the frozen v1 binary)
+
+One MCP only: the same `browse mcp` binary/config exposes `lease`; no wrapper,
+service or Docker change (rebuild/replace the binary to ship).
+
+| Tool | What it does | Key limits (v0) |
+|---|---|---|
+| `lease` | `acquire`/`renew`/`release`/`status`/`list` one writer per tab for N workers; `fencing` increments on every new grant and is monotonic per tab | `ttlSeconds` 1–3600, default 60; advisory only — no other tool checks it in v0; in-memory, lost on relay restart (fencing resets); `owner` is an explicit label, no session identity |
+
+Counts with `lease` (`pdf` off): linked 34, Plain 32, Execute 6, all_mcp 33
+(superseding the 33/31/5/32 quoted in the v1 sections above). Stress:
+`lease-race` needs the built Rust binary —
+`BROWSE_STRESS_BINARY=<built rust browse> node stress/run-scenarios.ts --only lease-race`
+(the default TS CLI has no `lease`); local gate = cargo unit + MCP tests.
+
 ## Known limitations (v1, declared)
 
 - **Jobs are in-memory and lost on relay restart** (`scrape.rs:1-4`: "Jobs live
@@ -204,7 +240,9 @@ Go back to the upstream 0.3.1 binary — nothing needs migration:
 - **Lease scope = the 5 new tools only.** One scrape job per tab is enforced
   among `extract`/`network_har`/`download`; legacy page tools on the same tab
   may still interleave (unchanged upstream behaviour, `scrape.rs:2-4`).
-  Operating rule in v1: 1 tab per scrape job, by agent discipline too.
+  Operating rule in v1: 1 tab per scrape job, by agent discipline too. (The
+  post-v1 generic `lease` above is separate and advisory: it enforces nothing
+  in v0.)
 - **`download` is same-origin only, ≤ 5 MiB**, in-page fetch with no custom
   headers/cookies (`scrape.rs:1299-1304,1591`). Cross-origin targets need
   `navigate` to that origin first, and only within upstream allowlist rules.
@@ -236,3 +274,49 @@ Go back to the upstream 0.3.1 binary — nothing needs migration:
   "lighter" claim is made for v1.
 - Extension branding/ID, env vars (`OPENCODE_BROWSER_*`), relay port and
   protocol v3 remain upstream in v1 (rename = post-v1, scope §7.9).
+
+## Post-v1 addendum — session-bound `lease` + `fill_secret` + HITL rect (not in this release)
+
+This note remains the frozen ephemeral-v1 record (Rust identical to
+`bdd22a5`). A later branch build (not this binary) adds, on the same single
+`browse mcp`: MCP session→lease-owner binding (`_meta["ai.opencode/sessionID"]`
+→ `OpenCode-Browser-Session` header; correlation, **not authentication**;
+`lease` remains advisory/in-memory), generic `vault://` + `fill_secret`
+(no provider client in the public fork; fails closed with no private
+resolver; frame-URL + origin↔ref pair binding; per-tab redaction; the site
+still receives the value), and the S4a challenge rect
+(`selector`/`frame`/`rect_css`, origin-only outcome `url`; rect only).
+
+Counts (`pdf` off, verified from `surface.rs`/`tools()`): linked 35 /
+Plain 33 / Execute 6 / all_mcp 34 — superseding the `lease`-only 34/32/6/33
+and the v1 counts quoted above. `lease` is Plain+Execute; `fill_secret` is
+Plain (+All) only. **The frozen ephemeral-v1 binary includes none of
+`lease`, session binding, `fill_secret` or the challenge rect.** Detail:
+`docs/federation-v1.md`, `docs/federation-v0.md`, `docs/openbao-lab.md`.
+No performance claim is made for this slice.
+
+## Post-v1 addendum — federation close-out (S4b–S4d, lease enforcement, HTTP resolver)
+
+Not in the frozen ephemeral-v1 binary. On the same single `browse mcp`:
+
+- `hitl` (8th fork addition): per-tab challenge session,
+  `start`/`frame`/`click`/`status`/`resume`; cropped stills from a clip-less
+  viewport capture, fraction click through the normal click path,
+  `fallback:"handoff"`. In-memory, default 600 s deadline, phone UI private.
+- Opt-in lease enforcement: `OPENCODE_BROWSER_LEASE_ENFORCE=write|all`
+  (default off) refuses gated write tools unless the caller holds the tab
+  lease. The lease is still advisory by default, and session identity is
+  correlation, not authentication.
+- Generic `HttpSecretResolver` client, configured by
+  `OPENCODE_BROWSER_SECRET_RESOLVER_URL`/`_TOKEN`; no provider-specific
+  client ships, and the private sidecar is a deployment concern.
+  Unset = fail closed as before.
+- Local production-like OpenBao drill with real 5/3 Shamir, snapshot/restore
+  and rotation: 110/110 checks. Local evidence only, not a production
+  deployment claim.
+
+Counts (`pdf` off, verified from `surface.rs`/`tools()`): linked 36 /
+Plain 34 / Execute 6 / all_mcp 35, superseding 35/33/6/34. `lease` is
+Plain+Execute; `fill_secret` and `hitl` are Plain/All only. Detail:
+`docs/federation-v1.md`, `docs/federation-close.md`, `docs/openbao-lab.md`.
+No performance claim is made for this slice.

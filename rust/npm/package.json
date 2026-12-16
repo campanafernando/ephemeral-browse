@@ -1,10 +1,11 @@
 {
-  "name": "@opencode/browse",
-  "description": "browse: let your AI agents use your real browser. The MCP server and relay for the browse Chrome extension.",
+  "name": "@ephemeral/rowser",
+  "description": "Rowser (rowser): parallel agentic browser control plane. MCP server and relay for the browser extension.",
   "type": "module",
   "license": "MIT",
   "bin": {
-    "browse": "dist/cli.mjs",
+    "rowser": "dist/cli.mjs",
+    "ephemeral-browse": "dist/cli.mjs",
     "opencode-browser": "dist/cli.mjs",
     "opencode-browser-cli": "dist/cli.mjs"
   },
@@ -14,12 +15,8 @@
   "engines": {
     "node": ">=22"
   },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/anomalyco/browse.git",
-    "directory": "rust"
-  },
   "publishConfig": {
     "access": "public"
-  }
+  },
+  "homepage": "https://rowser.ephemeral.co"
 }

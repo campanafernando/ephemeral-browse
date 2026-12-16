@@ -3,10 +3,10 @@
 // 1. the version is one release version everywhere: cli/package.json, package.json, public/manifest.json, the Rust
 //    workspace (rust/Cargo.toml and every workspace crate in rust/Cargo.lock), and the tag
 // 2. the extension zip (scripts/package.ts): release/browse-extension-<version>.zip, the store build (stable) or the
-//    release service's unpacked build (dev); then release/opencode-browse-<version>.tgz, the npm launcher package
+//    release service's unpacked build (dev); then release/ephemeral-rowser-<version>.tgz, the npm launcher package
 //    (scripts/npm-package.ts)
 // 3. scripts/check-artifacts.ts on both, then release/SHA256SUMS. The npm install check needs a platform package, so
-//    the release workflow runs it once the binaries are built (--platform-tarball here runs it too).
+//    a release pipeline runs it once the binaries are built (--platform-tarball here runs it too).
 import { $ } from "bun"
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"

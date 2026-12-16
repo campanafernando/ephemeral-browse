@@ -4,13 +4,14 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use base64::Engine;
 use browse_core::{
-    BodyKind, CaptureDriver, CloseReason, ConsoleEntry, ConsoleEvent, DriverError, DriverResult, FrameId, NetworkEvent,
-    NetworkOptions, NetworkRequest, PageEvent, RequestId, ResponseHead, Screencast, Subscription,
+    BodyKind, CaptureDriver, CloseReason, ConsoleEntry, ConsoleEvent, DriverError, DriverResult, FrameId, NetworkEvent, NetworkOptions, NetworkRequest,
+    PageEvent, RequestId, ResponseHead, Screencast, Subscription,
 };
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc};
@@ -21,6 +22,28 @@ use crate::transport::{BiDiEvent, map_error};
 /// Largest body a data collector keeps; bigger ones are reported as unavailable.
 const MAX_COLLECTED: u64 = 25_000_000;
 const CLEANUP_TIMEOUT: Duration = Duration::from_secs(2);
+/// Bounds events queued behind a slow capture consumer. Past this, events drop (counted) instead of growing
+/// memory; delivery order of what does arrive is unchanged.
+const CAPTURE_CHANNEL_CAP: usize = 256;
+
+/// What a drop-not-block capture offer did.
+#[derive(Debug, PartialEq, Eq)]
+enum Offer {
+    Sent,
+    Dropped,
+    Closed,
+}
+
+fn offer<T>(tx: &mpsc::Sender<T>, item: T, dropped: &AtomicU64) -> Offer {
+    match tx.try_send(item) {
+        Ok(()) => Offer::Sent,
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            dropped.fetch_add(1, Ordering::SeqCst);
+            Offer::Dropped
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => Offer::Closed,
+    }
+}
 
 type Cleanup = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 
@@ -32,11 +55,7 @@ pub(crate) struct NetworkSubscriptions {
 }
 
 async fn unsubscribe(shared: &Shared, id: String) {
-    let _ = tokio::time::timeout(
-        CLEANUP_TIMEOUT,
-        shared.transport.send("session.unsubscribe", json!({ "subscriptions": [id] })),
-    )
-    .await;
+    let _ = tokio::time::timeout(CLEANUP_TIMEOUT, shared.transport.send("session.unsubscribe", json!({ "subscriptions": [id] }))).await;
 }
 
 async fn subscribe(shared: &Shared, events: &[&str]) -> DriverResult<Option<String>> {
@@ -71,11 +90,7 @@ fn console_entry(shared: &Shared, params: &Value) -> Option<ConsoleEntry> {
         (_, method) => method.to_string(),
     };
     let frame = params.pointer("/stackTrace/callFrames/0");
-    let text = params
-        .get("args")
-        .and_then(Value::as_array)
-        .and_then(|args| console_text(args))
-        .unwrap_or_else(|| str_of(params, "text").to_string());
+    let text = params.get("args").and_then(Value::as_array).and_then(|args| console_text(args)).unwrap_or_else(|| str_of(params, "text").to_string());
     Some(ConsoleEntry {
         kind,
         text,
@@ -185,8 +200,7 @@ fn response_head(response: &Value) -> ResponseHead {
         status: response.get("status").and_then(Value::as_i64).unwrap_or(0),
         status_text: str_of(response, "statusText").to_string(),
         headers: headers(response.get("headers")),
-        mime_type: Some(str_of(response, "mimeType").split(';').next().unwrap_or("").trim().to_string())
-            .filter(|mime| !mime.is_empty()),
+        mime_type: Some(str_of(response, "mimeType").split(';').next().unwrap_or("").trim().to_string()).filter(|mime| !mime.is_empty()),
     }
 }
 
@@ -205,11 +219,7 @@ fn network_events(shared: &Shared, event: &BiDiEvent, previous: &mut HashMap<Str
     match event.method.as_str() {
         "network.beforeRequestSent" => {
             let url = str_of(request, "url").to_string();
-            let redirect_of = if params.get("redirectCount").and_then(Value::as_u64).unwrap_or(0) > 0 {
-                previous.get(&id).cloned()
-            } else {
-                None
-            };
+            let redirect_of = if params.get("redirectCount").and_then(Value::as_u64).unwrap_or(0) > 0 { previous.get(&id).cloned() } else { None };
             if previous.len() > 5_000 {
                 previous.clear();
             }
@@ -255,15 +265,12 @@ async fn console(shared: Arc<Shared>) -> DriverResult<Subscription<ConsoleEvent>
         return Err(DriverError::Closed(reason));
     }
     // Subscribing replays the messages the browser buffered before it: only newer ones belong to this capture.
-    let since = shared
-        .sandbox_call(&shared.top, "function () { return Date.now(); }", &[])
-        .await
-        .ok()
-        .and_then(|now| now.get("value").and_then(Value::as_f64));
+    let since = shared.sandbox_call(&shared.top, "function () { return Date.now(); }", &[]).await.ok().and_then(|now| now.get("value").and_then(Value::as_f64));
     let mut raw = shared.transport.events();
     let mut page = shared.page_events();
     let subscription = subscribe(&shared, &["log.entryAdded"]).await?;
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = mpsc::channel(CAPTURE_CHANNEL_CAP);
+    let dropped = AtomicU64::new(0);
     let task_shared = shared.clone();
     let task = tokio::spawn(async move {
         let reason = loop {
@@ -273,7 +280,7 @@ async fn console(shared: Arc<Shared>) -> DriverResult<Subscription<ConsoleEvent>
                         && !since.is_some_and(|since| event.params.get("timestamp").and_then(Value::as_f64).is_some_and(|at| at < since)) =>
                     {
                         if let Some(entry) = console_entry(&task_shared, &event.params)
-                            && tx.send(ConsoleEvent::Entry(entry)).is_err()
+                            && offer(&tx, ConsoleEvent::Entry(entry), &dropped) == Offer::Closed
                         {
                             return;
                         }
@@ -284,7 +291,7 @@ async fn console(shared: Arc<Shared>) -> DriverResult<Subscription<ConsoleEvent>
                 reason = closed(&mut page) => break reason,
             }
         };
-        let _ = tx.send(ConsoleEvent::Closed(reason));
+        let _ = offer(&tx, ConsoleEvent::Closed(reason), &dropped);
     });
     let cleanup: Cleanup = Box::new(move || {
         Box::pin(async move {
@@ -293,7 +300,7 @@ async fn console(shared: Arc<Shared>) -> DriverResult<Subscription<ConsoleEvent>
             }
         })
     });
-    Ok(Subscription::new(rx, Some(task.abort_handle()), Some(cleanup)))
+    Ok(Subscription::bounded(rx, Some(task.abort_handle()), Some(cleanup)))
 }
 
 async fn network(shared: Arc<Shared>, opts: NetworkOptions) -> DriverResult<Subscription<NetworkEvent>> {
@@ -326,7 +333,8 @@ async fn network(shared: Arc<Shared>, opts: NetworkOptions) -> DriverResult<Subs
     } else {
         None
     };
-    let (tx, rx) = mpsc::unbounded_channel();
+    let (tx, rx) = mpsc::channel(CAPTURE_CHANNEL_CAP);
+    let dropped = AtomicU64::new(0);
     let task_shared = shared.clone();
     let task = tokio::spawn(async move {
         let mut previous = HashMap::new();
@@ -335,14 +343,14 @@ async fn network(shared: Arc<Shared>, opts: NetworkOptions) -> DriverResult<Subs
                 event = raw.recv() => match event {
                     Ok(event) if event.method.starts_with("network.") => {
                         for mapped in network_events(&task_shared, &event, &mut previous) {
-                            if tx.send(mapped).is_err() {
+                            if offer(&tx, mapped, &dropped) == Offer::Closed {
                                 return;
                             }
                         }
                     }
                     Ok(_) => {}
                     Err(broadcast::error::RecvError::Lagged(missed)) => {
-                        if tx.send(NetworkEvent::Lagged(missed)).is_err() {
+                        if offer(&tx, NetworkEvent::Lagged(missed), &dropped) == Offer::Closed {
                             return;
                         }
                     }
@@ -351,7 +359,7 @@ async fn network(shared: Arc<Shared>, opts: NetworkOptions) -> DriverResult<Subs
                 reason = closed(&mut page) => break reason,
             }
         };
-        let _ = tx.send(NetworkEvent::Closed(reason));
+        let _ = offer(&tx, NetworkEvent::Closed(reason), &dropped);
     });
     let cleanup: Cleanup = Box::new(move || {
         Box::pin(async move {
@@ -364,15 +372,11 @@ async fn network(shared: Arc<Shared>, opts: NetworkOptions) -> DriverResult<Subs
                 unsubscribe(&shared, id).await;
             }
             if let Some(collector) = collector {
-                let _ = tokio::time::timeout(
-                    CLEANUP_TIMEOUT,
-                    shared.transport.send("network.removeDataCollector", json!({ "collector": collector })),
-                )
-                .await;
+                let _ = tokio::time::timeout(CLEANUP_TIMEOUT, shared.transport.send("network.removeDataCollector", json!({ "collector": collector }))).await;
             }
         })
     });
-    Ok(Subscription::new(rx, Some(task.abort_handle()), Some(cleanup)))
+    Ok(Subscription::bounded(rx, Some(task.abort_handle()), Some(cleanup)))
 }
 
 fn decode_bytes(bytes: &Value) -> Option<Vec<u8>> {
@@ -400,12 +404,7 @@ impl CaptureDriver for BiDiTabDriver {
             BodyKind::Request => "request",
             BodyKind::Response => "response",
         };
-        match self
-            .shared
-            .transport
-            .send("network.getData", json!({ "dataType": data_type, "request": request.as_str() }))
-            .await
-        {
+        match self.shared.transport.send("network.getData", json!({ "dataType": data_type, "request": request.as_str() })).await {
             Ok(result) => Ok(result.get("bytes").and_then(decode_bytes)),
             Err(error) if error.code() == Some("no such network data") => Ok(None),
             Err(error) => Err(map_error(error)),
@@ -481,6 +480,28 @@ mod tests {
         assert_eq!(head.status_text, "Not Found");
         assert_eq!(head.mime_type.as_deref(), Some("text/html"));
         assert_eq!(response_head(&json!({ "mimeType": "" })).mime_type, None);
+    }
+
+    #[test]
+    fn capture_offer_drops_when_full_counts_and_preserves_order() {
+        let dropped = AtomicU64::new(0);
+        let (tx, mut rx) = mpsc::channel(2);
+        assert_eq!(offer(&tx, 1u32, &dropped), Offer::Sent);
+        assert_eq!(offer(&tx, 2, &dropped), Offer::Sent);
+        assert_eq!(offer(&tx, 3, &dropped), Offer::Dropped);
+        assert_eq!(dropped.load(Ordering::SeqCst), 1);
+        assert_eq!(rx.try_recv().unwrap(), 1);
+        assert_eq!(rx.try_recv().unwrap(), 2);
+        assert_eq!(offer(&tx, 3, &dropped), Offer::Sent, "a drained queue accepts again");
+    }
+
+    #[test]
+    fn capture_offer_reports_closed_after_cleanup() {
+        let (tx, rx) = mpsc::channel(1);
+        drop(rx);
+        let dropped = AtomicU64::new(0);
+        assert_eq!(offer(&tx, 1u32, &dropped), Offer::Closed);
+        assert_eq!(dropped.load(Ordering::SeqCst), 0, "closed is not a full-queue drop");
     }
 
     #[test]

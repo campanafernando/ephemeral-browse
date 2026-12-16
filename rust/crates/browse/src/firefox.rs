@@ -1,4 +1,4 @@
-//! `browse firefox` and `browse disconnect`: connect a Firefox-family browser (Firefox, Developer Edition, Nightly,
+//! `rowser firefox` and `rowser disconnect`: connect a Firefox-family browser (Firefox, Developer Edition, Nightly,
 //! Zen) to the relay over WebDriver BiDi, starting it with `--remote-debugging-port` when it isn't listening, and let
 //! it go again.
 
@@ -59,14 +59,14 @@ pub fn parse(args: &[String]) -> anyhow::Result<Options> {
             "--dedicated" => options.dedicated = switch("--dedicated")?,
             "--headless" => options.headless = switch("--headless")?,
             "--relaunch" => options.relaunch = switch("--relaunch")?,
-            other => bail!("Unknown option {other} for firefox. Run `browse --help`."),
+            other => bail!("Unknown option {other} for firefox. Run `rowser --help`."),
         }
     }
     if options.headless {
         options.dedicated = true;
     }
     if options.dedicated && options.profile.is_some() {
-        bail!("--dedicated uses browse's own profile; it can't be combined with --profile");
+        bail!("--dedicated uses Rowser's own profile; it can't be combined with --profile");
     }
     if options.relaunch && options.dedicated {
         bail!("--relaunch restarts your own profile; it can't be combined with --dedicated or --headless");
@@ -93,7 +93,8 @@ fn resolve_app(discovery: &Discovery, wanted: Option<&str>, recorded: &[Recorded
             if let Some(kind) = AppKind::parse(wanted) {
                 return installed.iter().find(|a| a.kind == kind).cloned().ok_or_else(|| format!("{} isn't installed here. {}", kind.name(), list()));
             }
-            App::at(Path::new(wanted)).ok_or_else(|| format!("--app {wanted:?} is neither firefox, dev, nightly or zen, nor a Firefox app or executable. {}", list()))
+            App::at(Path::new(wanted))
+                .ok_or_else(|| format!("--app {wanted:?} is neither firefox, dev, nightly or zen, nor a Firefox app or executable. {}", list()))
         }
         None => {
             let remembered = recorded.iter().filter_map(|r| r.kind()).find_map(|kind| installed.iter().find(|a| a.kind == kind)).cloned();
@@ -104,7 +105,7 @@ fn resolve_app(discovery: &Discovery, wanted: Option<&str>, recorded: &[Recorded
     }
 }
 
-/// What `browse firefox` works on.
+/// What `rowser firefox` works on.
 #[derive(Debug, Clone)]
 struct Target {
     app: App,
@@ -150,7 +151,10 @@ pub fn connect(options: &Options) -> anyhow::Result<i32> {
                 return Ok(1);
             }
             Err(SelectError::None) => {
-                eprintln!("{} has no profile yet. Open it once and run `browse firefox` again, or use `browse firefox --dedicated` for a separate browse profile.", app.name);
+                eprintln!(
+                    "{} has no profile yet. Open it once and run `rowser firefox` again, or use `rowser firefox --dedicated` for a separate rowser profile.",
+                    app.name
+                );
                 return Ok(2);
             }
             Err(error @ (SelectError::Ambiguous(_) | SelectError::NotFound { .. })) => {
@@ -183,10 +187,10 @@ fn connected(key: &str) -> Option<Value> {
 fn unreadable(name: &str, detail: &str) -> String {
     if cfg!(target_os = "macos") {
         format!(
-            "! browse can't read {name}'s profile folder ({detail}). On macOS, omit --profile to launch {name}'s default profile without folder access, grant your terminal Full Disk Access in System Settings → Privacy & Security → Full Disk Access, or use `browse firefox --dedicated`."
+            "! rowser can't read {name}'s profile folder ({detail}). On macOS, omit --profile to launch {name}'s default profile without folder access, grant your terminal Full Disk Access in System Settings → Privacy & Security → Full Disk Access, or use `rowser firefox --dedicated`."
         )
     } else {
-        format!("! browse can't read {name}'s profile folder ({detail}). Use `browse firefox --dedicated` for a separate browse profile.")
+        format!("! rowser can't read {name}'s profile folder ({detail}). Use `rowser firefox --dedicated` for a separate rowser profile.")
     }
 }
 
@@ -210,7 +214,11 @@ fn run(target: Target, relaunch: bool) -> anyhow::Result<i32> {
         }
         ProfileState::NotRunning => start(&target),
         ProfileState::RunningNoBidi { .. } if target.dedicated => {
-            eprintln!("! browse's {name} profile ({}) is open without remote control. Quit that {name} window, then run `browse firefox --dedicated{}` again.", tilde(&target.profile), target.app_flag());
+            eprintln!(
+                "! Rowser's {name} profile ({}) is open without remote control. Quit that {name} window, then run `rowser firefox --dedicated{}` again.",
+                tilde(&target.profile),
+                target.app_flag()
+            );
             Ok(1)
         }
         ProfileState::RunningNoBidi { pid } => {
@@ -219,9 +227,12 @@ fn run(target: Target, relaunch: bool) -> anyhow::Result<i32> {
             } else if tty() {
                 ask(&name)?
             } else {
-                println!("{name} is open without remote control, so browse can't connect to it yet. Either:");
-                println!("  browse firefox --relaunch{}     restart {name} for browse; its windows and tabs come back (private windows don't)", target.app_flag());
-                println!("  browse firefox --dedicated{}    use a separate browse profile instead (none of your sign-ins)", target.app_flag());
+                println!("{name} is open without remote control, so rowser can't connect to it yet. Either:");
+                println!(
+                    "  rowser firefox --relaunch{}     restart {name} for browse; its windows and tabs come back (private windows don't)",
+                    target.app_flag()
+                );
+                println!("  rowser firefox --dedicated{}    use a separate rowser profile instead (none of your sign-ins)", target.app_flag());
                 println!("Agent: ask the user before running --relaunch (private windows won't restore).");
                 return Ok(2);
             };
@@ -246,7 +257,7 @@ fn run(target: Target, relaunch: bool) -> anyhow::Result<i32> {
 }
 
 fn ask(name: &str) -> anyhow::Result<Choice> {
-    println!("{name} is open without remote control, so browse can't connect to it yet.");
+    println!("{name} is open without remote control, so rowser can't connect to it yet.");
     print!("[r]elaunch {name} with session restore (private windows won't restore) / [d]edicated clean profile / [c]ancel: ");
     std::io::stdout().flush()?;
     let mut line = String::new();
@@ -271,10 +282,10 @@ user_pref("trailhead.firstrun.didSeeAboutWelcome", true);
 user_pref("remote.prefs.recommended", false);
 "#;
 
-/// The pref a dedicated profile made before browse set it may lack; `start` appends it to an existing user.js too.
+/// The pref a dedicated profile made before rowser set it may lack; `start` appends it to an existing user.js too.
 const RECOMMENDED_OFF: &str = "user_pref(\"remote.prefs.recommended\", false);";
 
-/// Writes a dedicated profile's user.js, or adds the recommended-prefs line to one made before browse set it.
+/// Writes a dedicated profile's user.js, or adds the recommended-prefs line to one made before rowser set it.
 fn ensure_dedicated_prefs(profile: &Path) -> std::io::Result<()> {
     browse_relay::paths::ensure_private_dir(profile)?;
     let user = profile.join("user.js");
@@ -319,7 +330,7 @@ fn launch_and_attach(target: &Target, prefs_added: bool) -> anyhow::Result<i32> 
     match wait_listening(&target.profile)? {
         Some(url) => attach(target, &url, prefs_added),
         None => {
-            eprintln!("! {} didn't start listening for browse within {} s. Close it and run `browse firefox` again.", target.app.name, WAIT.as_secs());
+            eprintln!("! {} didn't start listening for rowser within {} s. Close it and run `rowser firefox` again.", target.app.name, WAIT.as_secs());
             Ok(1)
         }
     }
@@ -348,12 +359,21 @@ fn launch_args(target: &Target) -> Vec<OsString> {
 
 fn launch(target: &Target) -> anyhow::Result<()> {
     let args = launch_args(target);
-    // A window on macOS opens through Launch Services, so it is the user's app (Dock, menu bar), not browse's child.
+    // A window on macOS opens through Launch Services, so it is the user's app (Dock, menu bar), not Rowser's child.
     if cfg!(target_os = "macos")
         && !target.headless
         && let Some(bundle) = &target.app.bundle
     {
-        let status = Command::new("open").arg("-n").arg("-a").arg(bundle).arg("--args").args(&args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status()?;
+        let status = Command::new("open")
+            .arg("-n")
+            .arg("-a")
+            .arg(bundle)
+            .arg("--args")
+            .args(&args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
         if !status.success() {
             bail!("couldn't open {} ({status})", bundle.display());
         }
@@ -398,11 +418,11 @@ fn detach(command: &mut Command) {
     }
 
     // Rust's Command::spawn passes bInheritHandles = TRUE on Windows when stdio is redirected to Stdio::null(),
-    // which otherwise leaks browse's parent stdout/stderr pipe handles into the detached Firefox process and hangs
+    // which otherwise leaks Rowser's parent stdout/stderr pipe handles into the detached Firefox process and hangs
     // piped callers (Command::output, PowerShell, Node/Bun) until Firefox exits.
     for std_handle in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
         // SAFETY: GetStdHandle returns NULL or INVALID_HANDLE_VALUE (-1) on failure; SetHandleInformation only
-        // clears HANDLE_FLAG_INHERIT for child processes without affecting browse's own I/O.
+        // clears HANDLE_FLAG_INHERIT for child processes without affecting Rowser's own I/O.
         unsafe {
             let handle = GetStdHandle(std_handle);
             if !handle.is_null() && handle as isize != -1 {
@@ -420,7 +440,7 @@ fn wait_listening(profile: &Path) -> anyhow::Result<Option<String>> {
     while Instant::now() < deadline {
         match firefox::state(profile) {
             ProfileState::Listening { url, .. } => return Ok(Some(url)),
-            ProfileState::Unreadable(detail) => bail!("browse can't read {}: {detail}", tilde(profile)),
+            ProfileState::Unreadable(detail) => bail!("rowser can't read {}: {detail}", tilde(profile)),
             _ => std::thread::sleep(Duration::from_millis(250)),
         }
     }
@@ -435,9 +455,10 @@ fn relaunch_now(target: &Target, pid: Option<u32>) -> anyhow::Result<i32> {
         Some(pid) => {
             println!("Quitting {name} (it asks about anything unsaved)…");
             let script = format!("ObjC.import(\"AppKit\"); $.NSRunningApplication.runningApplicationWithProcessIdentifier({pid}).terminate");
-            let _ = Command::new("osascript").args(["-l", "JavaScript", "-e", &script]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            let _ =
+                Command::new("osascript").args(["-l", "JavaScript", "-e", &script]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
         }
-        None => println!("Quit {name} now (its menu → Quit, or Ctrl+Q); browse waits up to {} s and opens it again with your tabs.", WAIT.as_secs()),
+        None => println!("Quit {name} now (its menu → Quit, or Ctrl+Q); rowser waits up to {} s and opens it again with your tabs.", WAIT.as_secs()),
     }
     let deadline = Instant::now() + WAIT;
     loop {
@@ -448,7 +469,7 @@ fn relaunch_now(target: &Target, pid: Option<u32>) -> anyhow::Result<i32> {
                 return Ok(1);
             }
             _ if Instant::now() > deadline => {
-                eprintln!("! {name} is still running. Quit it, then run `browse firefox --relaunch{}` again.", target.app_flag());
+                eprintln!("! {name} is still running. Quit it, then run `rowser firefox --relaunch{}` again.", target.app_flag());
                 return Ok(1);
             }
             _ => std::thread::sleep(Duration::from_millis(250)),
@@ -466,7 +487,7 @@ fn attach(target: &Target, url: &str, prefs_added: bool) -> anyhow::Result<i32> 
     let (status, answer) = relay::drivers("connect", &body)?;
     if status == 409 && answer["code"] == "driver-session-busy" {
         eprintln!(
-            "! {} already has a WebDriver BiDi session: another tool holds it, or an earlier one wasn't ended. Close that tool, or run `browse firefox --relaunch{}` to restart {} (ask first: private windows won't restore).",
+            "! {} already has a WebDriver BiDi session: another tool holds it, or an earlier one wasn't ended. Close that tool, or run `rowser firefox --relaunch{}` to restart {} (ask first: private windows won't restore).",
             target.app.name,
             target.app_flag(),
             target.app.name
@@ -489,31 +510,21 @@ fn attach(target: &Target, url: &str, prefs_added: bool) -> anyhow::Result<i32> 
     };
     firefox::record(&relay_api::paths(), record).context("couldn't record the connected profile")?;
     let browser = &answer["browser"];
-    println!("✓ Connected {} ({}) to browse as `{}`. Ask your agent to open a page.", target.app.name, tilde(&target.profile), text(browser, "id"));
-    println!("  While browse drives it, {} shows a robot icon in the address bar and pages see navigator.webdriver = true.", target.app.name);
+    println!("✓ Connected {} ({}) to rowser as `{}`. Ask your agent to open a page.", target.app.name, tilde(&target.profile), text(browser, "id"));
+    println!("  While rowser drives it, {} shows a robot icon in the address bar and pages see navigator.webdriver = true.", target.app.name);
     Ok(0)
 }
 
 /// Fallback when the OS (e.g. macOS App Data Protection) blocks reading Firefox's profile folder: let Firefox
 /// itself open its real default profile on a chosen loopback port, without touching ~/Library/Application Support.
-fn connect_without_profile_dir(
-    paths: &browse_relay::paths::Paths,
-    app: App,
-    recorded: &[RecordedFirefox],
-    relaunch: bool,
-) -> anyhow::Result<i32> {
+fn connect_without_profile_dir(paths: &browse_relay::paths::Paths, app: App, recorded: &[RecordedFirefox], relaunch: bool) -> anyhow::Result<i32> {
     let key = firefox::app_driver_key(app.kind);
     let flag = if app.kind == AppKind::Firefox { String::new() } else { format!(" --app {}", app.kind.id()) };
     if let Some(browser) = connected(&key) {
         println!("✓ Already connected: {} ({}).", text(&browser, "name"), text(&browser, "id"));
         return Ok(0);
     }
-    if let Some(url) = recorded
-        .iter()
-        .find(|r| r.driver_key() == key)
-        .and_then(|r| r.endpoint.as_deref())
-        .filter(|u| firefox::live_endpoint(u))
-    {
+    if let Some(url) = recorded.iter().find(|r| r.driver_key() == key).and_then(|r| r.endpoint.as_deref()).filter(|u| firefox::live_endpoint(u)) {
         return attach_default_profile(&app, &key, url);
     }
     if let Some(pid) = running_app_pid(&app) {
@@ -522,9 +533,9 @@ fn connect_without_profile_dir(
         } else if tty() {
             ask(&app.name)?
         } else {
-            println!("{} is open without remote control, so browse can't connect to it yet. Either:", app.name);
-            println!("  browse firefox --relaunch{flag}     restart {} for browse", app.name);
-            println!("  browse firefox --dedicated{flag}    use a separate browse profile instead (none of your sign-ins)");
+            println!("{} is open without remote control, so rowser can't connect to it yet. Either:", app.name);
+            println!("  rowser firefox --relaunch{flag}     restart {} for browse", app.name);
+            println!("  rowser firefox --dedicated{flag}    use a separate rowser profile instead (none of your sign-ins)");
             println!("Agent: ask the user before running --relaunch (private windows won't restore).");
             return Ok(2);
         };
@@ -548,10 +559,7 @@ fn connect_without_profile_dir(
             }
         }
     }
-    let port = std::net::TcpListener::bind("127.0.0.1:0")
-        .context("picking a local port for Firefox")?
-        .local_addr()?
-        .port();
+    let port = std::net::TcpListener::bind("127.0.0.1:0").context("picking a local port for Firefox")?.local_addr()?.port();
     let url = format!("ws://127.0.0.1:{port}/session");
     println!("Starting {} (default profile)…", app.name);
     launch_default_profile(&app, port)?;
@@ -562,7 +570,7 @@ fn connect_without_profile_dir(
         }
         std::thread::sleep(Duration::from_millis(250));
     }
-    eprintln!("! {} didn't start listening for browse within {} s. Close it and run `browse firefox` again.", app.name, WAIT.as_secs());
+    eprintln!("! {} didn't start listening for rowser within {} s. Close it and run `rowser firefox` again.", app.name, WAIT.as_secs());
     Ok(1)
 }
 
@@ -600,7 +608,7 @@ fn attach_default_profile(app: &App, key: &str, url: &str) -> anyhow::Result<i32
     let (status, answer) = relay::drivers("connect", &body)?;
     if status == 409 && answer["code"] == "driver-session-busy" {
         eprintln!(
-            "! {} already has a WebDriver BiDi session: another tool holds it, or an earlier one wasn't ended. Close that tool, or run `browse firefox --relaunch{flag}` to restart {}.",
+            "! {} already has a WebDriver BiDi session: another tool holds it, or an earlier one wasn't ended. Close that tool, or run `rowser firefox --relaunch{flag}` to restart {}.",
             app.name, app.name
         );
         return Ok(1);
@@ -621,8 +629,8 @@ fn attach_default_profile(app: &App, key: &str, url: &str) -> anyhow::Result<i32
     };
     firefox::record(&relay_api::paths(), record).context("couldn't record the connected Firefox")?;
     let browser = &answer["browser"];
-    println!("✓ Connected {} (default profile) to browse as `{}`. Ask your agent to open a page.", app.name, text(browser, "id"));
-    println!("  While browse drives it, {} shows a robot icon in the address bar and pages see navigator.webdriver = true.", app.name);
+    println!("✓ Connected {} (default profile) to rowser as `{}`. Ask your agent to open a page.", app.name, text(browser, "id"));
+    println!("  While rowser drives it, {} shows a robot icon in the address bar and pages see navigator.webdriver = true.", app.name);
     Ok(0)
 }
 
@@ -641,11 +649,7 @@ for (let i = 0; i < apps.count; i++) {{
 }}"#,
         serde_json::to_string(&target).ok()?
     );
-    let out = Command::new("osascript")
-        .args(["-l", "JavaScript", "-e", &script])
-        .stdin(Stdio::null())
-        .output()
-        .ok()?;
+    let out = Command::new("osascript").args(["-l", "JavaScript", "-e", &script]).stdin(Stdio::null()).output().ok()?;
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     text.lines().find_map(|line| line.trim().parse::<u32>().ok()).filter(|pid| *pid > 0)
 }
@@ -659,19 +663,14 @@ fn quit_app(name: &str, pid: u32, flag: &str) -> bool {
     if cfg!(target_os = "macos") {
         println!("Quitting {name} (it asks about anything unsaved)…");
         let script = format!("ObjC.import(\"AppKit\"); $.NSRunningApplication.runningApplicationWithProcessIdentifier({pid}).terminate");
-        let _ = Command::new("osascript")
-            .args(["-l", "JavaScript", "-e", &script])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        let _ = Command::new("osascript").args(["-l", "JavaScript", "-e", &script]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
     } else {
-        println!("Quit {name} now (its menu → Quit, or Ctrl+Q); browse waits up to {} s and opens it again.", WAIT.as_secs());
+        println!("Quit {name} now (its menu → Quit, or Ctrl+Q); rowser waits up to {} s and opens it again.", WAIT.as_secs());
     }
     let deadline = Instant::now() + WAIT;
     while browse_core::sys::process_alive(pid) {
         if Instant::now() > deadline {
-            eprintln!("! {name} is still running. Quit it, then run `browse firefox --relaunch{flag}` again.");
+            eprintln!("! {name} is still running. Quit it, then run `rowser firefox --relaunch{flag}` again.");
             return false;
         }
         std::thread::sleep(Duration::from_millis(250));
@@ -692,11 +691,11 @@ fn connect_url(url: &str) -> anyhow::Result<i32> {
     Ok(0)
 }
 
-/// `browse disconnect [browser]`: lets a directly driven browser go (quitting one browse started headless) and
+/// `rowser disconnect [browser]`: lets a directly driven browser go (quitting one rowser started headless) and
 /// forgets its profile, so the relay doesn't attach it again.
 pub fn disconnect(args: &[String]) -> anyhow::Result<i32> {
     if let Some(flag) = args.iter().find(|a| a.starts_with('-')) {
-        bail!("Unknown option {flag} for disconnect. Run `browse --help`.");
+        bail!("Unknown option {flag} for disconnect. Run `rowser --help`.");
     }
     if args.len() > 1 {
         bail!("disconnect takes one browser (its id or name)");
@@ -714,17 +713,20 @@ pub fn disconnect(args: &[String]) -> anyhow::Result<i32> {
         None if browsers.len() > 1 => {
             println!("Several browsers are connected directly; name one:");
             for browser in &browsers {
-                println!("  browse disconnect {}    {}", text(browser, "id"), text(browser, "name"));
+                println!("  rowser disconnect {}    {}", text(browser, "id"), text(browser, "name"));
             }
             return Ok(2);
         }
         None => browsers.first().cloned(),
     };
     let Some(browser) = chosen else {
-        println!("{}", match args.first() {
-            Some(wanted) => format!("No directly connected browser is called {wanted:?}."),
-            None => "No browser is connected directly.".into(),
-        });
+        println!(
+            "{}",
+            match args.first() {
+                Some(wanted) => format!("No directly connected browser is called {wanted:?}."),
+                None => "No browser is connected directly.".into(),
+            }
+        );
         return Ok(1);
     };
     let key = text(&browser, "key");
@@ -743,8 +745,8 @@ pub fn disconnect(args: &[String]) -> anyhow::Result<i32> {
     Ok(0)
 }
 
-/// `browse uninstall`'s part: quits the dedicated browsers browse started and takes browse's pref out of the real
-/// profiles it changed. Runs before the relay stops and browse's folders go.
+/// `rowser uninstall`'s part: quits the dedicated browsers rowser started and takes Rowser's pref out of the real
+/// profiles it changed. Runs before the relay stops and Rowser's folders go.
 pub fn uninstall() -> i32 {
     let paths = relay_api::paths();
     let recorded = firefox::read_recorded(&paths);
@@ -764,10 +766,10 @@ pub fn uninstall() -> i32 {
                 while firefox::state(&record.profile).running() && Instant::now() < deadline {
                     std::thread::sleep(Duration::from_millis(100));
                 }
-                println!("✓ Quit browse's {} ({})", record.display_name(), tilde(&record.profile));
+                println!("✓ Quit Rowser's {} ({})", record.display_name(), tilde(&record.profile));
             }
             _ => {
-                println!("! Couldn't quit browse's {} ({}); quit it yourself.", record.display_name(), tilde(&record.profile));
+                println!("! Couldn't quit Rowser's {} ({}); quit it yourself.", record.display_name(), tilde(&record.profile));
                 status = 1;
             }
         }
@@ -775,15 +777,19 @@ pub fn uninstall() -> i32 {
     for record in recorded.iter().filter(|r| !r.dedicated && r.prefs_added) {
         let prefs = record.profile.join("prefs.js");
         match firefox::remove_browse_prefs(&record.profile) {
-            Ok(true) => println!("✓ Took browse's remote.prefs.recommended line out of {}", tilde(&prefs)),
+            Ok(true) => println!("✓ Took Rowser's remote.prefs.recommended line out of {}", tilde(&prefs)),
             Ok(false) => {}
-            Err(_) => println!("! {} still has browse's line user_pref(\"remote.prefs.recommended\", false); remove it once {} is closed.", tilde(&prefs), record.display_name()),
+            Err(_) => println!(
+                "! {} still has Rowser's line user_pref(\"remote.prefs.recommended\", false); remove it once {} is closed.",
+                tilde(&prefs),
+                record.display_name()
+            ),
         }
     }
     status
 }
 
-/// Whether `browse install` should offer Firefox: installed apps, by name.
+/// Whether `rowser install` should offer Firefox: installed apps, by name.
 pub fn installed_names() -> Vec<String> {
     firefox::apps().into_iter().map(|a| a.name).collect()
 }
@@ -829,7 +835,7 @@ mod tests {
 
     #[test]
     fn dedicated_prefs_turn_remote_defaults_off() {
-        let dir = std::env::temp_dir().join(format!("browse-cli-firefox-prefs-{}", crate::session::random_u64()));
+        let dir = std::env::temp_dir().join(format!("rowser-cli-firefox-prefs-{}", crate::session::random_u64()));
         let profile = dir.join("p");
         std::fs::create_dir_all(&profile).unwrap();
         ensure_dedicated_prefs(&profile).unwrap();
@@ -838,16 +844,13 @@ mod tests {
         std::fs::write(profile.join("user.js"), "user_pref(\"a.b\", true);").unwrap();
         ensure_dedicated_prefs(&profile).unwrap();
         ensure_dedicated_prefs(&profile).unwrap();
-        assert_eq!(
-            std::fs::read_to_string(profile.join("user.js")).unwrap(),
-            "user_pref(\"a.b\", true);\nuser_pref(\"remote.prefs.recommended\", false);\n"
-        );
+        assert_eq!(std::fs::read_to_string(profile.join("user.js")).unwrap(), "user_pref(\"a.b\", true);\nuser_pref(\"remote.prefs.recommended\", false);\n");
         std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
     fn apps_resolve_by_id_path_or_record() {
-        let dir = std::env::temp_dir().join(format!("browse-cli-firefox-{}", crate::session::random_u64()));
+        let dir = std::env::temp_dir().join(format!("rowser-cli-firefox-{}", crate::session::random_u64()));
         let bundle = dir.join("Firefox Nightly.app/Contents/MacOS");
         std::fs::create_dir_all(&bundle).unwrap();
         std::fs::write(bundle.join("firefox"), b"").unwrap();
@@ -858,14 +861,32 @@ mod tests {
         assert_eq!(resolve_app(&discovery, None, &[]).unwrap().kind, AppKind::Nightly);
         assert_eq!(resolve_app(&discovery, Some("zen"), &[]).unwrap().kind, AppKind::Zen);
         assert!(resolve_app(&discovery, Some("firefox"), &[]).unwrap_err().contains("isn't installed"));
-        let record = RecordedFirefox { app: "zen".into(), exe: "/x".into(), profile: "/p".into(), endpoint: None, dedicated: false, headless: false, name: None, prefs_added: false };
+        let record = RecordedFirefox {
+            app: "zen".into(),
+            exe: "/x".into(),
+            profile: "/p".into(),
+            endpoint: None,
+            dedicated: false,
+            headless: false,
+            name: None,
+            prefs_added: false,
+        };
         assert_eq!(resolve_app(&discovery, None, &[record]).unwrap().kind, AppKind::Zen);
         let by_path = resolve_app(&discovery, Some(dir.join("Zen.app").to_str().unwrap()), &[]).unwrap();
         assert_eq!(by_path.bundle, Some(dir.join("Zen.app")));
         assert!(resolve_app(&Discovery::none(), None, &[]).unwrap_err().contains("No Firefox"));
         let custom = dir.join("firefox-custom");
         std::fs::write(&custom, b"").unwrap();
-        let record = RecordedFirefox { app: "firefox".into(), exe: custom.clone(), profile: "/p".into(), endpoint: None, dedicated: false, headless: false, name: None, prefs_added: false };
+        let record = RecordedFirefox {
+            app: "firefox".into(),
+            exe: custom.clone(),
+            profile: "/p".into(),
+            endpoint: None,
+            dedicated: false,
+            headless: false,
+            name: None,
+            prefs_added: false,
+        };
         assert_eq!(resolve_app(&discovery, None, std::slice::from_ref(&record)).unwrap().exe, custom, "a recorded Firefox outside the installed ones");
         assert_eq!(resolve_app(&Discovery::none(), None, &[record]).unwrap().exe, custom);
         std::fs::remove_dir_all(dir).unwrap();

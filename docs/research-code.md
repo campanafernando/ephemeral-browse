@@ -15,7 +15,7 @@ Fork = Rust engine + (untouched in v1) extension, protocol v3 kept.
 
 ## 1. Crates — `rust/crates/*` (9)
 
-Workspace `rust/Cargo.toml:1-37`: members `crates/*`, v0.3.1, edition 2024,
+Workspace `rust/Cargo.toml:1-37`: members `crates/*`, v0.4.0, edition 2024,
 MIT. Release profile `opt-level=z,lto,strip,panic=abort` + opt3 overrides
 for hot crates (`:28-37`).
 
@@ -187,6 +187,24 @@ actionable `json_ld` error (fix); drain-before-export for the HAR
 finalize race (fix2, `f899fa8`); actionable invalid field-selector error
 (fix3b, `bdd22a5`; recheck E2E 7/7). Details/evidence: `docs/limits-stress.md` §6.
 
+### Post-v1 addendum — federation `lease` (branch `federation-mcp`)
+
+One MCP only: the same `browse mcp` binary/config (no wrapper/service/Docker
+change). The generic `lease` tool joins the relay toolset
+(`acquire`/`renew`/`release`/`status`/`list`; Plain + Execute surfaces), so
+relay tools go 5 → 6 and the counts quoted above are **superseded**:
+fork linked 33 → 34, Plain 31 → 32, Execute 5 → 6, all_mcp 32 → 33 (`pdf`
+off). The 26 upstream tools (§4) remain intact; `lease` is the 6th fork
+addition. Lease state is in relay memory beside the tab registry (§5):
+`ttlSeconds` 1–3600 (default 60), `fencing` monotonic per tab on each new
+grant, advisory only (no other tool checks it in v0), lost on relay restart,
+`owner` an explicit label with no session identity. This does not change the
+§5 concurrency model (chosen-id busy guard, numeric-tab interleave) — races
+use numeric tab ids. Stress: `lease-race` via the built Rust binary only
+(`BROWSE_STRESS_BINARY=<built rust browse> node stress/run-scenarios.ts
+--only lease-race`); the default TS CLI has no `lease`. See
+`docs/federation-v0.md`.
+
 ## 8. License / trademark
 
 MIT permits fork/rename/sublicense keeping copyright + permission notice
@@ -237,3 +255,64 @@ not executed; CDP-vs-debugger same-tab conflict inferred from extension
 code + Chrome docs (later proven in lab — see `docs/limits-stress.md`);
 `cli/` legacy not audited beyond shipped-status; trademark law beyond
 literal MIT not verified.
+
+## 12. Post-v1 addendum — code map for session / resolver / HITL rect
+
+Section 1's tool counts and seam notes are the v1 record (`browse-page`
+16 tools then). On this branch (one `browse mcp`, no new service):
+
+- **Session:** validator + `SESSION_HEADER`/`SESSION_META_KEY` in
+  `browse-core`; per-request `_meta` extraction in `browse/src/mcp.rs`;
+  `call_keyed_session` header push (tool calls only) in
+  `browse/src/relay.rs`; relay `SessionClaim` task-local + generic lease
+  logging in `browse-relay/src/serve.rs`; `lease_effective_owner`
+  (Valid/Invalid/Absent) in `browse-relay/src/tools.rs`. Chosen over a
+  `ToolContext.session` field to avoid constructor churn in non-relay
+  crates; nested `execute` inherits the scope.
+- **Secrets:** `secrets` module in `browse-core` (`SecretRef`,
+  `SecretValue`, `ResolvedSecret`, `SecretResolver`, per-tab
+  `SecretRegistry` in tab state); `browse-page/src/secret.rs`
+  (`fill_secret`, registered in `tools.rs` — page tools 16 → 17) with
+  snapshot/eval scrubbing wired in `tools.rs`; relay frame/pair checks in
+  `browse-relay/src/domain.rs` + `browser.rs` hooks, process-wide resolver
+  slot (`set_secret_resolver`) + post-call scrub in `serve.rs`; capture
+  seeding (`add_redactions_only`, network `finish(entries, seed)`, HAR/
+  extract) in `browse-capture`. No provider HTTP anywhere in the fork.
+- **HITL rect:** `browse-page/src/challenge.rs` only (`RectCss`,
+  first-visible selection, `locate`/`target` via `element_rect_in_page`,
+  origin-only `Outcome.url`). No relay/transport change, no
+  `DOM.getBoxModel`.
+
+Verified counts (`pdf` off): relay 6 + page 17 + capture 11 + `execute` 1 =
+linked 35; Plain 33; Execute 6 (`EXECUTE_SURFACE` in
+`browse-relay/src/surface.rs` unchanged — `fill_secret` not added there);
+all_mcp 34. The frozen ephemeral-v1 binary (`bdd22a5`) has none of this.
+Detail/residuals: `docs/federation-v1.md`.
+
+## 13. Post-v1 addendum — code map for the federation close-out
+
+Section 12's map is the v1-plus-session/resolver/rect record. The close-out
+slice adds, still on one `browse mcp`, no new service:
+
+- **HITL S4b–S4d:** `browse-page/src/hitl.rs` (session types, fraction →
+  CSS px, DIP clip conversion, fresh target via `challenge::locate`) + per-tab
+  `hitl`/`hitl_completed` in `browse-page/src/state.rs`, registered in
+  `browse-page/src/tools.rs` (page tools 17 → 18) with schemas in
+  `schemas.rs`. Raster crop uses the existing `browse-cdp/src/raster.rs`
+  path (no CDP `clip` on a visible tab).
+- **Lease enforcement:** `LeaseEnforce` mode parse, gated sets
+  (`LEASE_WRITE_TOOLS`, `LEASE_ALL_EXTRA_TOOLS`), `lease_write_refusal` and
+  `lease_call_refusal` in `browse-relay/src/tools.rs`; the dispatch check in
+  `browse-relay/src/serve.rs` (`call_tool_with_session`, after tab
+  resolution, before busy marking). Tests in `lease_tests.rs` and
+  `browse/tests/mcp_protocol.rs`.
+- **HTTP resolver:** `browse-relay/src/http_resolver.rs` (`HttpSecretResolver`,
+  `URL_ENV`/`TOKEN_ENV`, 5 s timeout, 64 KiB cap) installed at startup from
+  `serve.rs`; `SecretResolver::resolve_in_context` + the frame-origin argument
+  in `browse-core`/`browse-page/src/secret.rs`. The private adapter is not in
+  this repo.
+
+Verified counts (`pdf` off): relay 6 + page 18 + capture 11 + `execute` 1 =
+linked 36; Plain 34; Execute 6 (`EXECUTE_SURFACE` unchanged); all_mcp 35.
+The frozen ephemeral-v1 binary (`bdd22a5`) has none of this.
+Detail/residuals: `docs/federation-v1.md`, `docs/federation-close.md`.

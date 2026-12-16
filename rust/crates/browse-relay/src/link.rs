@@ -3,8 +3,8 @@
 //! answering WebSocket pings, or the worker stops answering for a minute (then it is asked to reload).
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -107,7 +107,9 @@ pub struct Link {
     pub capabilities: HashSet<String>,
     pub local: bool,
     pub connected_at: u64,
-    out: mpsc::UnboundedSender<Message>,
+    out: mpsc::Sender<Message>,
+    /// Outbound messages dropped because the bounded socket queue was full (fire-and-forget sends only).
+    dropped_outbound: AtomicU64,
     timeouts: Timeouts,
     pending: Mutex<HashMap<u64, Pending>>,
     next_id: AtomicU64,
@@ -147,7 +149,7 @@ pub struct LinkInfo {
 }
 
 impl Link {
-    pub fn new(info: LinkInfo, out: mpsc::UnboundedSender<Message>, timeouts: Timeouts) -> Self {
+    pub fn new(info: LinkInfo, out: mpsc::Sender<Message>, timeouts: Timeouts) -> Self {
         Self {
             key: info.key,
             id: info.id,
@@ -161,6 +163,7 @@ impl Link {
             local: info.local,
             connected_at: browse_core::time::now_ms(),
             out,
+            dropped_outbound: AtomicU64::new(0),
             timeouts,
             pending: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
@@ -241,8 +244,24 @@ impl Link {
         *self.idle_ttl.lock().unwrap() = Some(ttl);
     }
 
+    /// Fire-and-forget outbound sends dropped because the bounded socket queue was full.
+    pub fn dropped_outbound(&self) -> u64 {
+        self.dropped_outbound.load(Ordering::SeqCst)
+    }
+
+    /// Drop-not-block: a wedged socket writer must not stall relay loops behind a full queue.
+    fn offer(&self, message: Message) {
+        match self.out.try_send(message) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.dropped_outbound.fetch_add(1, Ordering::SeqCst);
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {}
+        }
+    }
+
     pub fn send_raw(&self, value: &Value) {
-        let _ = self.out.send(Message::Text(value.to_string().into()));
+        self.offer(Message::Text(value.to_string().into()));
     }
 
     /// The relay ends the link: it stops counting as connected now, and the socket's loop drops it without waiting
@@ -251,7 +270,7 @@ impl Link {
         if !self.closed.swap(true, Ordering::SeqCst) {
             rlog!("extension.closing", browser = self.id.clone(), code = code, reason = reason);
         }
-        let _ = self.out.send(Message::Close(Some(CloseFrame { code: CloseCode::from(code), reason: reason.to_string().into() })));
+        self.offer(Message::Close(Some(CloseFrame { code: CloseCode::from(code), reason: reason.to_string().into() })));
         self.closing.notify_one();
     }
 
@@ -343,8 +362,11 @@ impl Link {
         if !params.is_null() {
             message["params"] = params;
         }
-        if self.out.send(Message::Text(message.to_string().into())).is_err() {
-            return Err(RpcError::NotConnected(NOT_CONNECTED.into()));
+        // Backpressure with the call's own budget: a wedged writer fails this call, never queues without bound.
+        match tokio::time::timeout(limit, self.out.send(Message::Text(message.to_string().into()))).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) => return Err(RpcError::NotConnected(NOT_CONNECTED.into())),
+            Err(_) => return Err(RpcError::Timeout(format!("Extension command timed out after {}ms: {method}", limit.as_millis()))),
         }
         let outcome = tokio::time::timeout(limit, receive).await;
         drop(guard);
@@ -400,7 +422,7 @@ impl Link {
             let notified = link.pong.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            let _ = link.out.send(Message::Ping(Vec::new().into()));
+            let _ = link.out.send(Message::Ping(Vec::new().into())).await;
             let answered = tokio::time::timeout(link.timeouts.liveness, notified).await.is_ok();
             link.probing.store(false, Ordering::SeqCst);
             if !answered {
@@ -431,7 +453,7 @@ mod tests {
 
     /// A link to a fake extension announcing `capabilities` that answers every command with `answer`.
     fn link(capabilities: &[&str], answer: Value) -> (Arc<Link>, Arc<Mutex<Vec<Value>>>) {
-        let (out, mut sent) = mpsc::unbounded_channel::<Message>();
+        let (out, mut sent) = mpsc::channel::<Message>(256);
         let link = Arc::new(Link::new(info(capabilities), out, Timeouts::from_env()));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let (answering, recorded) = (link.clone(), seen.clone());
@@ -474,7 +496,7 @@ mod tests {
     /// An aborted call (its HTTP client went away) frees its pending slot and ping count at once.
     #[tokio::test]
     async fn an_aborted_call_frees_its_slot() {
-        let (out, _sent) = mpsc::unbounded_channel::<Message>();
+        let (out, _sent) = mpsc::channel::<Message>(256);
         let link = Arc::new(Link::new(info(&[]), out, Timeouts::from_env()));
         let waiting = link.clone();
         let call = tokio::spawn(async move { waiting.call("ping", Value::Null, Some(Duration::from_secs(60))).await });
@@ -486,6 +508,22 @@ mod tests {
         assert!(call.await.unwrap_err().is_cancelled());
         assert!(link.pending.lock().unwrap().is_empty());
         assert!(!link.ping_pending());
+    }
+
+    #[test]
+    fn outbound_sends_drop_when_full_and_count() {
+        let (out, mut sent) = mpsc::channel::<Message>(1);
+        let link = Link::new(info(&[]), out, Timeouts::from_env());
+        link.send_raw(&json!({ "n": 1 }));
+        link.send_raw(&json!({ "n": 2 }));
+        assert_eq!(link.dropped_outbound(), 1, "the second send drops instead of queueing without bound");
+        match sent.try_recv() {
+            Ok(Message::Text(text)) => assert_eq!(text.as_str(), r#"{"n":1}"#, "order is preserved"),
+            _ => panic!("the queued message is missing"),
+        }
+        drop(sent);
+        link.send_raw(&json!({ "n": 3 }));
+        assert_eq!(link.dropped_outbound(), 1, "a closed socket is not counted as a full-queue drop");
     }
 
     #[test]

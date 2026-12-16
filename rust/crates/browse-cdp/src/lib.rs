@@ -10,6 +10,7 @@
 //! - Dialog scope tracking, DOM key-to-CDP translation, and tiled fallback for oversized screenshots
 //! - On-screen screenshot regions cut out of a clip-less viewport capture, so the user's view never resizes
 
+pub mod browser;
 mod console;
 mod eval;
 mod file_chooser;
@@ -20,7 +21,12 @@ mod raster;
 mod screencast;
 pub mod wire;
 
-pub use wire::{Cdp, CdpError, CdpEvent, DEBUGGER_REATTACHED};
+pub use wire::{Cdp, CdpError, CdpEvent, DEBUGGER_REATTACHED, StreamStats, StreamStatsSnapshot};
+
+/// Capacity of one tab's `PageEvent` broadcast. Page events are small (frame ids, urls, load states), so 512 is a
+/// wide margin over any burst a navigation produces — a quarter of the old 2048 that sat on top of the connection
+/// ring's retention. Lagging subscribers see `Lagged` (counted in `StreamStats`), never a panic or a wedge.
+pub const PAGE_EVENT_CAPACITY: usize = 512;
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -28,19 +34,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use base64::Engine;
 use browse_core::{
-    Arg, BodyKind, CallOptions, CaptureDriver, CloseReason, ConsoleEvent, Dialog, DialogKind, DocumentId, DragOutcome,
-    DriverError, DriverResult, Emulation, Eval, FileChooser, FileChooserArm, Frame, FrameId, Image, KeyEvent,
-    LoadState, Modifiers, NavigationError, NavigationErrorKind, NavigationId, NetQuiet, NetQuietDisarm, NetworkEvent, NetworkOptions, PageEvent, PdfOptions,
-    PointerEvent, PointerStep, Realm, Receiver, RemoteRef, RequestId, Screencast, ScreencastFrame, ScreencastOptions,
-    Screenshot, Subscription, TabDriver, Viewport, World,
+    Arg, BodyKind, CallOptions, CaptureDriver, CloseReason, ConsoleEvent, Dialog, DialogKind, DocumentId, DragOutcome, DriverError, DriverResult, Emulation,
+    Eval, FileChooser, FileChooserArm, Frame, FrameId, Image, KeyEvent, LoadState, Modifiers, NavigationError, NavigationErrorKind, NavigationId, NetQuiet,
+    NetQuietDisarm, NetworkEvent, NetworkOptions, PageEvent, PdfOptions, PointerEvent, PointerStep, Realm, Receiver, RemoteRef, RequestId, Screencast,
+    ScreencastFrame, ScreencastOptions, Screenshot, Subscription, TabDriver, Viewport, World,
 };
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 
-use crate::network::{NetworkBodyMap, NetworkDomain};
 use crate::file_chooser::{PendingFileChooser, file_chooser_frame, file_chooser_session_gone};
+use crate::network::{NetworkBodyMap, NetworkDomain};
 use crate::wire::map_cdp_error;
 
 pub(crate) fn str_of(value: &Value, key: &str) -> String {
@@ -87,6 +91,8 @@ pub(crate) struct DriverState {
 
 pub(crate) struct Shared {
     pub(crate) cdp: Arc<dyn Cdp>,
+    /// Backpressure counters for this tab's pumps and screencast (see `wire::StreamStats`).
+    pub(crate) stats: Arc<StreamStats>,
     pub(crate) world_name: String,
     pub(crate) state: Mutex<DriverState>,
     pub(crate) events: Mutex<Option<broadcast::Sender<PageEvent>>>,
@@ -125,22 +131,11 @@ impl Shared {
     }
 
     pub(crate) fn session_for(&self, frame: &FrameId) -> Option<String> {
-        self.state
-            .lock()
-            .unwrap()
-            .frames
-            .get(frame)
-            .and_then(|entry| entry.session.clone())
+        self.state.lock().unwrap().frames.get(frame).and_then(|entry| entry.session.clone())
     }
 
     pub(crate) fn document_for(&self, frame: &FrameId) -> DocumentId {
-        self.state
-            .lock()
-            .unwrap()
-            .frames
-            .get(frame)
-            .map(|entry| entry.frame.document)
-            .unwrap_or_default()
+        self.state.lock().unwrap().frames.get(frame).map(|entry| entry.frame.document).unwrap_or_default()
     }
 
     pub(crate) async fn ensure_page_enabled(&self) -> DriverResult<()> {
@@ -152,20 +147,12 @@ impl Shared {
                 let lifecycle = self.cdp.send("Page.setLifecycleEventsEnabled", json!({ "enabled": true }), None);
                 let focus = self.cdp.send("Emulation.setFocusEmulationEnabled", json!({ "enabled": true }), None);
                 let frames = async {
-                    let tree = self
-                        .cdp
-                        .send("Page.getFrameTree", json!({}), None)
-                        .await
-                        .map_err(map_cdp_error)?;
+                    let tree = self.cdp.send("Page.getFrameTree", json!({}), None).await.map_err(map_cdp_error)?;
                     self.merge_frame_tree(&tree["frameTree"], None, true, None);
                     let wait_for_debugger = self.network_domain.lock().unwrap().capture;
                     let _ = self
                         .cdp
-                        .send(
-                            "Target.setAutoAttach",
-                            json!({ "autoAttach": true, "waitForDebuggerOnStart": wait_for_debugger, "flatten": true }),
-                            None,
-                        )
+                        .send("Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": wait_for_debugger, "flatten": true }), None)
                         .await;
                     Ok::<_, DriverError>(())
                 };
@@ -198,18 +185,11 @@ impl Shared {
 
     /// Sets up what the driver needs on a new attachment: it has Page enabled again (by the relay), but nothing else.
     async fn catch_up_after_reattach(&self) -> DriverResult<()> {
-        self.cdp
-            .send("Page.setLifecycleEventsEnabled", json!({ "enabled": true }), None)
-            .await
-            .map_err(map_cdp_error)?;
+        self.cdp.send("Page.setLifecycleEventsEnabled", json!({ "enabled": true }), None).await.map_err(map_cdp_error)?;
         self.reconcile_frame_tree().await?;
         let wait_for_debugger = self.network_domain.lock().unwrap().capture;
         self.cdp
-            .send(
-                "Target.setAutoAttach",
-                json!({ "autoAttach": true, "waitForDebuggerOnStart": wait_for_debugger, "flatten": true }),
-                None,
-            )
+            .send("Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": wait_for_debugger, "flatten": true }), None)
             .await
             .map_err(map_cdp_error)?;
         Ok(())
@@ -218,21 +198,13 @@ impl Shared {
     /// Reads the page's frame tree again and reports what changed since the driver last knew it: frames gone, frames
     /// new, and documents replaced (the page navigated while the debugger was away).
     pub(crate) async fn reconcile_frame_tree(&self) -> DriverResult<()> {
-        let tree = self
-            .cdp
-            .send("Page.getFrameTree", json!({}), None)
-            .await
-            .map_err(map_cdp_error)?;
+        let tree = self.cdp.send("Page.getFrameTree", json!({}), None).await.map_err(map_cdp_error)?;
         let mut present = HashSet::new();
         Self::tree_ids(&tree["frameTree"], &mut present);
         let (gone, before) = {
             let mut st = self.state.lock().unwrap();
-            let gone: Vec<FrameId> = st
-                .frames
-                .values()
-                .filter(|e| e.session.is_none() && !present.contains(e.frame.id.as_str()))
-                .map(|e| e.frame.id.clone())
-                .collect();
+            let gone: Vec<FrameId> =
+                st.frames.values().filter(|e| e.session.is_none() && !present.contains(e.frame.id.as_str())).map(|e| e.frame.id.clone()).collect();
             for id in &gone {
                 Self::remove_frame_tree(&mut st, id);
             }
@@ -267,13 +239,7 @@ impl Shared {
         }
     }
 
-    fn merge_frame_tree(
-        &self,
-        node: &Value,
-        session: Option<&str>,
-        is_root: bool,
-        root_parent: Option<(FrameId, FrameId)>,
-    ) -> Vec<Frame> {
+    fn merge_frame_tree(&self, node: &Value, session: Option<&str>, is_root: bool, root_parent: Option<(FrameId, FrameId)>) -> Vec<Frame> {
         let mut st = self.state.lock().unwrap();
         let mut collected = Vec::new();
         Self::merge_node(&mut st, node, session, is_root, &mut collected);
@@ -289,13 +255,7 @@ impl Shared {
         collected
     }
 
-    fn merge_node(
-        st: &mut DriverState,
-        node: &Value,
-        session: Option<&str>,
-        is_root: bool,
-        out: &mut Vec<Frame>,
-    ) {
+    fn merge_node(st: &mut DriverState, node: &Value, session: Option<&str>, is_root: bool, out: &mut Vec<Frame>) {
         let frame_obj = &node["frame"];
         let id_str = str_of(frame_obj, "id");
         if id_str.is_empty() {
@@ -305,22 +265,13 @@ impl Shared {
         if is_root && session.is_none() {
             st.main_frame = Some(id.clone());
         }
-        let parent = frame_obj
-            .get("parentId")
-            .and_then(Value::as_str)
-            .map(FrameId::from);
+        let parent = frame_obj.get("parentId").and_then(Value::as_str).map(FrameId::from);
         let url = format!("{}{}", str_of(frame_obj, "url"), str_of(frame_obj, "urlFragment"));
         let name = str_of(frame_obj, "name");
         let loader = str_of(frame_obj, "loaderId");
 
         let entry = st.frames.entry(id.clone()).or_insert_with(|| FrameEntry {
-            frame: Frame {
-                id: id.clone(),
-                parent: parent.clone(),
-                url: String::new(),
-                name: String::new(),
-                document: DocumentId::next(),
-            },
+            frame: Frame { id: id.clone(), parent: parent.clone(), url: String::new(), name: String::new(), document: DocumentId::next() },
             loader_id: String::new(),
             session: session.map(str::to_string),
         });
@@ -352,12 +303,7 @@ impl Shared {
     }
 
     fn remove_frame_tree(st: &mut DriverState, id: &FrameId) {
-        let children: Vec<FrameId> = st
-            .frames
-            .values()
-            .filter(|e| e.frame.parent.as_ref() == Some(id))
-            .map(|e| e.frame.id.clone())
-            .collect();
+        let children: Vec<FrameId> = st.frames.values().filter(|e| e.frame.parent.as_ref() == Some(id)).map(|e| e.frame.id.clone()).collect();
         for child in children {
             Self::remove_frame_tree(st, &child);
         }
@@ -378,13 +324,7 @@ impl Shared {
                 let frame = {
                     let mut st = self.state.lock().unwrap();
                     let entry = st.frames.entry(id.clone()).or_insert_with(|| FrameEntry {
-                        frame: Frame {
-                            id: id.clone(),
-                            parent: parent.clone(),
-                            url: String::new(),
-                            name: String::new(),
-                            document: DocumentId::next(),
-                        },
+                        frame: Frame { id: id.clone(), parent: parent.clone(), url: String::new(), name: String::new(), document: DocumentId::next() },
                         loader_id: String::new(),
                         session: session.clone(),
                     });
@@ -400,11 +340,7 @@ impl Shared {
                     return;
                 }
                 let unreachable = str_of(frame_obj, "unreachableUrl");
-                let url = if unreachable.is_empty() {
-                    format!("{}{}", str_of(frame_obj, "url"), str_of(frame_obj, "urlFragment"))
-                } else {
-                    unreachable
-                };
+                let url = if unreachable.is_empty() { format!("{}{}", str_of(frame_obj, "url"), str_of(frame_obj, "urlFragment")) } else { unreachable };
                 let name = str_of(frame_obj, "name");
                 let parent = frame_obj.get("parentId").and_then(Value::as_str).map(FrameId::from);
                 let loader = str_of(frame_obj, "loaderId");
@@ -416,13 +352,7 @@ impl Shared {
                         st.main_frame = Some(id.clone());
                     }
                     let entry = st.frames.entry(id.clone()).or_insert_with(|| FrameEntry {
-                        frame: Frame {
-                            id: id.clone(),
-                            parent: parent.clone(),
-                            url: String::new(),
-                            name: String::new(),
-                            document: DocumentId::next(),
-                        },
+                        frame: Frame { id: id.clone(), parent: parent.clone(), url: String::new(), name: String::new(), document: DocumentId::next() },
                         loader_id: String::new(),
                         session: session.clone(),
                     });
@@ -438,12 +368,8 @@ impl Shared {
                     }
                     let document = entry.frame.document;
                     st.isolated_worlds.retain(|(f, _), _| f != &id);
-                    let children: Vec<FrameId> = st
-                        .frames
-                        .values()
-                        .filter(|e| e.frame.parent.as_ref() == Some(&id) && e.session == session)
-                        .map(|e| e.frame.id.clone())
-                        .collect();
+                    let children: Vec<FrameId> =
+                        st.frames.values().filter(|e| e.frame.parent.as_ref() == Some(&id) && e.session == session).map(|e| e.frame.id.clone()).collect();
                     for child in &children {
                         Self::remove_frame_tree(&mut st, child);
                     }
@@ -479,9 +405,8 @@ impl Shared {
                     let st = self.state.lock().unwrap();
                     let main_matches = st.main_frame.as_ref() == Some(&id);
                     let current = st.frames.get(&id).map(|e| e.frame.url.clone()).unwrap_or_default();
-                    let same_doc = kind == "sameDocument"
-                        || kind == "historySameDocument"
-                        || (kind.is_empty() && browse_core::is_fragment_change(&current, &url));
+                    let same_doc =
+                        kind == "sameDocument" || kind == "historySameDocument" || (kind.is_empty() && browse_core::is_fragment_change(&current, &url));
                     main_matches && !same_doc
                 };
                 if is_main {
@@ -540,16 +465,10 @@ impl Shared {
             "Page.domContentEventFired" | "Page.loadEventFired" if session.is_none() => {
                 let target = {
                     let st = self.state.lock().unwrap();
-                    st.main_frame
-                        .as_ref()
-                        .and_then(|id| st.frames.get(id).map(|e| (id.clone(), e.frame.document)))
+                    st.main_frame.as_ref().and_then(|id| st.frames.get(id).map(|e| (id.clone(), e.frame.document)))
                 };
                 if let Some((frame, document)) = target {
-                    let state = if event.method == "Page.loadEventFired" {
-                        LoadState::Load
-                    } else {
-                        LoadState::DomContentLoaded
-                    };
+                    let state = if event.method == "Page.loadEventFired" { LoadState::Load } else { LoadState::DomContentLoaded };
                     self.emit(PageEvent::Loaded { frame, document, state });
                 }
             }
@@ -578,11 +497,7 @@ impl Shared {
                 }
                 let named = str_of(params, "frameId");
                 let Some((frame, document)) = file_chooser_frame(&st, &named, &session) else { return };
-                st.file_chooser = Some(PendingFileChooser {
-                    frame,
-                    document,
-                    backend_node_id: params.get("backendNodeId").and_then(Value::as_i64),
-                });
+                st.file_chooser = Some(PendingFileChooser { frame, document, backend_node_id: params.get("backendNodeId").and_then(Value::as_i64) });
                 drop(st);
                 self.file_chooser_watch.send_modify(|n| *n += 1);
             }
@@ -594,11 +509,7 @@ impl Shared {
                 self.emit_closed(CloseReason::Crashed);
             }
             "Inspector.detached" if session.is_none() => {
-                let reason = params
-                    .get("reason")
-                    .and_then(Value::as_str)
-                    .unwrap_or("detached")
-                    .to_string();
+                let reason = params.get("reason").and_then(Value::as_str).unwrap_or("detached").to_string();
                 self.emit_closed(CloseReason::Detached(reason));
             }
             "Target.attachedToTarget" => {
@@ -617,10 +528,7 @@ impl Shared {
                 } else if waiting {
                     tokio::spawn(async move {
                         shared.wait_for_network_session(&child).await;
-                        let _ = shared
-                            .cdp
-                            .send("Runtime.runIfWaitingForDebugger", json!({}), Some(&child))
-                            .await;
+                        let _ = shared.cdp.send("Runtime.runIfWaitingForDebugger", json!({}), Some(&child)).await;
                     });
                 }
             }
@@ -651,12 +559,8 @@ impl Shared {
                     let mut st = self.state.lock().unwrap();
                     st.ready_sessions.remove(&child);
                     if st.sessions.remove(&child).is_some() {
-                        let ids: Vec<FrameId> = st
-                            .frames
-                            .values()
-                            .filter(|e| e.session.as_deref() == Some(child.as_str()))
-                            .map(|e| e.frame.id.clone())
-                            .collect();
+                        let ids: Vec<FrameId> =
+                            st.frames.values().filter(|e| e.session.as_deref() == Some(child.as_str())).map(|e| e.frame.id.clone()).collect();
                         for id in &ids {
                             st.frames.remove(id);
                             st.isolated_worlds.retain(|(f, _), _| f != id);
@@ -698,13 +602,7 @@ impl Shared {
         .await;
     }
 
-    async fn attach_child(
-        self: Arc<Self>,
-        session: String,
-        target_id: FrameId,
-        parent_frame: Option<FrameId>,
-        waiting: bool,
-    ) {
+    async fn attach_child(self: Arc<Self>, session: String, target_id: FrameId, parent_frame: Option<FrameId>, waiting: bool) {
         let s = Some(session.as_str());
         if self.cdp.send("Page.enable", json!({}), s).await.is_ok() {
             self.state.lock().unwrap().ready_sessions.insert(session.clone());
@@ -720,10 +618,7 @@ impl Shared {
                 (st.intercept_file_chooser && st.ready_sessions.contains(&session)).then_some(st.file_chooser_generation)
             };
             if let Some(generation) = generation {
-                if let Err(error) = self
-                    .cdp
-                    .send("Page.setInterceptFileChooserDialog", json!({ "enabled": true }), s)
-                    .await
+                if let Err(error) = self.cdp.send("Page.setInterceptFileChooserDialog", json!({ "enabled": true }), s).await
                     && !file_chooser_session_gone(&error)
                 {
                     eprintln!("browse: arming file chooser interception in a child frame failed: {error}");
@@ -735,27 +630,14 @@ impl Shared {
                     st.intercept_file_chooser && st.file_chooser_generation == generation
                 };
                 if !current {
-                    let _ = self
-                        .cdp
-                        .send("Page.setInterceptFileChooserDialog", json!({ "enabled": false }), s)
-                        .await;
+                    let _ = self.cdp.send("Page.setInterceptFileChooserDialog", json!({ "enabled": false }), s).await;
                 }
             }
         }
-        let _ = self
-            .cdp
-            .send("Page.setLifecycleEventsEnabled", json!({ "enabled": true }), s)
-            .await;
+        let _ = self.cdp.send("Page.setLifecycleEventsEnabled", json!({ "enabled": true }), s).await;
         let tree = self.cdp.send("Page.getFrameTree", json!({}), s).await;
         let wait_for_debugger = self.network_domain.lock().unwrap().capture;
-        let _ = self
-            .cdp
-            .send(
-                "Target.setAutoAttach",
-                json!({ "autoAttach": true, "waitForDebuggerOnStart": wait_for_debugger, "flatten": true }),
-                s,
-            )
-            .await;
+        let _ = self.cdp.send("Target.setAutoAttach", json!({ "autoAttach": true, "waitForDebuggerOnStart": wait_for_debugger, "flatten": true }), s).await;
         if waiting {
             self.wait_for_network_session(&session).await;
             let _ = self.cdp.send("Runtime.runIfWaitingForDebugger", json!({}), s).await;
@@ -786,11 +668,12 @@ pub struct CdpTabDriver {
 impl CdpTabDriver {
     pub fn new(cdp: Arc<dyn Cdp>) -> Arc<Self> {
         let mut raw_events = cdp.events();
-        let (events, _) = broadcast::channel(2048);
+        let (events, _) = broadcast::channel(PAGE_EVENT_CAPACITY);
         let (drag_watch, _) = watch::channel(0u64);
         let (file_chooser_watch, _) = watch::channel(0u64);
         let shared = Arc::new(Shared {
             cdp,
+            stats: Arc::new(StreamStats::default()),
             world_name: eval::world_name(),
             state: Mutex::new(DriverState::default()),
             events: Mutex::new(Some(events)),
@@ -808,7 +691,10 @@ impl CdpTabDriver {
             loop {
                 match raw_events.recv().await {
                     Ok(event) => pump_shared.handle_cdp_event(event),
-                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(broadcast::error::RecvError::Lagged(missed)) => {
+                        pump_shared.stats.note_lagged(missed);
+                        continue;
+                    }
                     Err(broadcast::error::RecvError::Closed) => break,
                 }
             }
@@ -820,6 +706,14 @@ impl CdpTabDriver {
 
     pub fn cdp(&self) -> &Arc<dyn Cdp> {
         &self.shared.cdp
+    }
+
+    /// A snapshot of this tab's backpressure counters (broadcast lag, screencast produce/deliver/coalesce/drop,
+    /// ack outcomes, base64 decode routing, network/console queue drops): cheap enough for status/telemetry
+    /// polling, free of any payload.
+    #[must_use]
+    pub fn stream_stats(&self) -> StreamStatsSnapshot {
+        self.shared.stats.snapshot()
     }
 }
 
@@ -844,12 +738,7 @@ impl TabDriver for CdpTabDriver {
         if !current.is_empty() {
             return Ok(current);
         }
-        let tree = self
-            .shared
-            .cdp
-            .send("Page.getFrameTree", json!({}), None)
-            .await
-            .map_err(map_cdp_error)?;
+        let tree = self.shared.cdp.send("Page.getFrameTree", json!({}), None).await.map_err(map_cdp_error)?;
         self.shared.merge_frame_tree(&tree["frameTree"], None, true, None);
         Ok(self.shared.ordered_frames())
     }
@@ -860,12 +749,7 @@ impl TabDriver for CdpTabDriver {
         if let Some(referrer) = referrer {
             params["referrer"] = json!(referrer);
         }
-        let result = self
-            .shared
-            .cdp
-            .send("Page.navigate", params, None)
-            .await
-            .map_err(map_cdp_error)?;
+        let result = self.shared.cdp.send("Page.navigate", params, None).await.map_err(map_cdp_error)?;
         if let Some(error) = result["errorText"].as_str().filter(|e| !e.is_empty())
             && error != "net::ERR_HTTP_RESPONSE_CODE_FAILURE"
         {
@@ -877,45 +761,26 @@ impl TabDriver for CdpTabDriver {
             } else {
                 NavigationErrorKind::Failed
             };
-            return Err(DriverError::Navigation(NavigationError {
-                kind,
-                detail: error.to_string(),
-            }));
+            return Err(DriverError::Navigation(NavigationError { kind, detail: error.to_string() }));
         }
-        Ok(result["loaderId"]
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .map(NavigationId::from))
+        Ok(result["loaderId"].as_str().filter(|s| !s.is_empty()).map(NavigationId::from))
     }
 
     async fn reload(&self, bypass_cache: bool) -> DriverResult<()> {
         self.shared.ensure_page_enabled().await?;
-        self.shared
-            .cdp
-            .send("Page.reload", json!({ "ignoreCache": bypass_cache }), None)
-            .await
-            .map_err(map_cdp_error)?;
+        self.shared.cdp.send("Page.reload", json!({ "ignoreCache": bypass_cache }), None).await.map_err(map_cdp_error)?;
         Ok(())
     }
 
     async fn traverse_history(&self, delta: i32) -> DriverResult<bool> {
         self.shared.ensure_page_enabled().await?;
-        let history = self
-            .shared
-            .cdp
-            .send("Page.getNavigationHistory", json!({}), None)
-            .await
-            .map_err(map_cdp_error)?;
+        let history = self.shared.cdp.send("Page.getNavigationHistory", json!({}), None).await.map_err(map_cdp_error)?;
         let index = history["currentIndex"].as_i64().unwrap_or(0) + delta as i64;
         let entries = history["entries"].as_array().cloned().unwrap_or_default();
         let Some(entry) = usize::try_from(index).ok().and_then(|i| entries.get(i)) else {
             return Ok(false);
         };
-        self.shared
-            .cdp
-            .send("Page.navigateToHistoryEntry", json!({ "entryId": entry["id"] }), None)
-            .await
-            .map_err(map_cdp_error)?;
+        self.shared.cdp.send("Page.navigateToHistoryEntry", json!({ "entryId": entry["id"] }), None).await.map_err(map_cdp_error)?;
         Ok(true)
     }
 
@@ -948,11 +813,7 @@ impl TabDriver for CdpTabDriver {
         let strings: Vec<String> = paths.iter().map(|p| p.display().to_string()).collect();
         self.shared
             .cdp
-            .send(
-                "DOM.setFileInputFiles",
-                json!({ "objectId": input.token(), "files": strings }),
-                session.as_deref(),
-            )
+            .send("DOM.setFileInputFiles", json!({ "objectId": input.token(), "files": strings }), session.as_deref())
             .await
             .map_err(map_cdp_error)?;
         Ok(())
@@ -979,20 +840,12 @@ impl TabDriver for CdpTabDriver {
     }
 
     async fn key(&self, event: KeyEvent) -> DriverResult<()> {
-        self.shared
-            .cdp
-            .send("Input.dispatchKeyEvent", input::key_event_params(&event), None)
-            .await
-            .map_err(map_cdp_error)?;
+        self.shared.cdp.send("Input.dispatchKeyEvent", input::key_event_params(&event), None).await.map_err(map_cdp_error)?;
         Ok(())
     }
 
     async fn insert_text(&self, text: &str) -> DriverResult<()> {
-        self.shared
-            .cdp
-            .send("Input.insertText", json!({ "text": text }), None)
-            .await
-            .map_err(map_cdp_error)?;
+        self.shared.cdp.send("Input.insertText", json!({ "text": text }), None).await.map_err(map_cdp_error)?;
         Ok(())
     }
 
@@ -1019,12 +872,7 @@ impl TabDriver for CdpTabDriver {
     }
 
     async fn viewport(&self) -> DriverResult<Viewport> {
-        let metrics = self
-            .shared
-            .cdp
-            .send("Page.getLayoutMetrics", json!({}), None)
-            .await
-            .map_err(map_cdp_error)?;
+        let metrics = self.shared.cdp.send("Page.getLayoutMetrics", json!({}), None).await.map_err(map_cdp_error)?;
         let css = metrics.get("cssVisualViewport").or_else(|| metrics.get("visualViewport"));
         let number = |value: Option<&Value>, key: &str| value.and_then(|v| v.get(key)).and_then(Value::as_f64);
         let width = number(css, "clientWidth").unwrap_or(1280.0);
@@ -1060,17 +908,9 @@ impl TabDriver for CdpTabDriver {
     async fn emulate(&self, change: Emulation) -> DriverResult<()> {
         match change {
             Emulation::Viewport(None) => {
-                self.shared
-                    .cdp
-                    .send("Emulation.clearDeviceMetricsOverride", json!({}), None)
-                    .await
-                    .map_err(map_cdp_error)?;
+                self.shared.cdp.send("Emulation.clearDeviceMetricsOverride", json!({}), None).await.map_err(map_cdp_error)?;
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                self.shared
-                    .cdp
-                    .send("Emulation.clearDeviceMetricsOverride", json!({}), None)
-                    .await
-                    .map_err(map_cdp_error)?;
+                self.shared.cdp.send("Emulation.clearDeviceMetricsOverride", json!({}), None).await.map_err(map_cdp_error)?;
             }
             Emulation::Viewport(Some(v)) => {
                 self.shared
@@ -1089,38 +929,18 @@ impl TabDriver for CdpTabDriver {
                     .map_err(map_cdp_error)?;
             }
             Emulation::Media(override_) => {
-                let features: Vec<Value> = override_
-                    .features
-                    .iter()
-                    .map(|f| json!({ "name": f.name, "value": f.value }))
-                    .collect();
+                let features: Vec<Value> = override_.features.iter().map(|f| json!({ "name": f.name, "value": f.value })).collect();
                 self.shared
                     .cdp
-                    .send(
-                        "Emulation.setEmulatedMedia",
-                        json!({ "media": override_.media, "features": features }),
-                        None,
-                    )
+                    .send("Emulation.setEmulatedMedia", json!({ "media": override_.media, "features": features }), None)
                     .await
                     .map_err(map_cdp_error)?;
             }
             Emulation::UserAgent(agent) => {
-                self.shared
-                    .cdp
-                    .send(
-                        "Emulation.setUserAgentOverride",
-                        json!({ "userAgent": agent.unwrap_or_default() }),
-                        None,
-                    )
-                    .await
-                    .map_err(map_cdp_error)?;
+                self.shared.cdp.send("Emulation.setUserAgentOverride", json!({ "userAgent": agent.unwrap_or_default() }), None).await.map_err(map_cdp_error)?;
             }
             Emulation::Geolocation(None) => {
-                self.shared
-                    .cdp
-                    .send("Emulation.clearGeolocationOverride", json!({}), None)
-                    .await
-                    .map_err(map_cdp_error)?;
+                self.shared.cdp.send("Emulation.clearGeolocationOverride", json!({}), None).await.map_err(map_cdp_error)?;
             }
             Emulation::Geolocation(Some(geo)) => {
                 self.shared
@@ -1142,11 +962,7 @@ impl TabDriver for CdpTabDriver {
                 let points = max_points.unwrap_or(1);
                 self.shared
                     .cdp
-                    .send(
-                        "Emulation.setTouchEmulationEnabled",
-                        json!({ "enabled": enabled, "maxTouchPoints": points }),
-                        None,
-                    )
+                    .send("Emulation.setTouchEmulationEnabled", json!({ "enabled": enabled, "maxTouchPoints": points }), None)
                     .await
                     .map_err(map_cdp_error)?;
             }
@@ -1158,23 +974,11 @@ impl TabDriver for CdpTabDriver {
                     "uploadThroughput": -1,
                 });
                 if offline {
-                    self.shared
-                        .cdp
-                        .send("Network.enable", json!({}), None)
-                        .await
-                        .map_err(map_cdp_error)?;
-                    self.shared
-                        .cdp
-                        .send("Network.emulateNetworkConditions", conditions, None)
-                        .await
-                        .map_err(map_cdp_error)?;
+                    self.shared.cdp.send("Network.enable", json!({}), None).await.map_err(map_cdp_error)?;
+                    self.shared.cdp.send("Network.emulateNetworkConditions", conditions, None).await.map_err(map_cdp_error)?;
                     self.shared.network_domain.lock().unwrap().offline = true;
                 } else {
-                    let _ = self
-                        .shared
-                        .cdp
-                        .send("Network.emulateNetworkConditions", conditions, None)
-                        .await;
+                    let _ = self.shared.cdp.send("Network.emulateNetworkConditions", conditions, None).await;
                     let should_disable = {
                         let mut guard = self.shared.network_domain.lock().unwrap();
                         guard.offline = false;
@@ -1207,13 +1011,9 @@ impl TabDriver for CdpTabDriver {
 
     async fn print_pdf(&self, options: PdfOptions) -> DriverResult<Vec<u8>> {
         let result = self.shared.cdp.send("Page.printToPDF", pdf::params(&options), None).await.map_err(map_cdp_error)?;
-        let data = result
-            .get("data")
-            .and_then(Value::as_str)
-            .ok_or_else(|| DriverError::Protocol("Chrome returned no PDF".into()))?;
-        base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .map_err(|error| DriverError::Protocol(format!("invalid PDF data: {error}")))
+        let data = result.get("data").and_then(Value::as_str).ok_or_else(|| DriverError::Protocol("Chrome returned no PDF".into()))?.to_string();
+        // A whole-document PDF easily clears the blocking threshold: decode it off the Tokio workers.
+        screencast::decode_base64_payload(data, &self.shared.stats).await.map_err(|error| DriverError::Protocol(format!("invalid PDF data: {error}")))
     }
 
     async fn network_quiet(&self, quiet: Duration, max: Duration, disarm: NetQuietDisarm) -> DriverResult<NetQuiet> {
@@ -1221,6 +1021,11 @@ impl TabDriver for CdpTabDriver {
             Some(answer) => Ok(answer),
             None => Err(DriverError::Unsupported("network_quiet")),
         }
+    }
+
+    async fn protocol_send(&self, method: &str, params: Value) -> DriverResult<Value> {
+        let params = if params.is_null() { json!({}) } else { params };
+        self.shared.cdp.send(method, params, None).await.map_err(map_cdp_error)
     }
 
     fn capture(&self) -> &dyn CaptureDriver {
@@ -1232,17 +1037,11 @@ impl TabDriver for CdpTabDriver {
 impl CaptureDriver for CdpTabDriver {
     async fn console(&self) -> DriverResult<Subscription<ConsoleEvent>> {
         let wait_for_debugger = self.shared.network_domain.lock().unwrap().capture;
-        console::start(self.shared.cdp.clone(), wait_for_debugger).await
+        console::start(self.shared.cdp.clone(), wait_for_debugger, self.shared.stats.clone()).await
     }
 
     async fn network(&self, opts: NetworkOptions) -> DriverResult<Subscription<NetworkEvent>> {
-        network::start(
-            self.shared.cdp.clone(),
-            self.shared.network_domain.clone(),
-            self.shared.network_bodies.clone(),
-            opts,
-        )
-        .await
+        network::start(self.shared.cdp.clone(), self.shared.network_domain.clone(), self.shared.network_bodies.clone(), opts, self.shared.stats.clone()).await
     }
 
     async fn body(&self, request: &RequestId, kind: BodyKind) -> DriverResult<Option<Vec<u8>>> {
@@ -1257,7 +1056,7 @@ impl CaptureDriver for CdpTabDriver {
 #[async_trait]
 impl Screencast for CdpTabDriver {
     async fn start(&self, options: ScreencastOptions) -> DriverResult<Subscription<ScreencastFrame>> {
-        screencast::start(self.shared.cdp.clone(), options).await
+        screencast::start(self.shared.cdp.clone(), self.shared.stats.clone(), options).await
     }
 }
 

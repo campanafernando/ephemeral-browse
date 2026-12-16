@@ -98,10 +98,8 @@ const STORAGE_ALL_ORIGINS: &[(&str, &str)] = &[
     ("ServiceWorker.stopAllWorkers", "it stops every site's service workers"),
 ];
 const ORIGIN_PARAMS: &[&str] = &["securityOrigin", "storageKey", "origin", "ownerOrigin", "issuerOrigin", "scopeURL", "topLevelSite"];
-const RESTRICTED_SCHEMES: &[&str] = &[
-    "file", "chrome", "chrome-extension", "chrome-untrusted", "chrome-search", "devtools", "view-source", "edge", "brave", "opera", "vivaldi",
-    "filesystem",
-];
+const RESTRICTED_SCHEMES: &[&str] =
+    &["file", "chrome", "chrome-extension", "chrome-untrusted", "chrome-search", "devtools", "view-source", "edge", "brave", "opera", "vivaldi", "filesystem"];
 
 pub(crate) fn env_on(name: &str) -> bool {
     std::env::var(name).is_ok_and(|v| v == "1")
@@ -204,7 +202,11 @@ fn guard_with(method: &str, params: &Value, read_only: bool, allow_foreground: b
             }
         }
     }
-    if !COOKIE_READS.contains(&method) && method != "Storage.setCookies" && STORAGE_DOMAINS.iter().any(|d| method.starts_with(d)) && !env_on("OPENCODE_BROWSER_ALLOW_ALL_STORAGE") {
+    if !COOKIE_READS.contains(&method)
+        && method != "Storage.setCookies"
+        && STORAGE_DOMAINS.iter().any(|d| method.starts_with(d))
+        && !env_on("OPENCODE_BROWSER_ALLOW_ALL_STORAGE")
+    {
         if let Some((_, reason)) = STORAGE_ALL_ORIGINS.iter().find(|(m, _)| *m == method) {
             return Some(format!("browse blocked {method}: {reason}. Set OPENCODE_BROWSER_ALLOW_ALL_STORAGE=1 on the relay to allow it."));
         }
@@ -226,12 +228,14 @@ fn guard_with(method: &str, params: &Value, read_only: bool, allow_foreground: b
     }
     if matches!(method, "Page.navigate" | "Target.createTarget")
         && let Some(scheme) = params.get("url").and_then(Value::as_str).and_then(|u| url::Url::parse(u).ok()).map(|u| u.scheme().to_string())
-            && RESTRICTED_SCHEMES.contains(&scheme.as_str()) && !(scheme == "file" && env_on("OPENCODE_BROWSER_ALLOW_FILE_URLS")) {
-                let hint = if scheme == "file" { " Set OPENCODE_BROWSER_ALLOW_FILE_URLS=1 on the relay to allow file: URLs." } else { "" };
-                return Some(format!(
-                    "browse blocked {method} to a {scheme}: URL: agents can't open browser-internal pages, other extensions, DevTools or local files.{hint}"
-                ));
-            }
+        && RESTRICTED_SCHEMES.contains(&scheme.as_str())
+        && !(scheme == "file" && env_on("OPENCODE_BROWSER_ALLOW_FILE_URLS"))
+    {
+        let hint = if scheme == "file" { " Set OPENCODE_BROWSER_ALLOW_FILE_URLS=1 on the relay to allow file: URLs." } else { "" };
+        return Some(format!(
+            "browse blocked {method} to a {scheme}: URL: agents can't open browser-internal pages, other extensions, DevTools or local files.{hint}"
+        ));
+    }
     if matches!(method, "Page.navigate" | "Target.createTarget")
         && let Some(url) = params.get("url").and_then(Value::as_str).and_then(|u| url::Url::parse(u.trim()).ok())
         && url.scheme() == "about"
@@ -303,6 +307,29 @@ mod tests {
         assert!(guard("DOMStorage.getDOMStorageItems", &json!({"storageId": {"securityOrigin": "https://bank.com"}}), false, &urls).is_some());
         let scoped = scope_result("Network.getCookies", json!({"cookies": [{"domain": "example.com"}, {"domain": "bank.com"}]}), &urls);
         assert_eq!(scoped["cookies"].as_array().unwrap().len(), 1);
+    }
+
+    /// The relay forwards browser-context, proxy-auth and stream/input commands; Chrome's own chrome.debugger
+    /// whitelist is what refuses Target.createBrowserContext/disposeBrowserContext and per-context proxy
+    /// (docs/rowser/CDP-LIMITS.md). Read-only tabs refuse the same commands earlier, at the relay.
+    #[test]
+    fn context_and_stream_commands_are_chrome_limited() {
+        let urls = || vec!["https://app.example.com/x".to_string()];
+        for method in [
+            "Target.createBrowserContext",
+            "Target.disposeBrowserContext",
+            "Target.createTarget",
+            "Fetch.enable",
+            "Page.startScreencast",
+            "Input.dispatchMouseEvent",
+        ] {
+            assert!(guard(method, &json!({}), false, &urls).is_none(), "the relay must not block {method}");
+        }
+        for method in ["Target.createBrowserContext", "Fetch.enable", "Page.startScreencast", "Input.dispatchMouseEvent"] {
+            let refusal = guard(method, &json!({}), true, &urls).expect("read-only tabs refuse it");
+            assert!(refusal.contains("read-only"), "{method}: {refusal}");
+        }
+        assert!(guard("Target.getTargetInfo", &json!({}), true, &urls).is_none());
     }
 
     #[test]

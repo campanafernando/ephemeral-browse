@@ -1,4 +1,4 @@
-//! Taking over from a relay of the TypeScript browse (0.0.17 and earlier), which can't serve this build's `/tools`.
+//! Taking over from a relay of the TypeScript rowser (0.0.17 and earlier), which can't serve this build's `/tools`.
 //! Its updater installs this build, then runs `<new entry> runtime-switch <version>` once no agent is using the
 //! browser (cli/src/update/runtime-update.ts); a call from this build that finds one running asks it to stop the same
 //! way: POST /shutdown with its shutdown protocol 2 (cli/src/relay/lifecycle.ts `restartRelay`), then waits for it to go.
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::serve::BUILD_ID;
 use crate::{VERSION, http, relay, relay_api, session};
 
-/// A running relay that isn't this Rust browse.
+/// A running relay that isn't this Rust rowser.
 pub fn is_legacy(version: &Value) -> bool {
     version.get("runtime").and_then(Value::as_str) != Some("rust")
 }
@@ -24,10 +24,10 @@ fn id() -> String {
 /// waits until it has. `force` ends a capture, recording or raw CDP client that would otherwise make it refuse.
 pub fn stop(endpoint: &str, version: &Value, force: bool) -> anyhow::Result<()> {
     let running = version.get("version").and_then(Value::as_str).unwrap_or("unknown");
-    // relay::probe only reports a relay whose /version has browse's fields, instanceId among them.
+    // relay::probe only reports a relay whose /version has Rowser's fields, instanceId among them.
     let instance = version.get("instanceId").and_then(Value::as_str).unwrap_or_default();
     if version.get("managed") != Some(&Value::Bool(true)) || version.get("shutdownProtocol").and_then(Value::as_i64) != Some(2) {
-        bail!("an older browse relay ({running}) runs in the foreground; stop it (Ctrl+C where it runs), then try again");
+        bail!("an older rowser relay ({running}) runs in the foreground; stop it (Ctrl+C where it runs), then try again");
     }
     let mut body = json!({
         "instanceId": instance,
@@ -55,20 +55,20 @@ pub fn stop(endpoint: &str, version: &Value, force: bool) -> anyhow::Result<()> 
             let value: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
             let message = value.get("error").and_then(|e| e.get("message").or(Some(e))).and_then(Value::as_str).map(str::to_owned);
             let message = message.unwrap_or_else(|| String::from_utf8_lossy(&response.body).trim().to_owned());
-            bail!("the older browse relay ({running}) didn't stop for browse {VERSION}: {message}");
+            bail!("the older rowser relay ({running}) didn't stop for rowser {VERSION}: {message}");
         }
-        Err(error) => bail!("the older browse relay ({running}) didn't stop for browse {VERSION}: {error}"),
+        Err(error) => bail!("the older rowser relay ({running}) didn't stop for rowser {VERSION}: {error}"),
     }
     let deadline = Instant::now() + Duration::from_secs(30);
     while !gone(endpoint, instance) {
         if Instant::now() > deadline {
-            bail!("the older browse relay ({running}) accepted the shutdown but is still running");
+            bail!("the older rowser relay ({running}) accepted the shutdown but is still running");
         }
         std::thread::sleep(Duration::from_millis(100));
     }
     // The relay removes relay.json after its last write (cli/src/relay.ts cleanup), and relays 0.0.6-0.0.16 never wrote
     // one: wait for the record when there is one, else for its pid, so an uninstall that follows doesn't delete
-    // browse's folders under a relay that is still writing them.
+    // Rowser's folders under a relay that is still writing them.
     loop {
         let writing = recorded && browse_relay::port::read_relay_state(&paths, configured).is_some_and(|state| state.instance_id == instance);
         let alive = pid.is_some_and(browse_core::sys::process_alive);
@@ -77,7 +77,7 @@ pub fn stop(endpoint: &str, version: &Value, force: bool) -> anyhow::Result<()> 
             break;
         }
         if Instant::now() > deadline {
-            bail!("the older browse relay ({running}) accepted the shutdown but is still running");
+            bail!("the older rowser relay ({running}) accepted the shutdown but is still running");
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -94,21 +94,21 @@ fn gone(endpoint: &str, instance: &str) -> bool {
         Err(http::Error::Unreachable(_)) => true,
         // It accepted but reset, stalled past the timeout or sent something unreadable: it may still be exiting.
         Err(http::Error::Io(_)) => false,
-        // A complete answer that isn't a browse relay: something else holds the port now.
+        // A complete answer that isn't a rowser relay: something else holds the port now.
         Ok(relay::Answer::Other) => true,
-        // A browse relay that is starting has not proved this instance left.
+        // A rowser relay that is starting has not proved this instance left.
         Ok(relay::Answer::Starting) => false,
         Ok(relay::Answer::Browse(version)) => version.get("instanceId").and_then(Value::as_str) != Some(instance),
     }
 }
 
-/// `browse runtime-switch <version> [--force]`: what the TypeScript relay's updater runs in the build it installed.
+/// `rowser runtime-switch <version> [--force]`: what the TypeScript relay's updater runs in the build it installed.
 /// Replaces a running legacy relay with this build's; exit 1 when it refused, so that updater tries again later.
 pub fn runtime_switch(args: &[String]) -> anyhow::Result<i32> {
     let force = args.iter().any(|a| a == "--force");
     let wanted = args.iter().find(|a| !a.starts_with('-'));
     if let Some(wanted) = wanted.filter(|w| *w != VERSION) {
-        eprintln!("browse {wanted} isn't installed here (this is {VERSION})");
+        eprintln!("rowser {wanted} isn't installed here (this is {VERSION})");
         return Ok(1);
     }
     let (endpoint, found) = relay::probe_endpoint();
@@ -121,7 +121,7 @@ pub fn runtime_switch(args: &[String]) -> anyhow::Result<i32> {
         return Ok(1);
     }
     relay::ensure()?;
-    println!("browse relay switched to {VERSION}");
+    println!("rowser relay switched to {VERSION}");
     Ok(0)
 }
 
@@ -134,7 +134,7 @@ mod tests {
 
     use super::*;
 
-    /// The reply the issue reporter captured (Playwriter 0.12.0, no instanceId) and a legacy browse relay's answer.
+    /// The reply the issue reporter captured (Playwriter 0.12.0, no instanceId) and a legacy rowser relay's answer.
     const FOREIGN: &str = r#"{"version":"0.12.0","pid":75049,"activeExecutes":0}"#;
     const LEGACY: &str = r#"{"version":"0.0.17","buildId":"3f2a1c9d","instanceId":"legacy-instance","startedAt":"2026-11-01T12:00:00.000Z","pid":4242,"managed":true,"shutdownProtocol":2}"#;
 
@@ -193,9 +193,11 @@ mod tests {
                                     let _ = stream.write_all(response.as_bytes());
                                 }
                                 // Holding the stream here leaves the client waiting for its read timeout.
-                                Reply::Silent => while !stopping.load(Ordering::SeqCst) {
-                                    std::thread::sleep(Duration::from_millis(10));
-                                },
+                                Reply::Silent => {
+                                    while !stopping.load(Ordering::SeqCst) {
+                                        std::thread::sleep(Duration::from_millis(10));
+                                    }
+                                }
                                 // Dropping the stream without writing closes the connection.
                                 Reply::Close => {}
                             }
@@ -239,7 +241,7 @@ mod tests {
         legacy.stop();
         // The relay no longer answers at the endpoint /shutdown went to, whatever the other port says.
         assert!(gone(&legacy.endpoint, "legacy-instance"));
-        // A non-browse answer at that endpoint means it left the port too, not that it is still running.
+        // A non-rowser answer at that endpoint means it left the port too, not that it is still running.
         assert!(gone(&foreign.endpoint, "legacy-instance"));
     }
 

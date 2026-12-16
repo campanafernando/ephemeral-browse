@@ -22,11 +22,12 @@ mod network;
 mod page;
 mod pdf;
 pub mod pixeldiff;
-pub mod redaction;
 mod recording;
+pub mod redaction;
 mod scrape;
 mod screencast;
 mod screenshot;
+mod som;
 mod state;
 #[cfg(test)]
 mod testing;
@@ -109,6 +110,3 @@ pub(crate) fn arg_action<'a>(args: &'a Value, actions: &[&str]) -> anyhow::Resul
 pub(crate) fn target_tab(args: &Value) -> anyhow::Result<browse_core::TabId> {
     browse_core::require_tab(args).map_err(|error| anyhow::Error::new(UserError(error.to_string())))
 }
-
-
-

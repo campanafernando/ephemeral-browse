@@ -86,7 +86,7 @@ fn valid(manifest: &Value) -> bool {
 }
 
 /// What to do with `manifest`, the text served for `app`'s `artifact` on `channel`, for `running`.
-pub fn decide(app: &str, artifact: &str, channel: &str, manifest: &str, running: &Running) -> Decision {
+pub fn decide(app: &str, artifact: &str, channel: &str, manifest: &str, running: &Running<'_>) -> Decision {
     let Some(manifest) = serde_json::from_str::<Value>(manifest).ok().filter(valid) else { return Decision::Reject("malformed") };
     if manifest["app"] != app {
         return Decision::Reject("wrong_app");

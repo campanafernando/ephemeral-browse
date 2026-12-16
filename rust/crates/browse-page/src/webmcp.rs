@@ -52,7 +52,8 @@ pub(crate) async fn webmcp(ctx: ToolContext, args: Value) -> Result<ToolOutput> 
             if let Some(schema) = raw.get("inputSchema").filter(|s| s.to_string().len() <= 32_000) {
                 tool.insert("inputSchema".into(), schema.clone());
             }
-            if let Some(annotations) = raw.get("annotations").filter(|a| a.as_object().map(|o| o.values().any(|v| v.as_bool() == Some(true))).unwrap_or(false)) {
+            if let Some(annotations) = raw.get("annotations").filter(|a| a.as_object().map(|o| o.values().any(|v| v.as_bool() == Some(true))).unwrap_or(false))
+            {
                 tool.insert("annotations".into(), annotations.clone());
             }
             if let Some(origin) = raw["origin"].as_str() {
@@ -67,21 +68,28 @@ pub(crate) async fn webmcp(ctx: ToolContext, args: Value) -> Result<ToolOutput> 
         }
     }
     let result = match action {
-        "list" => Ok(json_output(json!({ "available": available, "tools": tools.iter().map(|(_, _, t)| t).collect::<Vec<_>>(), "omitted": discovered.saturating_sub(MAX_WEBMCP_TOOLS) }))),
+        "list" => Ok(json_output(
+            json!({ "available": available, "tools": tools.iter().map(|(_, _, t)| t).collect::<Vec<_>>(), "omitted": discovered.saturating_sub(MAX_WEBMCP_TOOLS) }),
+        )),
         "call" => {
             let name = str_arg(&args, "name").filter(|n| !n.trim().is_empty()).ok_or_else(|| anyhow!("webmcp call needs a tool name"))?;
             let frame_filter = str_arg(&args, "frame");
-            let matches: Vec<&(String, bool, Value)> = tools
-                .iter()
-                .filter(|(_, _, t)| t["name"] == name && frame_filter.map(|f| t["frame"] == f || t["frameUrl"] == f).unwrap_or(true))
-                .collect();
+            let matches: Vec<&(String, bool, Value)> =
+                tools.iter().filter(|(_, _, t)| t["name"] == name && frame_filter.map(|f| t["frame"] == f || t["frameUrl"] == f).unwrap_or(true)).collect();
             if matches.is_empty() {
                 let names: std::collections::BTreeSet<&str> = tools.iter().filter_map(|(_, _, t)| t["name"].as_str()).collect();
-                let available = if names.is_empty() { " The page does not register any WebMCP tools.".to_string() } else { format!(" Available tools: {}.", names.into_iter().collect::<Vec<_>>().join(", ")) };
+                let available = if names.is_empty() {
+                    " The page does not register any WebMCP tools.".to_string()
+                } else {
+                    format!(" Available tools: {}.", names.into_iter().collect::<Vec<_>>().join(", "))
+                };
                 bail!("No WebMCP tool named {name:?}{}.{available}", frame_filter.map(|f| format!(" in frame {f}")).unwrap_or_default());
             }
             if matches.len() > 1 {
-                bail!("WebMCP tool {name:?} is registered in multiple frames; pass frame. Matching frames: {}", matches.iter().map(|(_, _, t)| t["frame"].as_str().unwrap_or("")).collect::<Vec<_>>().join(", "));
+                bail!(
+                    "WebMCP tool {name:?} is registered in multiple frames; pass frame. Matching frames: {}",
+                    matches.iter().map(|(_, _, t)| t["frame"].as_str().unwrap_or("")).collect::<Vec<_>>().join(", ")
+                );
             }
             let (frame, main_world, _) = matches[0];
             let input = args.get("input").cloned().unwrap_or(json!({}));

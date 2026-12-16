@@ -1,0 +1,23 @@
+[package]
+name = "rowser-pack"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pack scheduler: bounded Hunt execution over Raptor actors, separate limiters and telemetry"
+
+[features]
+# Test-only chaos hooks (failpoint registry + replacement supervisor).
+# Ships no code into default builds; used by tests/soak.rs (P1-12).
+fail = []
+
+[dependencies]
+rowser-raptor.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

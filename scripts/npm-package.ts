@@ -1,11 +1,11 @@
-// Packs the npm packages of the Rust browse (rust/):
+// Packs the npm packages of the Rust Rowser CLI (rust/):
 //   bun scripts/npm-package.ts main --out <dir>
-//       @opencode/browse: opencode-browse-<version>.tgz, the launcher (rust/npm/browse.mjs as dist/cli.mjs, the bin the
+//       @ephemeral/rowser: ephemeral-rowser-<version>.tgz, the launcher (rust/npm/browse.mjs as dist/cli.mjs, the bin the
 //       TypeScript package had) with an optional dependency on each platform package, which npm installs by os, cpu and
 //       libc
 //   bun scripts/npm-package.ts platforms --binaries <dir> --out <dir>
-//       @opencode/browse-<target>: opencode-browse-<target>-<version>.tgz for every install script target, from
-//       <dir>/<build>/browse[.exe] (rust/script/release.sh's layout). package/bin/browse, package.json and LICENSE,
+//       @ephemeral/rowser-<target>: ephemeral-rowser-<target>-<version>.tgz for every install script target, from
+//       <dir>/<build>/rowser[.exe] (rust/script/release.sh's layout). package/bin/rowser, package.json and LICENSE,
 //       which the install script (../install) and npm both read. The -baseline targets carry the same binary as their
 //       base target: Rust's x86-64 target doesn't use AVX2.
 // The version is cli/package.json's (scripts/version.ts), like the extension zip's.
@@ -50,7 +50,7 @@ export const TARGETS: readonly Target[] = [
   target("windows-x64-baseline", "windows-x64"),
 ]
 
-/** The platform packages @opencode/browse depends on: one per build (a baseline package is the same binary). */
+/** The platform packages @ephemeral/rowser depends on: one per build (a baseline package is the same binary). */
 export const LAUNCHER_TARGETS = TARGETS.filter((item) => item.name === item.build)
 
 export const BUILDS = [...new Set(TARGETS.map((item) => item.build))]
@@ -73,7 +73,7 @@ async function staging<T>(use: (directory: string) => Promise<T>) {
   }
 }
 
-/** @opencode/browse at `version`, packed into `out`. */
+/** @ephemeral/rowser at `version`, packed into `out`. */
 export async function packMain(version: string, out: string) {
   await mkdir(out, { recursive: true })
   const template = JSON.parse(await readFile(path.join(root, "rust", "npm", "package.json"), "utf8")) as Record<string, unknown>
@@ -82,7 +82,7 @@ export async function packMain(version: string, out: string) {
     name,
     version,
     ...rest,
-    optionalDependencies: Object.fromEntries(LAUNCHER_TARGETS.map((item) => [`@opencode/browse-${item.name}`, version])),
+    optionalDependencies: Object.fromEntries(LAUNCHER_TARGETS.map((item) => [`@ephemeral/rowser-${item.name}`, version])),
   }
   return staging(async (directory) => {
     await mkdir(path.join(directory, "dist"))
@@ -133,7 +133,7 @@ export async function packPlatforms(binaries: string, version: string, out: stri
   const problems: string[] = []
   const tarballs: string[] = []
   for (const item of TARGETS.filter((entry) => !only || only.includes(entry.name))) {
-    const executable = item.os === "win32" ? "browse.exe" : "browse"
+    const executable = item.os === "win32" ? "rowser.exe" : "rowser"
     const source = path.join(binaries, item.build, executable)
     const bytes = new Uint8Array(await readFile(source).catch(() => Buffer.alloc(0)))
     if (!bytes.length) {
@@ -149,16 +149,16 @@ export async function packPlatforms(binaries: string, version: string, out: stri
       await mkdir(path.join(directory, "bin"))
       const binary = path.join(directory, "bin", executable)
       await cp(source, binary)
-      // GitHub artifact downloads lose execute bits, and the install script runs package/bin/browse straight from the tarball.
+      // GitHub artifact downloads lose execute bits, and the install script runs package/bin/rowser straight from the tarball.
       await chmod(binary, 0o755)
       await utimes(binary, epoch, epoch)
       await cp(path.join(root, "LICENSE"), path.join(directory, "LICENSE"))
       const pkg = {
-        name: `@opencode/browse-${item.name}`,
+        name: `@ephemeral/rowser-${item.name}`,
         version,
-        description: `The browse binary for ${item.name}.`,
+        description: `The Rowser binary for ${item.name}.`,
         license: "MIT",
-        repository: { type: "git", url: "git+https://github.com/anomalyco/browse.git", directory: "rust" },
+        repository: { type: "git", url: "git+https://github.com/ephemeral-co/rowser.git", directory: "rust" },
         os: [item.os],
         cpu: [item.cpu],
         ...(item.libc ? { libc: [item.libc] } : {}),

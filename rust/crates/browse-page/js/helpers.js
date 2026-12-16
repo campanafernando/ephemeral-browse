@@ -446,6 +446,29 @@
     isFrameOwner(element) {
       return element instanceof HTMLIFrameElement || element instanceof HTMLFrameElement
     },
+    // Live type + visibility of a filled field, for the B10 revealed-password capture guard: a password input
+    // toggled to type "text" by a show-password control reports type "text" here. "notconnected" when gone.
+    // Also reports the public field attributes the capability field-hash binds to (tag/name/id/autocomplete),
+    // normalized as the Rust normalizer expects: tag/name trimmed + lowercased, autocomplete lowercased with
+    // whitespace collapsed, id trimmed only (case preserved; unstable generated ids are dropped Rust-side).
+    // Existing consumers read only `type`/`visible`; the extra fields change nothing for them.
+    inputState(element) {
+      if (!element.isConnected) return "notconnected"
+      const visible = element.checkVisibility ? element.checkVisibility({ visibilityProperty: true }) : true
+      const attr = (name) => {
+        const value = element.getAttribute?.(name)
+        return value == null ? "" : String(value)
+      }
+      const lowered = (value) => String(value ?? "").trim().toLowerCase()
+      return {
+        type: element instanceof HTMLInputElement ? element.type.toLowerCase() : "",
+        visible: !!visible,
+        tag: lowered(element.localName || element.tagName || ""),
+        name: lowered(attr("name") || element.name || ""),
+        id: String(element.id || attr("id") || "").trim(),
+        autocomplete: lowered(attr("autocomplete") || element.autocomplete || "").split(/\s+/).filter(Boolean).join(" "),
+      }
+    },
 
     // Actionability. "ok", "notconnected", or the first missing state: "visible", "enabled", "editable", "stable".
     async checkStates(element, states) {

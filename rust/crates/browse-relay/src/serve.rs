@@ -4,11 +4,12 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use anyhow::Context;
+use browse_core::secrets::{SecretRegistry, SecretResolver};
 use browse_core::{Content, Tool, ToolCallRequest, ToolContext, ToolOutput};
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, Limited};
@@ -31,6 +32,156 @@ use crate::protocol::{EXTENSION_PROTOCOL_VERSION, MIN_EXTENSION_PROTOCOL_VERSION
 use crate::relay::{AutoUpdateStatus, InFlight, Relay, RelayConfig};
 use crate::rlog;
 use crate::secrets::secrets_equal;
+
+/// The process-wide `vault://` resolver slot. Only the generic HTTP resolver sets it, and only when
+/// `OPENCODE_BROWSER_SECRET_RESOLVER_URL` is configured (installed at startup in [start]); with no URL the slot
+/// stays empty and secret fills fail closed. A private deployment may also wire its own resolver once with
+/// [set_secret_resolver]; the relay is a singleton per process, so one slot is the whole surface.
+static SECRET_RESOLVER: Mutex<Option<Arc<dyn SecretResolver>>> = Mutex::new(None);
+
+/// Why the env-named resolver was not installed, when the environment was set but misconfigured (for example
+/// `OPENCODE_BROWSER_CAPABILITY=1` with no mint URL). Cleared whenever the slot is set or cleared, so it never
+/// outlives the configuration it describes. Surfaced through `Browser::secret_resolver_error` into the fill
+/// refusal, which otherwise would say no resolver was configured at all.
+static SECRET_RESOLVER_ERROR: Mutex<Option<String>> = Mutex::new(None);
+
+/// Wires the resolver `fill_secret` resolves through. Replaces any previous one.
+pub fn set_secret_resolver(resolver: Arc<dyn SecretResolver>) {
+    *SECRET_RESOLVER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(resolver);
+    *SECRET_RESOLVER_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// Removes the resolver again (secret fills fail closed afterwards).
+pub fn clear_secret_resolver() {
+    *SECRET_RESOLVER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    *SECRET_RESOLVER_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+}
+
+/// Records why the resolver could not be installed from a set-but-invalid environment.
+pub(crate) fn set_secret_resolver_error(error: String) {
+    *SECRET_RESOLVER_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error);
+}
+
+pub(crate) fn secret_resolver_error() -> Option<String> {
+    SECRET_RESOLVER_ERROR.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
+pub(crate) fn current_secret_resolver() -> Option<Arc<dyn SecretResolver>> {
+    SECRET_RESOLVER.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+}
+
+/// The secret registry of `tab` when anything was filled into it: every tool result for that tab is scrubbed with it
+/// before it reaches logs or the caller, so a filled value cannot ride out in a later snapshot, eval or error.
+async fn tab_secret_registry(relay: &Arc<Relay>, tab: i64) -> Option<Arc<SecretRegistry>> {
+    let context = ToolContext { browser: Arc::new(RelayBrowser(relay.clone())), file_roots: Vec::new() };
+    browse_core::secrets::tab_registry(&context, tab).await.ok().filter(|registry| !registry.is_empty())
+}
+
+/// Whether `name` is a blind vault fill whose outcome belongs on the vault audit trail (P5-10 wiring).
+fn is_vault_fill_tool(name: &str) -> bool {
+    matches!(name, "fill_secret" | "vault_fill" | "vault_totp")
+}
+
+/// A caller-carried correlation id (`hunt_id`/`huntId`, `imprint_id`/`imprintId`) from tool arguments,
+/// when present. No producer sets these on fill calls today; they are read opportunistically and only
+/// ever reach the audit record through its validating setter, never invented here.
+fn audit_arg_id(arguments: &Value, snake: &str, camel: &str) -> Option<String> {
+    arguments.get(snake).or_else(|| arguments.get(camel)).and_then(Value::as_str).map(str::trim).filter(|text| !text.is_empty()).map(str::to_string)
+}
+
+/// Emits one closed `VaultAuditRecord` for a vault fill outcome (P5-10 wiring), through
+/// `crate::log::relay_vault_outcome`. Ids come only from context this dispatch owns: the validated
+/// session claim, the tab's direct Raptor driver key (`driver:cdp:<raptor_id>`) when the tab is a
+/// Raptor tab, the hunt/imprint provenance recorded for that Raptor (or caller-carried arguments),
+/// and the capability `jti_hash` the fill recorded in its audit sink. The raw `jti`, capability and
+/// token never reach this function.
+fn emit_vault_audit(
+    relay: &Arc<Relay>,
+    name: &str,
+    tab: Option<i64>,
+    session: &SessionClaim,
+    ids: &crate::log::VaultAuditContext<'_>,
+    event: rowser_vault::VaultAuditEvent,
+    reason: Option<rowser_vault::VaultAuditReason>,
+) {
+    if !is_vault_fill_tool(name) && name != "execute" && event != rowser_vault::VaultAuditEvent::RegistryCleared {
+        return;
+    }
+    let (raptor_id, provenance) = match tab {
+        Some(tab) => {
+            let st = relay.st();
+            match st.tabs.get(&tab).and_then(crate::relay::Tab::direct) {
+                Some(direct) => {
+                    let raptor_id = direct.entry.key.strip_prefix("driver:cdp:").map(str::to_string);
+                    let provenance = raptor_id.as_deref().and_then(|id| st.raptor_provenance.get(id).cloned()).unwrap_or_default();
+                    (raptor_id, provenance)
+                }
+                None => (None, crate::relay::RaptorProvenance::default()),
+            }
+        }
+        None => (None, crate::relay::RaptorProvenance::default()),
+    };
+    let session_id = match session {
+        SessionClaim::Valid(session) => Some(session.as_str()),
+        _ => None,
+    };
+    // Arguments that already carry a hunt/imprint id win; otherwise the Raptor's real provenance
+    // names them. Never invented: an absent id stays absent.
+    crate::log::relay_vault_outcome(
+        event,
+        tab,
+        &crate::log::VaultAuditContext {
+            raptor_id: raptor_id.as_deref(),
+            session_id,
+            hunt_id: ids.hunt_id.or(provenance.hunt_id.as_deref()),
+            imprint_id: ids.imprint_id.or(provenance.imprint_id.as_deref()),
+            jti_hash: ids.jti_hash,
+        },
+        reason,
+    );
+}
+
+/// Wipes (zeroizes) and audits the secret registry of `tab`: the tab-close path for registries whose
+/// `TabState` outlives the tab in the relay's gone-tab retention. `raptor_id`/`hunt_id`/`imprint_id`
+/// are the scope captured before the tab closed (the live state no longer has them). Returns how many
+/// values were wiped; a line is written only when something was held.
+pub(crate) async fn clear_and_audit_closed_tab(
+    relay: &Arc<Relay>,
+    tab: i64,
+    raptor_id: Option<&str>,
+    hunt_id: Option<&str>,
+    imprint_id: Option<&str>,
+    session_id: Option<&str>,
+) -> usize {
+    let wiped = clear_tab_secret_registry(relay, tab).await;
+    if wiped > 0 {
+        crate::log::relay_vault_outcome(
+            rowser_vault::VaultAuditEvent::RegistryCleared,
+            Some(tab),
+            &crate::log::VaultAuditContext { raptor_id, session_id, hunt_id, imprint_id, jti_hash: None },
+            None,
+        );
+    }
+    wiped
+}
+
+/// Wipes (zeroizes) and forgets the secret registry of `tab`: the tab-close path for registries whose
+/// `TabState` outlives the tab in the relay's gone-tab retention. Returns how many values were wiped.
+async fn clear_tab_secret_registry(relay: &Arc<Relay>, tab: i64) -> usize {
+    let context = ToolContext { browser: Arc::new(RelayBrowser(relay.clone())), file_roots: Vec::new() };
+    browse_core::secrets::tab_registry(&context, tab).await.map(|registry| registry.clear()).unwrap_or(0)
+}
+
+fn scrub_output(registry: &SecretRegistry, output: &mut ToolOutput) {
+    for content in &mut output.content {
+        if let Content::Text { text } = content {
+            *text = registry.redact_text(text);
+        }
+    }
+    if let Some(structured) = output.structured_content.as_mut() {
+        registry.redact_value(structured);
+    }
+}
 
 pub(crate) const MAX_BODY: usize = 16 * 1024 * 1024;
 const MAX_MESSAGE: usize = 256 * 1024 * 1024;
@@ -194,7 +345,13 @@ pub async fn start(options: ServeOptions, tools: Vec<Arc<dyn Tool>>) -> anyhow::
         profile_names: options.profile_names.clone(),
     })?;
     *relay.tools.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = tools;
-    let state = RelayState { port: addr.port(), configured_port: configured, pid: std::process::id(), instance_id: relay.instance_id.clone(), started_at: relay.started_at.clone() };
+    let state = RelayState {
+        port: addr.port(),
+        configured_port: configured,
+        pid: std::process::id(),
+        instance_id: relay.instance_id.clone(),
+        started_at: relay.started_at.clone(),
+    };
     if let Err(error) = port::write_relay_state(&paths, &state) {
         rlog!("relay.state.write_failed", error = error.to_string());
         if addr.port() != configured {
@@ -205,13 +362,10 @@ pub async fn start(options: ServeOptions, tools: Vec<Arc<dyn Tool>>) -> anyhow::
     // Sessions are gone: tabs are the handle, and their registry replaces the session catalog.
     let _ = std::fs::remove_file(paths.legacy_session_catalog(configured));
     relay.st().load_restorable(crate::registry::load(&paths.tab_registry(configured)));
+    // Secret fills resolve through the env-named HTTP sidecar when one is configured; unset stays fail-closed.
+    crate::http_resolver::HttpSecretResolver::install_from_env();
     relay.ready.store(true, Ordering::SeqCst);
-    rlog!(
-        "relay.ready",
-        url = format!("http://127.0.0.1:{}", addr.port()),
-        version = relay.version.clone(),
-        pid = std::process::id(),
-    );
+    rlog!("relay.ready", url = format!("http://127.0.0.1:{}", addr.port()), version = relay.version.clone(), pid = std::process::id(),);
     crate::watchdog::spawn(&relay);
     let task = tokio::spawn(run(relay.clone(), listener));
     // The Firefox profiles `browse firefox` connected come back by themselves while they listen.
@@ -382,11 +536,7 @@ async fn route(relay: Arc<Relay>, peer: SocketAddr, mut request: Request<Incomin
     if expects_continue(&request) {
         return close(response);
     }
-    if discard_body(request.into_body()).await {
-        response
-    } else {
-        close(response)
-    }
+    if discard_body(request.into_body()).await { response } else { close(response) }
 }
 
 async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incoming>) -> Answer {
@@ -399,15 +549,15 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
     if !relay.ready.load(Ordering::SeqCst) {
         return untouched(json_response(StatusCode::SERVICE_UNAVAILABLE, &json!({ "error": "browse relay is starting", "code": "relay-starting" })));
     }
-    if local
-        && let Err(error) = crate::origins::validate_host_header(header(request, "host"), &relay.host, relay.port) {
-            return untouched(json_response(StatusCode::FORBIDDEN, &json!({ "error": error })));
-        }
+    if local && let Err(error) = crate::origins::validate_host_header(header(request, "host"), &relay.host, relay.port) {
+        return untouched(json_response(StatusCode::FORBIDDEN, &json!({ "error": error })));
+    }
     if path == "/extension" {
         return untouched(upgrade_extension(relay, peer, request));
     }
     let probing = header(request, "x-browse-install") == Some("probe") && relay.st().install_waiting_until.is_some_and(|until| Instant::now() < until);
-    let compatibility = json!({ "extensionProtocol": { "min": MIN_EXTENSION_PROTOCOL_VERSION, "version": EXTENSION_PROTOCOL_VERSION }, "pairing": PAIRING_SCHEME });
+    let compatibility =
+        json!({ "extensionProtocol": { "min": MIN_EXTENSION_PROTOCOL_VERSION, "version": EXTENSION_PROTOCOL_VERSION }, "pairing": PAIRING_SCHEME });
     if let Err(error) = crate::origins::validate_fetch_site(header(request, "sec-fetch-site")) {
         let mut body = json!({ "error": error });
         if request.method() == hyper::Method::GET && path == "/version" {
@@ -441,13 +591,15 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
     // A relay that is stopping for an update must not start new work: answer before the tool would wait on a browser
     // that is already going away. The client retries this (the request never ran) once a restarted relay answers.
     if relay.is_stopping() {
-        return untouched(json_response(StatusCode::SERVICE_UNAVAILABLE, &json!({ "error": "browse relay is restarting; try again in a moment", "code": "relay-restarting" })));
+        return untouched(json_response(
+            StatusCode::SERVICE_UNAVAILABLE,
+            &json!({ "error": "browse relay is restarting; try again in a moment", "code": "relay-restarting" }),
+        ));
     }
-    let mut authorized = header(request, "authorization").and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer "))).map(str::trim).map(str::to_string);
-    // The TypeScript relay's /json/version handed connectOverCDP clients a WebSocket URL with the token in its query.
-    if authorized.is_none() && path.starts_with("/devtools/") {
-        authorized = url::form_urlencoded::parse(request.uri().query().unwrap_or_default().as_bytes()).find(|(k, _)| k == LEGACY_TOKEN_PARAM).map(|(_, v)| v.into_owned());
-    }
+    // Header bearer only: the legacy /devtools/?opencodeBrowserToken= query fallback is removed, so a token in
+    // a URL query never authorizes (query strings land in logs and proxies).
+    let authorized =
+        header(request, "authorization").and_then(|v| v.strip_prefix("Bearer ").or_else(|| v.strip_prefix("bearer "))).map(str::trim).map(str::to_string);
     if !secrets_equal(&relay.token, authorized.as_deref()) {
         return untouched(json_response(StatusCode::UNAUTHORIZED, &json!({ "error": "Missing or invalid browse relay token", "code": "unauthorized" })));
     }
@@ -457,6 +609,11 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
     let client = header(request, &browse_core::CLIENT_HEADER.to_ascii_lowercase()).map(str::to_string);
     let requested = header(request, &browse_core::TOOLS_HEADER.to_ascii_lowercase()).map(str::to_string);
     let call_key = header(request, &browse_core::CALL_HEADER.to_ascii_lowercase()).filter(|k| !k.is_empty() && k.len() <= 128).map(str::to_string);
+    // The caller's OpenCode session claim. Presence is explicit here: a present header that is not readable as
+    // visible ASCII (or is not a valid session id) is `Invalid`, never collapsed to `Absent`. Never logged and
+    // never echoed back: its readers are the lease tool and lease enforcement (`lease_call_refusal`), as the
+    // effective owner.
+    let session = SessionClaim::from_header_value(request.headers().get(browse_core::SESSION_HEADER.to_ascii_lowercase()));
     // The TypeScript client's HTTP client (Effect's) sends trace headers on every request; this build's never does.
     let typescript_client = header(request, "b3").is_some();
     // A route that reads the body takes it here, under the size limit; anything else is discarded before the answer
@@ -478,28 +635,30 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
         if body.is_empty() {
             return Ok(json!({}));
         }
-        serde_json::from_slice(&body).map_err(|_| Box::new(json_response(StatusCode::BAD_REQUEST, &json!({ "error": "Invalid JSON body", "code": "invalid-request" }))))
+        serde_json::from_slice(&body)
+            .map_err(|_| Box::new(json_response(StatusCode::BAD_REQUEST, &json!({ "error": "Invalid JSON body", "code": "invalid-request" }))))
     };
     finish(match (method.as_str(), path.as_str()) {
         ("GET", "/tools") => {
-            let specs: Vec<_> = relay
-                .tools
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .iter()
-                .map(|t| t.spec())
-                .collect();
+            let specs: Vec<_> = relay.tools.read().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().map(|t| t.spec()).collect();
             let specs = crate::surface::labs(crate::surface::tools(client.as_deref(), requested.as_deref(), specs), |lab| relay.lab_on_anywhere(lab));
             json_response(StatusCode::OK, &serde_json::to_value(specs).unwrap_or_default())
         }
-        ("GET", "/instructions") => json_response(StatusCode::OK, &json!({ "instructions": crate::surface::instructions(client.as_deref().unwrap_or_default(), requested.as_deref()) })),
+        ("GET", "/instructions") => {
+            json_response(StatusCode::OK, &json!({ "instructions": crate::surface::instructions(client.as_deref().unwrap_or_default(), requested.as_deref()) }))
+        }
         ("POST", "/tools/call") => {
             let request: ToolCallRequest = match parsed().map(serde_json::from_value) {
                 Ok(Ok(request)) => request,
-                Ok(Err(error)) => return finish(json_response(StatusCode::BAD_REQUEST, &json!({ "error": format!("Invalid tool call: {error}"), "code": "invalid-request" }))),
+                Ok(Err(error)) => {
+                    return finish(json_response(
+                        StatusCode::BAD_REQUEST,
+                        &json!({ "error": format!("Invalid tool call: {error}"), "code": "invalid-request" }),
+                    ));
+                }
                 Err(response) => return finish(*response),
             };
-            match call_tool_keyed(&relay, request, client_pid, call_key).await {
+            match call_tool_with_session(&relay, request, client_pid, call_key, session).await {
                 Ok(output) => json_response(StatusCode::OK, &serde_json::to_value(output).unwrap_or_default()),
                 Err((status, message)) => json_response(status, &json!({ "error": message })),
             }
@@ -525,7 +684,9 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
         }
         ("POST", "/extension/revoke") => {
             let Ok(body) = parsed() else { return finish(json_response(StatusCode::BAD_REQUEST, &json!({ "error": "Invalid JSON body" }))) };
-            let Some(key) = body["key"].as_str() else { return finish(json_response(StatusCode::BAD_REQUEST, &json!({ "error": "key is required", "code": "invalid-request" }))) };
+            let Some(key) = body["key"].as_str() else {
+                return finish(json_response(StatusCode::BAD_REQUEST, &json!({ "error": "key is required", "code": "invalid-request" })));
+            };
             let links: Vec<_> = relay.st().links.iter().filter(|l| l.key == key).cloned().collect();
             for link in &links {
                 link.close(4006, "Pairing revoked: run `pair` and enter the code to pair again");
@@ -570,7 +731,9 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
                     Ok(tab) => Some(tab),
                     Err(error) => return finish(json_response(StatusCode::NOT_FOUND, &json!({ "error": format!("{error:#}") }))),
                 },
-                Some(Err(error)) => return finish(json_response(StatusCode::BAD_REQUEST, &json!({ "error": format!("{error:#}"), "code": "invalid-request" }))),
+                Some(Err(error)) => {
+                    return finish(json_response(StatusCode::BAD_REQUEST, &json!({ "error": format!("{error:#}"), "code": "invalid-request" })));
+                }
             };
             match relay.show_handoff_tab(tab).await {
                 Ok(shown) => json_response(StatusCode::OK, &shown),
@@ -591,8 +754,6 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
 /// What a client of the TypeScript browse (0.0.17 and earlier) gets from this relay: an MCP server OpenCode started
 /// before the update keeps running the old build until it is restarted.
 pub const LEGACY_CLIENT: &str = "browse was updated to a new version, but this browse MCP server is the old one still running, so it can't use the browser until it restarts. If you are running in OpenCode, reconnect it yourself and retry: run `opencode api post /api/experimental/mcp/browse/disconnect`, then `opencode api post /api/experimental/mcp/browse/connect`, from this project's directory (use opencode-browser instead of browse if that is the server's name in the config); if that fails, tell the user to restart OpenCode. In any other app, tell the user browse was updated and how to restart it there: in Claude Code, run /mcp, pick browse and choose Reconnect; in Codex, quit and start codex again (it starts MCP servers with each session); in Cursor, turn browse off and on under Settings > MCP; anywhere else, restart the browse MCP server or the app. The new version's tools replace these after the restart.";
-
-const LEGACY_TOKEN_PARAM: &str = "opencodeBrowserToken";
 
 /// The TypeScript relay's HTTP API (cli/src/http-api.ts) and its CDP WebSocket (/devtools/browser/<id>), which this
 /// relay doesn't serve.
@@ -627,6 +788,50 @@ fn upgrade_extension(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<
     response
 }
 
+/// What a call claims about its OpenCode session (OpenCode-Browser-Session). Absent and present-but-invalid are
+/// different states: the MCP proxy drops an invalid `_meta` session before it reaches the relay (absent, the legacy
+/// path), but a caller that sends the header directly and gets it wrong is refused by lease mutations rather than
+/// silently downgraded to the explicit-`owner` path.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum SessionClaim {
+    #[default]
+    Absent,
+    Valid(String),
+    Invalid,
+}
+
+impl SessionClaim {
+    /// Classifies a raw session argument (a direct caller's value): valid, present-but-invalid, or absent.
+    pub(crate) fn from_raw(raw: Option<String>) -> Self {
+        match raw {
+            None => Self::Absent,
+            Some(value) if browse_core::valid_session_id(&value) => Self::Valid(value),
+            Some(_) => Self::Invalid,
+        }
+    }
+
+    /// Classifies an HTTP header value while preserving presence. Only a missing header is `Absent`; a present
+    /// value that `HeaderValue::to_str` cannot read (for example obs-text bytes such as `0xff`) is `Invalid`, so
+    /// it cannot disappear into the legacy explicit-owner path.
+    fn from_header_value(value: Option<&HeaderValue>) -> Self {
+        match value {
+            None => Self::Absent,
+            Some(value) => match value.to_str() {
+                Ok(value) => Self::from_raw(Some(value.to_string())),
+                Err(_) => Self::Invalid,
+            },
+        }
+    }
+}
+
+/// `text` with the calling session's id scrubbed, for log lines: a session is lease-owner data, never log data.
+fn scrub_session(text: &str, claim: &SessionClaim) -> String {
+    match claim {
+        SessionClaim::Valid(session) => text.replace(session, "[session]"),
+        _ => text.to_string(),
+    }
+}
+
 tokio::task_local! {
     /// The relay running the call, for the relay's own tools.
     pub static RELAY: Arc<Relay>;
@@ -636,6 +841,11 @@ tokio::task_local! {
     pub static TOOL: String;
     /// The process that made the running call (OpenCode-Browser-Client-Pid).
     pub static CLIENT: Option<u32>;
+    /// The OpenCode session claim of the running call (OpenCode-Browser-Session). The lease tool reads it as the
+    /// effective owner, like `RELAY` (dispatch reads the same claim directly for lease enforcement, before the
+    /// call starts); it is not part of `ToolContext`, so a call made outside the relay (a test's own context, the
+    /// CLI) simply has no session.
+    pub static SESSION: SessionClaim;
 }
 
 /// Runs one tool call. The tabs it uses (named in its arguments, or opened by it) count as busy until it ends, and
@@ -675,9 +885,53 @@ fn resolve_tab_arguments(relay: &Arc<Relay>, arguments: &mut Value) -> Result<Op
 }
 
 /// [call_tool], with the caller's key for the call (CALL_HEADER) so POST /tools/cancel can stop it.
-pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, client_pid: Option<u32>, key: Option<String>) -> Result<ToolOutput, (StatusCode, String)> {
+pub async fn call_tool_keyed(
+    relay: &Arc<Relay>,
+    request: ToolCallRequest,
+    client_pid: Option<u32>,
+    key: Option<String>,
+) -> Result<ToolOutput, (StatusCode, String)> {
+    call_tool_with_session(relay, request, client_pid, key, SessionClaim::Absent).await
+}
+
+/// [call_tool_keyed], with the caller's OpenCode session claim (SESSION_HEADER; see the `SESSION` task-local and
+/// `SessionClaim`). `Absent` is truly no session header (the CLI, `call_tool_keyed`); `Invalid` is a present but
+/// unreadable/invalid header, which lease mutations refuse instead of falling back to an explicit `owner`.
+pub async fn call_tool_with_session(
+    relay: &Arc<Relay>,
+    request: ToolCallRequest,
+    client_pid: Option<u32>,
+    key: Option<String>,
+    session: SessionClaim,
+) -> Result<ToolOutput, (StatusCode, String)> {
+    let logged_session = session.clone();
+    // Vault audit emitter for this call (P5-10 wiring): hunt/imprint correlation captured once from
+    // the arguments (before they move into the call task); the Raptor's recorded provenance fills
+    // them when the arguments don't carry them, and a fill's own audit sink adds the jti hash.
+    let audit_hunt_id = audit_arg_id(&request.arguments, "hunt_id", "huntId");
+    let audit_imprint_id = audit_arg_id(&request.arguments, "imprint_id", "imprintId");
+    let audit_tool_name = request.name.clone();
+    let emit_vault = |tab: Option<i64>, event: rowser_vault::VaultAuditEvent, reason: Option<rowser_vault::VaultAuditReason>, jti_hash: Option<&str>| {
+        emit_vault_audit(
+            relay,
+            &audit_tool_name,
+            tab,
+            &logged_session,
+            &crate::log::VaultAuditContext { hunt_id: audit_hunt_id.as_deref(), imprint_id: audit_imprint_id.as_deref(), jti_hash, ..Default::default() },
+            event,
+            reason,
+        );
+    };
     let tool = relay.tools.read().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().find(|t| t.spec().name == request.name).cloned();
-    let Some(tool) = tool else { return Err((StatusCode::NOT_FOUND, format!("Unknown tool: {}", request.name))) };
+    let Some(tool) = tool else {
+        emit_vault(
+            request.arguments.get("tab").and_then(Value::as_i64),
+            rowser_vault::VaultAuditEvent::FillRefused,
+            Some(rowser_vault::VaultAuditReason::CapabilityRefused),
+            None,
+        );
+        return Err((StatusCode::NOT_FOUND, format!("Unknown tool: {}", request.name)));
+    };
     relay.note_activity();
     let context = ToolContext { browser: Arc::new(RelayBrowser(relay.clone())), file_roots: relay.file_roots.clone() };
     let id = relay.next_call.fetch_add(1, Ordering::SeqCst);
@@ -685,8 +939,35 @@ pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, clien
     // `tab` takes a numeric id or a chosen id (`work-mail`); tools below this line see the numeric one.
     let chosen = match resolve_tab_arguments(relay, &mut arguments) {
         Ok(chosen) => chosen,
-        Err(message) => return Ok(ToolOutput::error(message)),
+        Err(message) => {
+            emit_vault(
+                arguments.get("tab").and_then(Value::as_i64),
+                rowser_vault::VaultAuditEvent::FillRefused,
+                Some(rowser_vault::VaultAuditReason::InvalidRequest),
+                None,
+            );
+            return Ok(ToolOutput::error(message));
+        }
     };
+    // Opt-in lease enforcement (`OPENCODE_BROWSER_LEASE_ENFORCE`, default off): a gated write tool on a tab the
+    // caller does not lease is refused here, before the call is marked busy or any page work starts. The
+    // refusal may name the holder to the caller (as a lease acquire refusal does); the log line stays generic.
+    if let Some(tab_id) = arguments.get("tab").and_then(Value::as_i64) {
+        let explicit_owner = arguments.get("owner").and_then(Value::as_str).map(str::trim).filter(|owner| !owner.is_empty()).map(str::to_string);
+        if let Some(message) = crate::tools::lease_call_refusal(relay, &request.name, tab_id, &session, explicit_owner) {
+            rlog!("tool.error", tool = request.name.clone(), tabId = tab_id, ms = 0, error = "lease refused");
+            emit_vault(Some(tab_id), rowser_vault::VaultAuditEvent::FillRefused, Some(rowser_vault::VaultAuditReason::CapabilityRefused), None);
+            return Ok(ToolOutput::error(message));
+        }
+        // A human lease on the tab pauses the agent: every page-driving tool is refused here,
+        // before the call is marked busy or any CDP command reaches the browser. The human's
+        // own stream input and the in-tab card use the ungated raw driver, not this dispatch.
+        if let Some(message) = crate::human_control::agent_pause_refusal(relay, &request.name, tab_id) {
+            rlog!("tool.error", tool = request.name.clone(), tabId = tab_id, ms = 0, error = "paused for human");
+            emit_vault(Some(tab_id), rowser_vault::VaultAuditEvent::FillRefused, Some(rowser_vault::VaultAuditReason::CapabilityRefused), None);
+            return Ok(ToolOutput::error(message));
+        }
+    }
     if let Some(chosen) = &chosen {
         let tab = arguments["tab"].as_i64().unwrap_or_default();
         // A second call on a chosen-id tab gets a clear error instead of interleaving with the one running there.
@@ -700,6 +981,12 @@ pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, clien
             busy
         };
         if busy {
+            emit_vault(
+                arguments.get("tab").and_then(Value::as_i64),
+                rowser_vault::VaultAuditEvent::FillRefused,
+                Some(rowser_vault::VaultAuditReason::CapabilityRefused),
+                None,
+            );
             return Ok(ToolOutput::error(format!("{chosen} is busy: another call is running in that tab. Wait for it to finish, then try again.")));
         }
     }
@@ -709,10 +996,28 @@ pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, clien
     relay.inflight.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id, InFlight { tool: name.clone(), tab, since: started });
     let declares_output = tool.spec().output_schema.is_some();
     let (start_tx, start_rx) = tokio::sync::oneshot::channel::<()>();
-    let task = tokio::spawn(RELAY.scope(relay.clone(), CALL.scope(id, TOOL.scope(name.clone(), CLIENT.scope(client_pid, async move {
-        let Ok(()) = start_rx.await else { anyhow::bail!("call cancelled before start") };
-        tool.call(context, arguments).await
-    })))));
+    // Facts of every fill made by this call (the fill itself, or each one an `execute` ran): the sink
+    // is scoped around the tool task so inner calls in the same task report here too.
+    let fill_audit = browse_core::secrets::FillAuditSink::new();
+    let task = tokio::spawn(RELAY.scope(
+        relay.clone(),
+        CALL.scope(
+            id,
+            TOOL.scope(
+                name.clone(),
+                CLIENT.scope(
+                    client_pid,
+                    SESSION.scope(
+                        session,
+                        browse_core::secrets::FILL_AUDIT.scope(fill_audit.clone(), async move {
+                            let Ok(()) = start_rx.await else { anyhow::bail!("call cancelled before start") };
+                            tool.call(context, arguments).await
+                        }),
+                    ),
+                ),
+            ),
+        ),
+    ));
     let abort = task.abort_handle();
     relay.call_started(id, abort.clone(), client_pid, key);
     let _ = start_tx.send(());
@@ -750,12 +1055,65 @@ pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, clien
             ToolOutput::error(stopped.unwrap_or_else(|| "The call was stopped.".into()))
         }
         Err(join) => {
-            rlog!("tool.panicked", tool = name.clone(), tabId = tab, ms = ms, error = join.to_string());
+            rlog!("tool.panicked", tool = name.clone(), tabId = tab, ms = ms, error = scrub_session(&join.to_string(), &logged_session));
             ToolOutput::error(format!("The tool failed: {join}"))
         }
     };
+    // Every fill fact the call collected (empty for tools that fill nothing).
+    let fill_facts = fill_audit.take();
+    // Values filled by fill_secret into this call's tab (named in its arguments, or used by it) are scrubbed from
+    // the result and its log line alike: the registry is per-tab, so another tab's output is untouched.
+    let mut registry_found: Option<Arc<SecretRegistry>> = None;
+    for candidate in tab.into_iter().chain(used.iter().copied()) {
+        if registry_found.is_some() {
+            break;
+        }
+        registry_found = tab_secret_registry(relay, candidate).await;
+    }
+    if let Some(registry) = &registry_found {
+        scrub_output(registry, &mut output);
+    }
+    // T-LEAK-01: `tabs`/`status` render every tab's URL and title, including tabs this call did not touch,
+    // and only the call's own tab registry was scrubbed above. A page can write a filled value into its
+    // own URL (a GET form, `history.replaceState`), so a listing is scrubbed with every tab's registry.
+    // Per-tab tools keep their per-tab scope (a filled value echoed by another tab's page still shows
+    // there -- the documented residual); only these whole-listing tools widen the scrub.
+    if matches!(name.as_str(), "tabs" | "status") {
+        // Scrubbed with each listed tab's own registry in turn (no merged copy of every value, and no
+        // cross-tab quota coupling a 64-entry per-tab registry onto the whole listing).
+        let listed: Vec<i64> = {
+            let st = relay.st();
+            let mut tabs: Vec<i64> = st.tabs.keys().copied().collect();
+            tabs.sort_unstable();
+            tabs
+        };
+        for candidate in listed {
+            if let Some(registry) = tab_secret_registry(relay, candidate).await {
+                scrub_output(&registry, &mut output);
+            }
+        }
+    }
+    // P5-10 wiring: one closed audit line per vault fill outcome, success or refusal alike. The
+    // reason and jti hash come from the fill's own audit facts (decided at the refusal point), never
+    // from the error text; an `execute` audits each inner fill it ran.
+    if is_vault_fill_tool(&name) {
+        let fact = fill_facts.last();
+        let jti_hash = fact.and_then(|fact| fact.jti_hash.as_deref());
+        if output.is_error {
+            let reason = fact.and_then(|fact| fact.reason).unwrap_or(rowser_vault::VaultAuditReason::InvalidRequest);
+            emit_vault(tab, rowser_vault::VaultAuditEvent::FillRefused, Some(reason), jti_hash);
+        } else {
+            emit_vault(tab, rowser_vault::VaultAuditEvent::FillSucceeded, None, jti_hash);
+        }
+    } else if name == "execute" {
+        for fact in &fill_facts {
+            let event = if fact.reason.is_some() { rowser_vault::VaultAuditEvent::FillRefused } else { rowser_vault::VaultAuditEvent::FillSucceeded };
+            emit_vault(fact.tab.or(tab), event, fact.reason, fact.jti_hash.as_deref());
+        }
+    }
     if output.is_error {
-        let text: String = output.content.iter().filter_map(|c| if let Content::Text { text } = c { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join(" ");
+        let text: String =
+            output.content.iter().filter_map(|c| if let Content::Text { text } = c { Some(text.as_str()) } else { None }).collect::<Vec<_>>().join(" ");
         // A handoff the user didn't finish (timeout, closed, cancelled) is an outcome, not a failure.
         let outcome = matches!(name.as_str(), "handoff" | "demonstrate")
             .then(|| serde_json::from_str::<Value>(&text).ok())
@@ -763,7 +1121,17 @@ pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, clien
             .and_then(|v| v["outcome"].as_str().map(str::to_string));
         match outcome {
             Some(outcome) => rlog!("tool.outcome", tool = name.clone(), tabId = tab, ms = ms, outcome = outcome),
-            None => rlog!("tool.error", tool = name.clone(), tabId = tab, ms = ms, error = text.chars().take(500).collect::<String>()),
+            // A lease refusal names its holder in the caller's answer (owner by design) but never in the log: the
+            // holder may be a session id, and either session's id stays out of loggable text. Other tools' errors
+            // are logged with the calling session scrubbed.
+            None if name == "lease" => rlog!("tool.error", tool = name.clone(), tabId = tab, ms = ms, error = "lease refused"),
+            None => rlog!(
+                "tool.error",
+                tool = name.clone(),
+                tabId = tab,
+                ms = ms,
+                error = scrub_session(&text, &logged_session).chars().take(500).collect::<String>()
+            ),
         }
     } else if ms >= 20_000 {
         rlog!("tool.slow", tool = name.clone(), tabId = tab, ms = ms);
@@ -789,8 +1157,14 @@ pub async fn call_tool_keyed(relay: &Arc<Relay>, request: ToolCallRequest, clien
         }
         warnings
     };
+    let mut warnings = warnings;
+    if let Some(registry) = &registry_found {
+        for warning in &mut warnings {
+            *warning = registry.redact_text(warning);
+        }
+    }
     for warning in &warnings {
-        rlog!("tool.warning", tool = name.clone(), tabId = tab, warning = warning.chars().take(500).collect::<String>());
+        rlog!("tool.warning", tool = name.clone(), tabId = tab, warning = scrub_session(warning, &logged_session).chars().take(500).collect::<String>());
     }
     if declares_output {
         structure(&mut output);
@@ -846,7 +1220,8 @@ pub(crate) async fn sweep_clients(relay: &Arc<Relay>) {
         let mut st = relay.st();
         let mut alive = HashMap::new();
         let mut alive = |pid: u32| *alive.entry(pid).or_insert_with(|| browse_core::sys::process_alive(pid));
-        let mut dead: Vec<u32> = st.calls.running.values().filter_map(|c| c.pid).chain(st.handoffs.values().filter_map(|h| h.pid)).filter(|pid| !alive(*pid)).collect();
+        let mut dead: Vec<u32> =
+            st.calls.running.values().filter_map(|c| c.pid).chain(st.handoffs.values().filter_map(|h| h.pid)).filter(|pid| !alive(*pid)).collect();
         dead.sort();
         dead.dedup();
         st.calls.clients.retain(|pid| alive(*pid));
@@ -903,11 +1278,21 @@ pub(crate) async fn reap_idle(relay: &Arc<Relay>, direct_ttl: Option<Duration>) 
     }
     for (tab, owner, direct) in idle {
         rlog!("tab.reaped", tabId = tab, owner = owner.name());
+        // The scope is captured before the tab goes, so the wipe audit still names the Raptor.
+        let (raptor_id, hunt_id, imprint_id) = {
+            let st = relay.st();
+            let raptor_id =
+                st.tabs.get(&tab).and_then(|entry| entry.direct()).and_then(|direct| direct.entry.key.strip_prefix("driver:cdp:").map(str::to_string));
+            let provenance = raptor_id.as_deref().and_then(|id| st.raptor_provenance.get(id)).cloned().unwrap_or_default();
+            (raptor_id, provenance.hunt_id, provenance.imprint_id)
+        };
         if direct {
             let _ = relay.close_or_release_why(tab, "idle").await;
         } else {
             let _ = relay.detach_tab(tab, "idle").await;
         }
+        // No session: this sweep is the relay's own, not a caller's.
+        clear_and_audit_closed_tab(relay, tab, raptor_id.as_deref(), hunt_id.as_deref(), imprint_id.as_deref(), None).await;
     }
 }
 
@@ -948,6 +1333,11 @@ async fn housekeeping(relay: Arc<Relay>) {
             last_orphans = now;
             sweep_clients(&relay).await;
         }
+        // Lease expiry is lazy (every lease op checks first); this sweep is hygiene only.
+        let expired = { relay.st().leases.sweep(Instant::now()) };
+        if expired > 0 {
+            rlog!("lease.expired", count = expired);
+        }
         if now - last_memory >= Duration::from_secs(60) {
             last_memory = now;
             release_memory_soon();
@@ -981,6 +1371,17 @@ mod warning_tests {
         let mut kept = ToolOutput { structured_content: Some(json!({ "value": 1 })), ..ToolOutput::text("1") };
         structure(&mut kept);
         assert_eq!(kept.structured_content, Some(json!({ "value": 1 })));
+    }
+
+    #[test]
+    fn session_header_presence_survives_unreadable_values() {
+        assert_eq!(SessionClaim::from_header_value(None), SessionClaim::Absent);
+        assert_eq!(SessionClaim::from_header_value(Some(&HeaderValue::from_static("ses_alpha"))), SessionClaim::Valid("ses_alpha".to_string()));
+        assert_eq!(SessionClaim::from_header_value(Some(&HeaderValue::from_static("bad session"))), SessionClaim::Invalid);
+        // Hyper can carry obs-text header bytes, but `HeaderValue::to_str` cannot read them as the session id.
+        // Presence must still win over the legacy absent path.
+        let unreadable = HeaderValue::from_bytes(&[0xff, 0xfe]).expect("obs-text is a legal header value");
+        assert_eq!(SessionClaim::from_header_value(Some(&unreadable)), SessionClaim::Invalid);
     }
 
     #[test]

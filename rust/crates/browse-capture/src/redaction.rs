@@ -9,6 +9,8 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use browse_core::secrets::encode_uri_component;
+
 /// What a scrubbed credential is replaced with.
 pub const REDACTED: &str = "[redacted]";
 /// A URL-safe stand-in while a captured value is being rebuilt, so URL encoding leaves it intact.
@@ -26,8 +28,7 @@ static BOUNDARY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i-u:boundary
 static FILENAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i-u);[ \t]*filename\*?=").unwrap());
 static PART_NAME: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i-u:;[ \t]*name=")([^"]+)""#).unwrap());
 
-const SECRET_HEADERS: &[&str] =
-    &["authorization", "proxy-authorization", "x-api-key", "api-key", "x-csrf-token", "csrf-token", "x-xsrf-token"];
+const SECRET_HEADERS: &[&str] = &["authorization", "proxy-authorization", "x-api-key", "api-key", "x-csrf-token", "csrf-token", "x-xsrf-token"];
 // HTTP/2 pseudo-headers (except :path, protected like a URL) and CORS headers carry routing and policy, not secrets.
 const NON_SECRET_HEADERS: &[&str] = &[
     ":authority",
@@ -46,8 +47,7 @@ const NON_SECRET_HEADERS: &[&str] = &[
     "access-control-allow-private-network",
     "access-control-request-private-network",
 ];
-const COOKIE_ATTRIBUTES: &[&str] =
-    &["domain", "path", "expires", "max-age", "samesite", "priority", "partitioned", "secure", "httponly"];
+const COOKIE_ATTRIBUTES: &[&str] = &["domain", "path", "expires", "max-age", "samesite", "priority", "partitioned", "secure", "httponly"];
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Header {
@@ -83,10 +83,7 @@ impl SecretRedactor {
     }
 
     pub fn protect_headers(&mut self, headers: &[Header]) -> Vec<Header> {
-        headers
-            .iter()
-            .map(|header| Header { name: header.name.clone(), value: restore(&self.protect_header(&header.name, &header.value)) })
-            .collect()
+        headers.iter().map(|header| Header { name: header.name.clone(), value: restore(&self.protect_header(&header.name, &header.value)) }).collect()
     }
 
     pub fn protect_url(&mut self, raw: &str) -> String {
@@ -204,6 +201,14 @@ impl SecretRedactor {
         }
     }
 
+    /// Remember every value a `fill_secret` filled into this tab, so a short PIN or one-time code is scrubbed at any
+    /// length (`always` bypasses the ordinary floors) from bodies, URLs, headers and text alike.
+    pub fn add_redactions_only(&mut self, values: &[String]) {
+        for value in values {
+            self.add_redaction_only(value);
+        }
+    }
+
     fn scrub(&mut self, value: &str, field: &str) -> String {
         if value.is_empty() {
             return String::new();
@@ -310,13 +315,14 @@ impl SecretRedactor {
             return self.protect_url(value);
         }
         if (lower == "authorization" || lower == "proxy-authorization")
-            && let Some(index) = value.find(char::is_whitespace).filter(|index| *index > 0) {
-                let scheme = &value[..index];
-                let credential = value[index..].trim_start();
-                if !credential.is_empty() {
-                    return format!("{scheme} {}", self.scrub(credential, ""));
-                }
+            && let Some(index) = value.find(char::is_whitespace).filter(|index| *index > 0)
+        {
+            let scheme = &value[..index];
+            let credential = value[index..].trim_start();
+            if !credential.is_empty() {
+                return format!("{scheme} {}", self.scrub(credential, ""));
             }
+        }
         if SECRET_HEADERS.contains(&lower.as_str()) || is_secret_name(&lower) {
             return self.scrub(value, "");
         }
@@ -328,18 +334,14 @@ impl SecretRedactor {
             Value::Array(items) => {
                 if field == JsonField::CodeListing {
                     return Value::Array(
-                        items
-                            .into_iter()
-                            .map(|item| if item.is_string() { item } else { self.protect_json(item, JsonField::Secret, field_name) })
-                            .collect(),
+                        items.into_iter().map(|item| if item.is_string() { item } else { self.protect_json(item, JsonField::Secret, field_name) }).collect(),
                     );
                 }
                 Value::Array(items.into_iter().map(|item| self.protect_json(item, field, field_name)).collect())
             }
             Value::Object(map) => {
                 // DocC content never reaches nested objects: everything below a `code` object is secret.
-                let inherited =
-                    if field == JsonField::CodeListing || field == JsonField::CodeVoice { JsonField::Secret } else { field };
+                let inherited = if field == JsonField::CodeListing || field == JsonField::CodeVoice { JsonField::Secret } else { field };
                 let kind = map.get("type").cloned();
                 Value::Object(
                     map.into_iter()
@@ -378,8 +380,7 @@ impl SecretRedactor {
                 return None;
             }
             let headers = &part[2..header_end];
-            let disposition =
-                headers.split("\r\n").find(|line| line.to_ascii_lowercase().starts_with("content-disposition:"))?;
+            let disposition = headers.split("\r\n").find(|line| line.to_ascii_lowercase().starts_with("content-disposition:"))?;
             if FILENAME.is_match(disposition) {
                 return None;
             }
@@ -426,8 +427,7 @@ fn has_scheme(text: &str) -> bool {
     match text.find(':') {
         Some(index) if index > 0 => {
             let scheme = &text[..index];
-            scheme.as_bytes()[0].is_ascii_alphabetic()
-                && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.')
+            scheme.as_bytes()[0].is_ascii_alphabetic() && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'-' || b == b'.')
         }
         _ => false,
     }
@@ -465,11 +465,7 @@ pub fn looks_like_token_segment(segment: &str) -> bool {
     }
     if let Some(rest) = segment.strip_prefix("eyJ") {
         let parts: Vec<&str> = rest.split('.').collect();
-        if parts.len() == 3
-            && !parts[0].is_empty()
-            && !parts[1].is_empty()
-            && parts.iter().all(|part| part.bytes().all(is_word))
-        {
+        if parts.len() == 3 && !parts[0].is_empty() && !parts[1].is_empty() && parts.iter().all(|part| part.bytes().all(is_word)) {
             return true;
         }
     }
@@ -477,15 +473,11 @@ pub fn looks_like_token_segment(segment: &str) -> bool {
         return true;
     }
     let body = segment.trim_end_matches('=');
-    if segment.len() - body.len() > 2
-        || body.is_empty()
-        || !body.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'~' | b'+' | b'/' | b'-'))
-    {
+    if segment.len() - body.len() > 2 || body.is_empty() || !body.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'~' | b'+' | b'/' | b'-')) {
         return false;
     }
     // Slugs such as "how-to-install-the-extension" are words, not tokens.
-    let slug = segment.split(['-', '_']).count() > 1
-        && segment.split(['-', '_']).all(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphabetic()));
+    let slug = segment.split(['-', '_']).count() > 1 && segment.split(['-', '_']).all(|word| !word.is_empty() && word.bytes().all(|b| b.is_ascii_alphabetic()));
     if slug {
         return false;
     }
@@ -569,18 +561,6 @@ pub(crate) fn serialize_form(pairs: &[(String, String)]) -> String {
     out
 }
 
-pub(crate) fn encode_uri_component(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for b in text.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')') {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
-        }
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -619,10 +599,7 @@ mod tests {
         );
         let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
         assert_eq!(redactor.protect_url(&format!("https://x.test/reset/{jwt}/done")), "https://x.test/reset/[redacted]/done");
-        assert_eq!(
-            redactor.protect_url("https://x.test/docs/how-to-install-the-extension-now"),
-            "https://x.test/docs/how-to-install-the-extension-now"
-        );
+        assert_eq!(redactor.protect_url("https://x.test/docs/how-to-install-the-extension-now"), "https://x.test/docs/how-to-install-the-extension-now");
         assert_eq!(redactor.protect_url("/relative?session=1"), "/relative?session=[redacted]");
     }
 
@@ -633,15 +610,10 @@ mod tests {
             redactor.protect_body(r#"{"user":"dax","password":"hunter2","nested":{"refresh_token":"r-1"},"n":1}"#, Some("application/json")).unwrap(),
             r#"{"user":"dax","password":"[redacted]","nested":{"refresh_token":"[redacted]"},"n":1}"#
         );
-        assert_eq!(
-            redactor.protect_body("user=dax&password=hunter2", Some("application/x-www-form-urlencoded")).unwrap(),
-            "user=dax&password=[redacted]"
-        );
-        let multipart = "--b\r\nContent-Disposition: form-data; name=\"otp\"\r\n\r\n123456\r\n--b\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\nhi\r\n--b--\r\n";
-        assert_eq!(
-            redactor.protect_body(multipart, Some("multipart/form-data; boundary=b")).unwrap(),
-            multipart.replace("123456", "[redacted]")
-        );
+        assert_eq!(redactor.protect_body("user=dax&password=hunter2", Some("application/x-www-form-urlencoded")).unwrap(), "user=dax&password=[redacted]");
+        let multipart =
+            "--b\r\nContent-Disposition: form-data; name=\"otp\"\r\n\r\n123456\r\n--b\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\nhi\r\n--b--\r\n";
+        assert_eq!(redactor.protect_body(multipart, Some("multipart/form-data; boundary=b")).unwrap(), multipart.replace("123456", "[redacted]"));
         assert!(redactor.protect_body("not json", Some("application/json")).is_none());
         assert!(redactor.protect_body("<html>", Some("text/html")).is_none());
         // DocC code listings are content, not secrets.
@@ -660,5 +632,24 @@ mod tests {
         assert_eq!(redactor.redact_text("longsecretvalue123"), "[redacted]");
         redactor.protect_headers(&[header("X-Token", "short")]);
         assert_eq!(redactor.redact_text("a short word"), "a short word");
+    }
+
+    #[test]
+    fn seeded_vault_values_are_redacted_at_every_length() {
+        // T-LEAK-11: a filled PIN4/OTP7 is registered with add_redaction_only semantics, so it is scrubbed from an
+        // innocent-named JSON field and a URL-encoded echo even though both are below the ordinary floors.
+        let mut redactor = SecretRedactor::new();
+        redactor.add_redactions_only(&["4821".into(), "p@ss w0rd".into()]);
+        // protect_body scrubs secret-named fields; the body-string pass finish() runs afterwards covers the rest.
+        assert_eq!(
+            redactor.protect_body(r#"{"password":"4821","note":"the pin is 4821 ok"}"#, Some("application/json")).unwrap(),
+            r#"{"password":"[redacted]","note":"the pin is 4821 ok"}"#
+        );
+        assert_eq!(redactor.redact_known_body_substrings("the pin is 4821 ok", 16), "the pin is [redacted] ok");
+        assert_eq!(redactor.redact_text("q=p%40ss%20w0rd and 4821"), "q=[redacted] and [redacted]");
+        assert_eq!(redactor.redact_known_body_substrings("echo 4821", 16), "echo [redacted]");
+        // Without the seed the short value stays (the capture floor the vault registration exists to defeat).
+        let plain = SecretRedactor::new();
+        assert_eq!(plain.redact_known_body_substrings("echo 4821", 16), "echo 4821");
     }
 }

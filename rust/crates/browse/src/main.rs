@@ -19,6 +19,7 @@ macro_rules! println {
 mod agents;
 mod browsers;
 mod cli;
+mod doctor;
 mod dsh;
 mod firefox;
 mod http;
@@ -43,7 +44,7 @@ pub const VERSION: &str = match option_env!("BROWSE_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
-/// Commands main dispatches itself, after its own argument handling; tools are not here because `browse <tool>
+/// Commands main dispatches itself, after its own argument handling; tools are not here because `rowser <tool>
 /// --help` is the tool parser's own. A help flag anywhere in one of these commands' arguments prints usage instead.
 const COMMANDS: &[&str] = &[
     "version",
@@ -59,6 +60,7 @@ const COMMANDS: &[&str] = &[
     "disconnect",
     "update",
     "status",
+    "doctor",
     "show",
     "runtime-switch",
     "tools",
@@ -70,11 +72,11 @@ fn asked_for_help(command: &str, args: &[String]) -> bool {
     COMMANDS.contains(&command) && args.iter().take_while(|arg| arg.as_str() != "--").any(|arg| arg == "--help" || arg == "-h")
 }
 
-const HELP: &str = "browse lets your AI agents use your real browser: Chrome-family browsers through the browse extension, and
-Firefox-family browsers through WebDriver BiDi (beta).
+const HELP: &str = "Rowser (rowser) — parallel agentic browser. Rust control plane, zero-trust vault, HITL Flare.
+Chrome-family browsers through the extension (protocol v3), and Firefox-family browsers through WebDriver BiDi (beta).
 
 SETUP
-  install                     Install browse, add it to your agents and connect the extension
+  install                     Install rowser, add it to your agents and connect the extension
     -a, --agent <name>...     Set up these agents without asking (opencode, claude, codex, cursor, ...; '*' for
                               all, 'none' to print the MCP entry instead)
     -y, --yes                 Set up every agent found on this computer without asking
@@ -83,7 +85,7 @@ SETUP
     --no-open                 Print the steps without opening anything
     --no-wait                 Don't wait for the extension to connect
     --wait-seconds <seconds>  How long to wait (default 180 in a terminal, 90 otherwise)
-    --no-modify-path          Don't add browse to PATH
+    --no-modify-path          Don't add rowser to PATH
     --firefox                 (Beta) Connect a Firefox-family browser instead of the Chrome extension
   extension                   Where to get the extension
   firefox                     (Beta) Connect a Firefox-family browser directly, starting it with remote control when needed
@@ -91,10 +93,10 @@ SETUP
                               Which app (default: the one connected before, else the first installed)
     --profile <name|dir>      Which profile (default: the one connected before, else the running or default one)
     --relaunch                Restart a running Firefox with remote control; its tabs come back, private windows don't
-    --dedicated               Use a separate browse profile instead of yours
-    --headless                A dedicated profile with no window (browse disconnect quits it)
+    --dedicated               Use a separate rowser profile instead of yours
+    --headless                A dedicated profile with no window (rowser disconnect quits it)
     --url <ws://...>          Connect a WebDriver BiDi endpoint that's already listening
-  disconnect [browser]        Let a directly connected browser go; browse stops reconnecting it
+  disconnect [browser]        Let a directly connected browser go; rowser stops reconnecting it
   pair [--wait-seconds <s>]   Print a one-time pairing code and wait for the browser that redeems it
     --list                    Show paired browsers
     --revoke <browser>        Unpair a browser (its id, name or profile)
@@ -103,24 +105,29 @@ SETUP
   update [--check]            Update now, or only check
     --mode <on|notify|off>    Automatic updates (OPENCODE_BROWSER_AUTO_UPDATE overrides)
   status [--json]             Setup, relay and extension state
-  uninstall                   Remove browse from your agents, stop the relay and delete its files
+  doctor [--json]             Check this install without changing anything: version, profile, files,
+                              relay (read-only probe) and Chrome; exits 1 when a check fails
+  uninstall                   Remove rowser from your agents, stop the relay and delete its files
   version                     Print the version
 
 RUNNING
   serve                       Run the relay in the foreground (agents start it on demand)
   restart                     Restart the relay with this terminal's environment; agent tabs stay open
-  mcp                         The MCP server agents run (stdio)
+  mcp [serve]                 The MCP server agents run (stdio)
     --tools <plain|execute|all>
                               The tools this agent gets: plain tools, `execute` (plus status and tabs) or both
                               (default: plain for OpenCode, execute for others; OPENCODE_BROWSER_TOOLS overrides)
+  --profile <rowser|legacy>   Product tool profile: `rowser` turns Rowser tools on (default for `rowser`),
+                              `legacy` keeps the legacy surface (default for `browse`/`ephemeral-browse`).
+                              ROWSER_PROFILE and OPENCODE_BROWSER_ROWSER_TOOLS/ROWSER_TOOLS override.
   tools                       List the browser tools
   show [tab] [--json]         Bring a tab waiting on you (a handoff) to the front; with no tab, the only one waiting
   <tool> [value]... [--arg value]...
-                              Call a tool. `browse navigate https://example.com` opens a tab and prints its id
-                              (\"tab\"); pass it to the rest: `browse snapshot --tab 12`, `browse click e12 --tab 12`,
-                              `browse fill e5 hello --tab 12`, `browse tabs close --tab 12`.
-                              Values fill the tool's main options (see `browse <tool> --help`)
-    --tab <id>                The tab to act on: a tab id from navigate or `browse tabs`, or a chosen id like
+                              Call a tool. `rowser navigate https://example.com` opens a tab and prints its id
+                              (\"tab\"); pass it to the rest: `rowser snapshot --tab 12`, `rowser click e12 --tab 12`,
+                              `rowser fill e5 hello --tab 12`, `rowser tabs close --tab 12`.
+                              Values fill the tool's main options (see `rowser <tool> --help`)
+    --tab <id>                The tab to act on: a tab id from navigate or `rowser tabs`, or a chosen id like
                               `work-mail` from `tabs new`
     --json '<object>'         Arguments as one JSON object
     --output <path>           Where to save images (default: a temp file, printed)
@@ -132,18 +139,28 @@ RUNNING
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Global flags may come before the tool name: `browse --tab 12 snapshot`.
+    let (args, profile) = match cli::extract_profile(args) {
+        Ok(extracted) => extracted,
+        Err(message) => {
+            eprintln!("rowser: {message}. Run `rowser --help`.");
+            std::process::exit(2);
+        }
+    };
+    if let Some(profile) = profile {
+        browse_relay::rowse::set_profile_override(Some(profile));
+    }
+    // Global flags may come before the tool name: `rowser --tab 12 snapshot`.
     let (globals, mut args) = cli::split_globals(&args);
     if !globals.is_empty() && args.first().is_some_and(|a| !a.starts_with('-')) {
         let tail = args.split_off(1);
         args.extend(globals);
         args.extend(tail);
     } else if !globals.is_empty() {
-        eprintln!("{} goes with a tool, e.g. `browse snapshot {}`. Run `browse --help`.", globals[0], globals.join(" "));
+        eprintln!("{} goes with a tool, e.g. `rowser snapshot {}`. Run `rowser --help`.", globals[0], globals.join(" "));
         std::process::exit(2);
     }
     let command = args.first().map(String::as_str).unwrap_or("--help");
-    // `browse status | head` should end quietly, not panic on a closed pipe. The relay and the MCP server keep
+    // `rowser status | head` should end quietly, not panic on a closed pipe. The relay and the MCP server keep
     // SIGPIPE ignored: a peer that went away is an error to handle there.
     #[cfg(unix)]
     if command != "serve" && command != "mcp" {
@@ -157,7 +174,7 @@ fn main() {
             print!("{HELP}");
             Ok(0)
         }
-        // `browse update --help` and the like print usage instead of acting. Tool commands parse `--help` themselves
+        // `rowser update --help` and the like print usage instead of acting. Tool commands parse `--help` themselves
         // (cli.rs), so they are not in COMMANDS.
         command if asked_for_help(command, rest) => {
             print!("{HELP}");
@@ -182,18 +199,19 @@ fn main() {
         "disconnect" => firefox::disconnect(rest),
         "update" => update::command(rest).map(|_| 0),
         "status" => setup::status(rest),
+        "doctor" => doctor::command(rest),
         "show" => show::command(rest),
         // Run by the TypeScript browse's updater once it installed this build (legacy.rs).
         "runtime-switch" => legacy::runtime_switch(rest),
         "tools" => Ok(cli::list()),
         tool if !tool.starts_with('-') => cli::call(tool, rest),
         other => {
-            eprintln!("Unknown option {other}. Run `browse --help`.");
+            eprintln!("Unknown option {other}. Run `rowser --help`.");
             Ok(2)
         }
     };
     let code = result.unwrap_or_else(|error| {
-        eprintln!("browse: {error:#}");
+        eprintln!("rowser: {error:#}");
         1
     });
     // A last line without a newline is still buffered; std's flush at exit would drop a failure to write it.
@@ -203,7 +221,7 @@ fn main() {
     std::process::exit(code);
 }
 
-fn write_stdout(args: std::fmt::Arguments) {
+fn write_stdout(args: std::fmt::Arguments<'_>) {
     // Unit tests keep std's printing, which the test harness captures.
     if cfg!(test) {
         return std::print!("{args}");
@@ -215,7 +233,7 @@ fn write_stdout(args: std::fmt::Arguments) {
 
 fn exit_unwritable(error: &std::io::Error) -> ! {
     // Not eprintln!: if stderr is gone too, that would panic and abort after all.
-    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("browse: can't write output: {error}\n"));
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("rowser: can't write output: {error}\n"));
     std::process::exit(1);
 }
 
@@ -232,7 +250,7 @@ mod tests {
     fn a_help_flag_short_circuits_every_command() {
         for command in COMMANDS {
             for words in [&["--help"][..], &["-h"][..], &["--check", "--help"][..], &["--help", "--check"][..]] {
-                assert!(asked_for_help(command, &args(words)), "browse {command} {}", words.join(" "));
+                assert!(asked_for_help(command, &args(words)), "rowser {command} {}", words.join(" "));
             }
         }
     }
@@ -255,10 +273,11 @@ mod tests {
     fn firefox_and_disconnect_are_commands_with_help() {
         for command in ["firefox", "disconnect"] {
             assert!(COMMANDS.contains(&command));
-            assert!(asked_for_help(command, &args(&["--dedicated", "--help"])), "browse {command} --help");
+            assert!(asked_for_help(command, &args(&["--dedicated", "--help"])), "rowser {command} --help");
             assert!(super::HELP.contains(&format!("\n  {command} ")), "{command} is in the help");
         }
-        assert!(super::HELP.lines().next().unwrap().contains("Chrome-family"));
+        assert!(super::HELP.lines().next().unwrap().contains("Rowser"));
+        assert!(super::HELP.contains("Chrome-family"));
         assert!(super::HELP.contains("Firefox-family"));
     }
 }

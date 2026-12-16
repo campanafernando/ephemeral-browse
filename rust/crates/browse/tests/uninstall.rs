@@ -25,7 +25,7 @@ fn wait_for(what: &str, timeout: Duration, mut done: impl FnMut() -> bool) {
 
 /// The real `browse` in a throwaway environment: no real agent configs, relays or browse roots.
 fn browse(home: &Path, port: u16) -> Command {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_browse"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rowser"));
     command
         .env("HOME", home)
         .env("USERPROFILE", home)

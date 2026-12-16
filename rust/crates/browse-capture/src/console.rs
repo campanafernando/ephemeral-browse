@@ -4,7 +4,7 @@ use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex as SyncMutex};
 
 use async_trait::async_trait;
-use browse_core::{ConsoleEvent, TabId, Tool, ToolContext, ToolOutput, ToolSpec};
+use browse_core::{ConsoleEvent, Content, TabId, Tool, ToolContext, ToolOutput, ToolSpec};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -191,7 +191,8 @@ impl Tool for ConsoleTool {
                 begins capturing (earlier messages are not included); read returns buffered entries {seq, type, \
                 text, source, target, url, line} oldest first and by default removes the ones it returned; stop ends \
                 the capture. The buffer keeps the newest 1000 entries. If the tab closes, or Chrome detaches browse from \
-                it and browse attaches again, the capture ends and read says so."
+                it and browse attaches again, the capture ends and read says so. While this tab holds a value \
+                fill_secret filled, read is refused: buffered entries could carry the filled value, transformed or not."
                 .into(),
             input_schema: json!({
                 "type": "object",
@@ -217,9 +218,35 @@ impl Tool for ConsoleTool {
                 match arg_action(&args, &["start", "read", "stop"])? {
                     "start" => start(&ctx, &args).await,
                     "read" => {
-                        let capture = state::get(&ctx, target_tab(&args)?).await?;
-                        let console = capture.console.lock().await;
-                        read(&console, &args)
+                        let tab = target_tab(&args)?;
+                        // G03: refuse the read before any buffered entry is touched (or cleared): a page can
+                        // console.log a filled field's value in any transformed form, which the exact-form
+                        // scrub below cannot repair. Generic, names no value.
+                        let has_secret = browse_core::secrets::tab_registry(&ctx, tab).await.map(|registry| !registry.is_empty()).unwrap_or(false);
+                        if has_secret {
+                            bail_user!("console read is refused on a tab where fill_secret filled a secret: buffered console entries could carry the filled value, transformed or not.");
+                        }
+                        let mut output = {
+                            let capture = state::get(&ctx, tab).await?;
+                            let console = capture.console.lock().await;
+                            read(&console, &args)?
+                        };
+                        // T-LEAK-13: values fill_secret filled into this tab are scrubbed from console
+                        // entries at the tool level (as extract rows are), not only by the relay's
+                        // post-call pass -- a page that console.logs the filled field must not ride
+                        // the canary out in a read. The relay scrubs a second time, idempotently.
+                        if let Ok(registry) = browse_core::secrets::tab_registry(&ctx, tab).await
+                            && !registry.is_empty() {
+                            for content in &mut output.content {
+                                if let Content::Text { text } = content {
+                                    *text = registry.redact_text(text);
+                                }
+                            }
+                            if let Some(structured) = output.structured_content.as_mut() {
+                                registry.redact_value(structured);
+                            }
+                        }
+                        Ok(output)
                     }
                     _ => {
                         let capture = state::get(&ctx, target_tab(&args)?).await?;

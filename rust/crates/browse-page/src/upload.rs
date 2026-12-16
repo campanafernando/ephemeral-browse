@@ -97,11 +97,7 @@ fn parse_upload_file(value: &Value) -> Result<UploadFile> {
     let padding = encoded.iter().rev().take_while(|byte| **byte == b'=').count() as u64;
     let decoded = (encoded.len() as u64).saturating_sub(padding) * 3 / 4;
     if decoded > MAX_UPLOAD_BYTES {
-        bail!(
-            "upload: {name} is {:.1} MB; browse uploads at most {} MB per call",
-            decoded as f64 / 1_048_576.0,
-            MAX_UPLOAD_BYTES / 1_048_576
-        );
+        bail!("upload: {name} is {:.1} MB; browse uploads at most {} MB per call", decoded as f64 / 1_048_576.0, MAX_UPLOAD_BYTES / 1_048_576);
     }
     let bytes = INLINE_BASE64.decode(&encoded).map_err(|_| anyhow::anyhow!("upload: {name}: data is not valid base64"))?;
     let mime_type = match object.get("mimeType") {
@@ -121,7 +117,8 @@ fn parse_upload_file(value: &Value) -> Result<UploadFile> {
 
 pub(crate) async fn upload(ctx: ToolContext, args: Value) -> Result<ToolOutput> {
     let c = open_input(&ctx, &args, "upload").await?;
-    let spec = Spec::from_args(&args).ok_or_else(|| anyhow!("upload needs a ref or selector for the file input, or for the button that opens its file chooser"))?;
+    let spec =
+        Spec::from_args(&args).ok_or_else(|| anyhow!("upload needs a ref or selector for the file input, or for the button that opens its file chooser"))?;
     let files = parse_upload_files(args.get("files"))?;
     let files: Vec<UploadFile> = files.iter().map(|file| file.checked(&c.ctx.file_roots)).collect::<Result<_>>()?;
     let timeout = timeout_arg(&args, ACTION_TIMEOUT_MS);
@@ -130,13 +127,14 @@ pub(crate) async fn upload(ctx: ToolContext, args: Value) -> Result<ToolOutput> 
         Box::pin(async move {
             let resolved = target::resolve(&c.page, &c.tab_state, &spec, ResolveOptions { timeout, act: true }).await?;
             let name = if resolved.label.is_empty() { spec.label() } else { resolved.label.clone() };
-            let (target, interception) = match c.page.call_element_result(&resolved.element.frame, "fileInput", vec![Arg::Element(resolved.element.clone())], true).await? {
-                ElementOr::Element(element) => (element, None),
-                ElementOr::Status(_) => {
-                    let (target, interception) = upload_through_file_chooser(c, input, &spec, &name, timeout, explicit_timeout).await?;
-                    (target, Some(interception))
-                }
-            };
+            let (target, interception) =
+                match c.page.call_element_result(&resolved.element.frame, "fileInput", vec![Arg::Element(resolved.element.clone())], true).await? {
+                    ElementOr::Element(element) => (element, None),
+                    ElementOr::Status(_) => {
+                        let (target, interception) = upload_through_file_chooser(c, input, &spec, &name, timeout, explicit_timeout).await?;
+                        (target, Some(interception))
+                    }
+                };
             let sent = set_files(c, &c.page, &target, &files, c.ctx.browser.connected_locally(c.page.tab()).await).await;
             if let Some(interception) = interception {
                 interception.disarm().await;
@@ -208,14 +206,8 @@ async fn upload_through_file_chooser(
     timeout: Duration,
     explicit_timeout: bool,
 ) -> Result<(crate::page::Element, ChooserInterception)> {
-    let (resolved, at) = actions::locate(
-        &c.page,
-        &c.tab_state,
-        input,
-        spec,
-        PointerOptions { timeout, force: false, position: None, hit_test: true, enabled: true },
-    )
-    .await?;
+    let (resolved, at) =
+        actions::locate(&c.page, &c.tab_state, input, spec, PointerOptions { timeout, force: false, position: None, hit_test: true, enabled: true }).await?;
     // Move first, so only the press that follows arming can open the chooser.
     input.move_to(at, 1).await?;
     let interception = ChooserInterception::arm(&c.page, timeout).await?;
@@ -233,10 +225,7 @@ async fn upload_through_file_chooser(
                     bail!("the frame navigated before the file chooser opened");
                 }
                 c.page.track_transient(handle.clone());
-                Ok(crate::page::Element {
-                    frame: handle.frame.as_str().to_string(),
-                    handle,
-                })
+                Ok(crate::page::Element { frame: handle.frame.as_str().to_string(), handle })
             }
             Some(_) => bail!("the file chooser opened from {name}, but browse could not find the file input it would fill"),
             None => bail!("clicked {name}: it isn't a file input or its label, and it opened no file chooser"),
@@ -437,11 +426,17 @@ async fn set_files_by_copy(page: &Arc<TabPage>, input: &crate::page::Element, fi
             let (name, mime, last_modified) = match file {
                 UploadFile::Path(path) => {
                     let path = std::path::Path::new(path);
-                    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_millis() as u64).unwrap_or(0);
+                    let modified = std::fs::metadata(path)
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_millis() as u64)
+                        .unwrap_or(0);
                     (path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), mime_type(path).to_string(), modified)
                 }
                 UploadFile::Inline(file) => {
-                    let mime = file.mime_type.clone().filter(|mime| !mime.is_empty()).unwrap_or_else(|| mime_type(std::path::Path::new(&file.name)).to_string());
+                    let mime =
+                        file.mime_type.clone().filter(|mime| !mime.is_empty()).unwrap_or_else(|| mime_type(std::path::Path::new(&file.name)).to_string());
                     (file.name.clone(), mime, file.last_modified.unwrap_or(now_ms))
                 }
             };

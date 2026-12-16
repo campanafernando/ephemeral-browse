@@ -11,10 +11,7 @@ use std::sync::{Arc, Mutex as SyncMutex, Weak};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use browse_core::{
-    BodyKind, NetworkEvent, NetworkOptions, RequestId, ResponseHead, Subscription, TabDriver, TabId, Tool, ToolContext,
-    ToolOutput, ToolSpec,
-};
+use browse_core::{BodyKind, NetworkEvent, NetworkOptions, RequestId, ResponseHead, Subscription, TabDriver, TabId, Tool, ToolContext, ToolOutput, ToolSpec};
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Semaphore, oneshot};
@@ -49,9 +46,7 @@ impl NetworkState {
     /// plus finished ones whose async finalizer has not pushed yet (`in_flight`). 0 when no capture is active
     /// (none ever ran, or ended and was finalized into `last_entries`).
     pub(crate) fn pending_count(&self) -> usize {
-        self.active.as_ref().map_or(0, |active| {
-            *active.shared.in_flight.borrow() + active.shared.inner.lock().unwrap().pending.len()
-        })
+        self.active.as_ref().map_or(0, |active| *active.shared.in_flight.borrow() + active.shared.inner.lock().unwrap().pending.len())
     }
 }
 
@@ -171,12 +166,7 @@ fn to_headers(pairs: Vec<(String, String)>) -> Vec<Header> {
 }
 
 fn to_response_info(head: ResponseHead) -> ResponseInfo {
-    ResponseInfo {
-        status: head.status,
-        status_text: head.status_text,
-        headers: to_headers(head.headers),
-        mime_type: head.mime_type,
-    }
+    ResponseInfo { status: head.status, status_text: head.status_text, headers: to_headers(head.headers), mime_type: head.mime_type }
 }
 
 fn status_of(state: &NetworkState) -> Status {
@@ -220,8 +210,7 @@ fn status_of(state: &NetworkState) -> Status {
 impl Shared {
     fn matches(&self, url: &str, resource_type: &str, method: &str) -> bool {
         self.filters.url.as_ref().is_none_or(|filter| url.contains(filter.as_str()))
-            && (self.filters.resource_types.is_empty()
-                || self.filters.resource_types.iter().any(|kind| kind.eq_ignore_ascii_case(resource_type)))
+            && (self.filters.resource_types.is_empty() || self.filters.resource_types.iter().any(|kind| kind.eq_ignore_ascii_case(resource_type)))
             && (self.filters.methods.is_empty() || self.filters.methods.iter().any(|m| m.eq_ignore_ascii_case(method)))
     }
 
@@ -266,12 +255,7 @@ impl Shared {
                     pending.committed |= committed;
                 }
             }
-            NetworkEvent::Finished {
-                id,
-                body_size,
-                request_headers,
-                response_headers,
-            } => {
+            NetworkEvent::Finished { id, body_size, request_headers, response_headers } => {
                 if let Some(mut pending) = inner.pending.remove(&id) {
                     pending.data_length = body_size;
                     if let Some(headers) = request_headers {
@@ -316,25 +300,12 @@ impl Shared {
     }
 
     async fn build_entry(&self, pending: Pending) -> CapturedEntry {
-        let request_body = if self.filters.bodies {
-            self.request_body(&pending, &pending.headers).await
-        } else {
-            None
-        };
+        let request_body = if self.filters.bodies { self.request_body(&pending, &pending.headers).await } else { None };
         let response = match &pending.response {
             None => None,
             Some(info) => {
-                let body = if self.filters.bodies {
-                    self.response_body(&pending, info, &info.headers).await
-                } else {
-                    None
-                };
-                Some(CapturedResponse {
-                    status: info.status,
-                    status_text: info.status_text.clone(),
-                    headers: info.headers.clone(),
-                    body,
-                })
+                let body = if self.filters.bodies { self.response_body(&pending, info, &info.headers).await } else { None };
+                Some(CapturedResponse { status: info.status, status_text: info.status_text.clone(), headers: info.headers.clone(), body })
             }
         };
         CapturedEntry {
@@ -371,12 +342,7 @@ impl Shared {
                 if let Err((reason, truncated)) = body_can_fit(headers, size, limit) {
                     return Some(self.inner.lock().unwrap().budget.omitted(mime.as_deref(), size, reason, truncated));
                 }
-                self.driver
-                    .capture()
-                    .body(&pending.request_id, BodyKind::Request)
-                    .await
-                    .ok()
-                    .flatten()
+                self.driver.capture().body(&pending.request_id, BodyKind::Request).await.ok().flatten()
             }
         };
         let mut inner = self.inner.lock().unwrap();
@@ -403,11 +369,7 @@ impl Shared {
         if let Err((reason, truncated)) = body_can_fit(headers, size, limit) {
             return Some(self.inner.lock().unwrap().budget.omitted(mime.as_deref(), size, reason, truncated));
         }
-        let fetched = tokio::time::timeout(
-            Duration::from_secs(2),
-            self.driver.capture().body(&pending.request_id, BodyKind::Response),
-        )
-        .await;
+        let fetched = tokio::time::timeout(Duration::from_secs(2), self.driver.capture().body(&pending.request_id, BodyKind::Response)).await;
         let bytes = fetched.ok().and_then(Result::ok).flatten();
         let mut inner = self.inner.lock().unwrap();
         match bytes {
@@ -469,10 +431,9 @@ async fn start(ctx: &ToolContext, args: &Value) -> anyhow::Result<ToolOutput> {
     let strings = |name: &str| -> anyhow::Result<Vec<String>> {
         match args.get(name) {
             None | Some(Value::Null) => Ok(Vec::new()),
-            Some(Value::Array(items)) => items
-                .iter()
-                .map(|item| item.as_str().map(str::to_string).ok_or_else(|| anyhow::anyhow!("{name} must be strings")))
-                .collect(),
+            Some(Value::Array(items)) => {
+                items.iter().map(|item| item.as_str().map(str::to_string).ok_or_else(|| anyhow::anyhow!("{name} must be strings"))).collect()
+            }
             Some(_) => bail_user!("{name} must be an array of strings"),
         }
     };
@@ -528,10 +489,7 @@ async fn start(ctx: &ToolContext, args: &Value) -> anyhow::Result<ToolOutput> {
             if let Some(mut active) = network.active.take() {
                 active._expiry.disarm();
             }
-            network.ended = Some(format!(
-                "it reached its maximum duration of {} s (maxDurationMs), and what it captured was discarded",
-                max_duration / 1000
-            ));
+            network.ended = Some(format!("it reached its maximum duration of {} s (maxDurationMs), and what it captured was discarded", max_duration / 1000));
             network.last_entries = None;
         }
     });
@@ -564,21 +522,24 @@ async fn end_with_tab(weak: Weak<state::CaptureState>, shared: Arc<Shared>, reas
     active.events_task.take();
     let entries = active.shared.drain(&format!("the capture ended before the request completed: {reason}")).await;
     network.last_entries = Some(entries.clone());
-    let mut result = stop_result(&active, entries).await;
+    // No ToolContext here to read the tab's filled-secret registry: the relay scrubs this result (it is returned by
+    // a later stop call) with the tab's registry before it leaves, and HAR export seeds finish() itself.
+    let mut result = stop_result(&active, entries, &[]).await;
     result["endedBecause"] = json!(reason);
     network.ended = Some(reason);
     network.ended_result = Some(result);
 }
 
-async fn stop_result(active: &Active, entries: Vec<CapturedEntry>) -> Value {
+async fn stop_result(active: &Active, entries: Vec<CapturedEntry>, seed: &[String]) -> Value {
     let tab = active.tab;
     let started_at = active.started_at.clone();
     let (captured_body_bytes, truncated_body_count, dropped_entry_count, missed_event_count) = {
         let inner = active.shared.inner.lock().unwrap();
         (inner.budget.captured_body_bytes, inner.budget.truncated_body_count, inner.dropped_entry_count, inner.missed_event_count)
     };
+    let seed = seed.to_vec();
     tokio::task::spawn_blocking(move || {
-        let (redacted, omissions) = finish(&entries);
+        let (redacted, omissions) = finish(&entries, &seed);
         let mut result = json!({
             "active": false,
             "tab": tab,
@@ -602,7 +563,8 @@ async fn stop_result(active: &Active, entries: Vec<CapturedEntry>) -> Value {
 }
 
 async fn stop(ctx: &ToolContext, args: &Value) -> anyhow::Result<ToolOutput> {
-    let capture = state::get(ctx, target_tab(args)?).await?;
+    let tab = target_tab(args)?;
+    let capture = state::get(ctx, tab).await?;
     let mut network = capture.network.lock().await;
     let Some(mut active) = network.active.take() else {
         if let Some(result) = network.ended_result.take() {
@@ -620,7 +582,8 @@ async fn stop(ctx: &ToolContext, args: &Value) -> anyhow::Result<ToolOutput> {
     if let Some(sub) = sub {
         sub.stop().await;
     }
-    let result = stop_result(&active, entries).await;
+    let seed = browse_core::secrets::tab_values(ctx, tab).await;
+    let result = stop_result(&active, entries, &seed).await;
     json_output(&result)
 }
 
@@ -658,7 +621,10 @@ impl Tool for NetworkTool {
                 "required": ["tab", "action"],
                 "additionalProperties": false
             }),
-            output_schema: Some(browse_core::output_schema(serde_json::json!({ "tab": { "type": "integer" }, "active": { "type": "boolean" }, "entryCount": { "type": "integer" }, "responseCount": { "type": "integer" }, "failureCount": { "type": "integer" }, "exchanges": { "type": "array", "description": "The captured requests and responses, on stop" }, "cancelled": { "type": "boolean" } }), &[])),
+            output_schema: Some(browse_core::output_schema(
+                serde_json::json!({ "tab": { "type": "integer" }, "active": { "type": "boolean" }, "entryCount": { "type": "integer" }, "responseCount": { "type": "integer" }, "failureCount": { "type": "integer" }, "exchanges": { "type": "array", "description": "The captured requests and responses, on stop" }, "cancelled": { "type": "boolean" } }),
+                &[],
+            )),
         }
     }
 
@@ -828,12 +794,7 @@ mod tests {
         settle().await;
         let (error, stopped) = call(&ctx, network.as_ref(), json!({ "action": "stop" })).await;
         assert!(!error, "{stopped}");
-        let hop = stopped["exchanges"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|exchange| exchange["request"]["url"] == "http://a/hop")
-            .expect("the redirect hop");
+        let hop = stopped["exchanges"].as_array().unwrap().iter().find(|exchange| exchange["request"]["url"] == "http://a/hop").expect("the redirect hop");
         assert_eq!(hop["response"]["status"], json!(302), "{stopped}");
         assert!(hop.get("failure").is_none(), "{stopped}");
     }

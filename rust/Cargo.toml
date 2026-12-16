@@ -2,8 +2,23 @@
 resolver = "3"
 members = ["crates/*"]
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.clippy]
+correctness = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+perf = { level = "warn", priority = -1 }
+too_many_arguments = "warn"
+await_holding_lock = "deny"
+await_holding_refcell_ref = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+
 [workspace.package]
-version = "0.3.1"
+version = "0.4.0"
 edition = "2024"
 license = "MIT"
 
@@ -22,6 +37,9 @@ browse-relay = { path = "crates/browse-relay" }
 browse-page = { path = "crates/browse-page" }
 browse-capture = { path = "crates/browse-capture" }
 browse-script = { path = "crates/browse-script" }
+rowser-vault = { path = "crates/rowser-vault" }
+rowser-raptor = { path = "crates/rowser-raptor" }
+rowser-pack = { path = "crates/rowser-pack" }
 
 [profile.release]
 opt-level = "z"

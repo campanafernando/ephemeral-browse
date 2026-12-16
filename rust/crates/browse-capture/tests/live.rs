@@ -160,7 +160,6 @@ async fn live_capture_tools() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
-
 /// Screenshots that fit the viewport must not resize the page (Chrome resizes it for captureBeyondViewport), which a
 /// page would see as resize events and which closes menus and tooltips.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -243,14 +242,90 @@ async fn full_page_screenshots_keep_the_viewport() {
     }
     let viewport = text(&call(&ctx, "screenshot", json!({})).await);
     assert_eq!(viewport["width"], before[0]);
-    cdp.send("Emulation.setDeviceMetricsOverride", json!({ "width": 600, "height": 400, "deviceScaleFactor": 1, "mobile": false }), None)
-        .await
-        .unwrap();
+    cdp.send("Emulation.setDeviceMetricsOverride", json!({ "width": 600, "height": 400, "deviceScaleFactor": 1, "mobile": false }), None).await.unwrap();
     let emulated = size().await;
     assert_eq!(emulated, json!([600, 400, 1]));
     for _ in 0..3 {
         call(&ctx, "screenshot", json!({ "fullPage": true })).await;
         assert_eq!(size().await, emulated);
     }
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// T-LEAK-07 (+11 OTP7/LONG16 classes): with the tab's secret registry seeded (as a `fill_secret` into
+/// this tab seeds it), `extract` rows -- CSS text and JSON-LD alike -- carry `[redacted]`, never a form
+/// of the filled value.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn extract_scrubs_seeded_registry_values() {
+    let Some((_chrome, cdp)) = launch().await else {
+        eprintln!("skipping: no Chromium found");
+        return;
+    };
+    const OTP7: &str = "7392046";
+    const LONG: &str = "LONGCANARY-16plus-value";
+    let port = serve().await;
+    let (ctx, root, _busy) = context(&cdp);
+    goto(&cdp, &format!("http://127.0.0.1:{port}/")).await;
+
+    let registry = browse_core::secrets::tab_registry(&ctx, 1).await.unwrap();
+    registry.register(OTP7);
+    registry.register(LONG);
+    let inject = "(()=>{const s=document.createElement('script');s.type='application/ld+json';s.textContent=JSON.stringify({note:'__OTP7__',long:'__LONG__'});document.body.appendChild(s);const d=document.createElement('div');d.id='echo';d.textContent='__OTP7__ and __LONG__';document.body.appendChild(d);return true})()"
+        .replace("__OTP7__", OTP7)
+        .replace("__LONG__", LONG);
+    evaluate(&cdp, &inject).await;
+
+    let extracted = text(&call(&ctx, "extract", json!({ "css": "#echo" })).await);
+    let rendered = extracted.to_string();
+    assert!(!rendered.contains(OTP7) && !rendered.contains(LONG), "extract leaked a seeded value: {rendered}");
+    assert!(rendered.contains("[redacted]"), "extract should show the redaction: {rendered}");
+
+    let extracted = text(&call(&ctx, "extract", json!({ "json_ld": true })).await);
+    let rendered = extracted.to_string();
+    assert!(!rendered.contains(OTP7) && !rendered.contains(LONG), "json_ld extract leaked a seeded value: {rendered}");
+    assert!(rendered.contains("[redacted]"), "json_ld extract should show the redaction: {rendered}");
+
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// T-LEAK-13 / G03 (console sink): with the tab's secret registry seeded (as a `fill_secret` into this tab
+/// seeds it), a page that `console.log`s the filled values must not ride them out in a console `read` --
+/// the read now refuses outright while the registry is non-empty (superseding the earlier scrub-at-read),
+/// since a logged value may be transformed past the exact-form scrub. Screenshot/recording pixels remain
+/// the documented residual (`docs/federation-v1.md` Limits); nothing here claims pixel redaction.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn console_read_refused_while_seeded_registry_values() {
+    let Some((_chrome, cdp)) = launch().await else {
+        eprintln!("skipping: no Chromium found");
+        return;
+    };
+    const OTP7: &str = "7392046";
+    const LONG: &str = "LONGCANARY-16plus-value";
+    let port = serve().await;
+    let (ctx, root, _busy) = context(&cdp);
+    goto(&cdp, &format!("http://127.0.0.1:{port}/")).await;
+
+    let registry = browse_core::secrets::tab_registry(&ctx, 1).await.unwrap();
+    registry.register(OTP7);
+    registry.register(LONG);
+
+    call(&ctx, "console", json!({ "action": "start" })).await;
+    evaluate(&cdp, &format!("console.log('echo {OTP7} and {LONG}')")).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let refused = tool("console").call(ctx.clone(), in_tab(json!({ "action": "read" }))).await.unwrap();
+    let rendered = refused
+        .content
+        .iter()
+        .filter_map(|content| match content {
+            browse_core::Content::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(refused.is_error, "console read must refuse while seeded: {rendered}");
+    assert!(rendered.contains("console read is refused on a tab where fill_secret filled a secret"), "generic refusal expected: {rendered}");
+    assert!(!rendered.contains(OTP7) && !rendered.contains(LONG), "console read leaked a seeded value: {rendered}");
+    call(&ctx, "console", json!({ "action": "stop" })).await;
+
     std::fs::remove_dir_all(root).unwrap();
 }

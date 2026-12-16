@@ -161,10 +161,7 @@ async fn finish(mut recording: Recording) -> anyhow::Result<Value> {
     let last = recording.sink.lock().unwrap().last.take();
     let last = match last {
         Some(last) => Some(last),
-        None => screencast::still(recording.driver.as_ref(), recording.quality)
-            .await
-            .ok()
-            .map(|jpeg| Last { jpeg: Arc::new(jpeg), frame_number: 0 }),
+        None => screencast::still(recording.driver.as_ref(), recording.quality).await.ok().map(|jpeg| Last { jpeg: Arc::new(jpeg), frame_number: 0 }),
     };
     let tx = recording.sink.lock().unwrap().tx.take();
     if let (Some(last), Some(tx)) = (last, tx) {
@@ -183,9 +180,7 @@ async fn finish(mut recording: Recording) -> anyhow::Result<Value> {
         }
     }
     let writer = recording.writer;
-    let written = tokio::task::spawn_blocking(move || writer.join())
-        .await?
-        .map_err(|_| anyhow::anyhow!("the recording writer crashed"))?;
+    let written = tokio::task::spawn_blocking(move || writer.join()).await?.map_err(|_| anyhow::anyhow!("the recording writer crashed"))?;
     let written = match written {
         Ok(written) => written,
         Err(error) => {
@@ -200,6 +195,7 @@ async fn finish(mut recording: Recording) -> anyhow::Result<Value> {
         &recording.path,
         recording.container,
         recording.frame_rate,
+        written.end_ms,
         recording.size,
         surface_width,
     )
@@ -350,10 +346,7 @@ async fn start(ctx: &ToolContext, args: &Value) -> anyhow::Result<ToolOutput> {
     });
     // .mkv keeps the screencast's device pixels; .webm and .mp4 are scaled to the CSS viewport.
     let (width, height) = match container {
-        Container::Mkv => (
-            (viewport.width * viewport.device_pixel_ratio).round() as u32,
-            (viewport.height * viewport.device_pixel_ratio).round() as u32,
-        ),
+        Container::Mkv => ((viewport.width * viewport.device_pixel_ratio).round() as u32, (viewport.height * viewport.device_pixel_ratio).round() as u32),
         _ => size,
     };
     let recording = Recording {
@@ -420,7 +413,10 @@ impl Tool for RecordingTool {
                 "required": ["tab", "action"],
                 "additionalProperties": false
             }),
-            output_schema: Some(browse_core::output_schema(serde_json::json!({ "recording": { "type": "boolean" }, "path": { "type": "string", "description": "The video file, once stopped" }, "durationMs": { "type": "integer", "description": "stop: the file's duration; status: same as elapsedMs" }, "elapsedMs": { "type": "integer", "description": "Wall-clock time since start" }, "frameCount": { "type": "integer", "description": "stop: frames in the file" }, "averageFrameRate": { "type": "number", "description": "stop: the file's frames per second" }, "width": { "type": "integer", "description": "Video width in pixels; on stop, the file's" }, "height": { "type": "integer", "description": "Video height in pixels; on stop, the file's" }, "sizeEstimated": { "type": "boolean", "description": "start: width/height may differ from the file's (.mkv)" }, "format": { "type": "string" } }), &[])),
+            output_schema: Some(browse_core::output_schema(
+                serde_json::json!({ "recording": { "type": "boolean" }, "path": { "type": "string", "description": "The video file, once stopped" }, "durationMs": { "type": "integer", "description": "stop: the file's duration; status: same as elapsedMs" }, "elapsedMs": { "type": "integer", "description": "Wall-clock time since start" }, "frameCount": { "type": "integer", "description": "stop: frames in the file" }, "averageFrameRate": { "type": "number", "description": "stop: the file's frames per second" }, "width": { "type": "integer", "description": "Video width in pixels; on stop, the file's" }, "height": { "type": "integer", "description": "Video height in pixels; on stop, the file's" }, "sizeEstimated": { "type": "boolean", "description": "start: width/height may differ from the file's (.mkv)" }, "format": { "type": "string" } }),
+                &[],
+            )),
         }
     }
 
@@ -428,7 +424,11 @@ impl Tool for RecordingTool {
         respond(
             async {
                 match arg_action(&args, &["start", "status", "stop", "cancel"])? {
-                    "start" => start(&ctx, &args).await,
+                    // B10: refuse to start recording while a filled password field is shown in plain text.
+                    "start" => {
+                        browse_page::refuse_if_password_revealed(&ctx, target_tab(&args)?).await?;
+                        start(&ctx, &args).await
+                    }
                     "status" => {
                         let capture = state::get(&ctx, target_tab(&args)?).await?;
                         let state = capture.recording.lock().await;
@@ -549,7 +549,7 @@ mod tests {
             let mkv_props = output_properties(Container::Mkv, frame_rate, (64, 48), &written);
             assert_eq!(probe(&mkv), (mkv_props.width, mkv_props.height, mkv_props.frames, mkv_props.duration_ms), "mkv");
 
-            screencast::finalize_output(&roots, &mkv, &path, container, frame_rate, (64, 48), Some(64.0)).await.unwrap();
+            screencast::finalize_output(&roots, &mkv, &path, container, frame_rate, written.end_ms, (64, 48), Some(64.0)).await.unwrap();
             let props = output_properties(container, frame_rate, (64, 48), &written);
             let (width, height, frames, duration_ms) = probe(&path);
             assert_eq!((width, height, frames), (props.width, props.height, props.frames), "{name}");

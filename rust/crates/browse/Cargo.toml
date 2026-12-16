@@ -1,12 +1,16 @@
 [package]
-name = "browse"
+name = "rowser"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "browse"
+name = "rowser"
 path = "src/main.rs"
+
+[[bin]]
+name = "ephemeral-browse"
+path = "src/bin/ephemeral-browse.rs"
 
 [dependencies]
 anyhow.workspace = true
@@ -32,3 +36,6 @@ tokio-tungstenite = { version = "0.27", default-features = false, features = ["h
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+[lints]
+workspace = true

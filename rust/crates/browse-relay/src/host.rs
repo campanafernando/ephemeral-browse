@@ -5,6 +5,7 @@ pub fn short_hostname() -> String {
     #[cfg(unix)]
     {
         let mut buffer = [0u8; 256];
+        // SAFETY: the buffer is zeroed, sized 256, and `gethostname` writes at most that many bytes, NUL-terminated, into it.
         if unsafe { libc::gethostname(buffer.as_mut_ptr().cast(), buffer.len()) } == 0 {
             let end = buffer.iter().position(|&byte| byte == 0).unwrap_or(buffer.len());
             let name = String::from_utf8_lossy(&buffer[..end]).to_string();

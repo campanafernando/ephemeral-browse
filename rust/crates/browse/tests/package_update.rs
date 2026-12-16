@@ -1,11 +1,10 @@
 //! Every install kind checks Anomaly's release service for the latest version: its channel manifest with
-//! `browse/<channel>/<version>/cli/<kind>` as the User-Agent. A binary install downloads the manifest's tarball; a
+//! `rowser/<channel>/<version>/cli/<kind>` as the User-Agent. A binary install downloads the manifest's tarball; a
 //! global install runs the package manager that installed it (a stub that records its arguments and replaces the
 //! package as that manager would) for the manifest's version, and restarts on the new binary once idle. A package
 //! manager that doesn't have the version yet (npm lags the service) is retried quietly. One test per kind: binary,
-//! npm, bun, and an npx run, plus npm's ETARGET. Updates are off by default in this fork: a relay only checks at
-//! launch when explicitly enabled (`OPENCODE_BROWSER_AUTO_UPDATE=on`, set by these tests), without curl, and stays
-//! up with no client; only a relay browse started restarts itself onto an update.
+//! npm, bun, and an npx run, plus npm's ETARGET. Every relay checks at launch with no special environment, in every
+//! mode, without curl, and stays up with no client; only a relay rowser started restarts itself onto an update.
 #![cfg(target_os = "linux")]
 
 use std::io::{BufRead, BufReader, Write};
@@ -19,7 +18,7 @@ use std::time::{Duration, Instant};
 use sha2::{Digest, Sha256};
 
 const NEXT: &str = "99.0.0";
-const PLATFORM: &str = "browse-linux-x64";
+const PLATFORM: &str = "rowser-linux-x64";
 const REGISTRY: &str = "https://registry.example.test";
 
 fn write(file: &Path, text: &str) {
@@ -38,7 +37,7 @@ fn link(file: &Path, target: &str) {
 }
 
 fn version() -> String {
-    String::from_utf8(Command::new(env!("CARGO_BIN_EXE_browse")).arg("--version").output().unwrap().stdout).unwrap().trim().to_owned()
+    String::from_utf8(Command::new(env!("CARGO_BIN_EXE_rowser")).arg("--version").output().unwrap().stdout).unwrap().trim().to_owned()
 }
 
 fn channel() -> &'static str {
@@ -53,7 +52,7 @@ fn channel() -> &'static str {
 }
 
 fn user_agent(kind: &str) -> String {
-    format!("browse/{}/{}/cli/{kind}", channel(), version())
+    format!("rowser/{}/{}/cli/{kind}", channel(), version())
 }
 
 struct Request {
@@ -103,10 +102,14 @@ fn release_service_with(tarball: Option<Vec<u8>>) -> (String, Arc<Mutex<Vec<Requ
             }
             seen.lock().unwrap().push(Request { path, user_agent });
             let body = format!(
-                r#"{{"schema":1,"app":"browse","artifact":"cli","channel":"{}","sequence":1,"published_at":"2026-01-01T00:00:00Z","release":{{"version":"{NEXT}","rollout_percent":100,"targets":{{"linux-x64":{{"url":"/release/files/x","size":{size},"sha256":"{sha256}"}}}},"distributions":[{{"kind":"direct"}}]}}}}"#,
+                r#"{{"schema":1,"app":"rowser","artifact":"cli","channel":"{}","sequence":1,"published_at":"2026-01-01T00:00:00Z","release":{{"version":"{NEXT}","rollout_percent":100,"targets":{{"linux-x64":{{"url":"/release/files/x","size":{size},"sha256":"{sha256}"}}}},"distributions":[{{"kind":"direct"}}]}}}}"#,
                 channel(),
             );
-            let _ = write!(reader.get_mut(), "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+            let _ = write!(
+                reader.get_mut(),
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
         }
     });
     (url, requests)
@@ -152,9 +155,9 @@ impl Scene {
         Scene { home: root.join("home"), calls: root.join("calls"), started: root.join("started"), root }
     }
 
-    /// @opencode/browse at `package` at the running version: its launcher.
+    /// @ephemeral/rowser at `package` at the running version: its launcher.
     fn package(&self, package: &Path) -> PathBuf {
-        write(&package.join("package.json"), &format!(r#"{{"name":"@opencode/browse","version":"{}"}}"#, version()));
+        write(&package.join("package.json"), &format!(r#"{{"name":"@ephemeral/rowser","version":"{}"}}"#, version()));
         let launcher = package.join("dist/cli.mjs");
         write(&launcher, "");
         launcher
@@ -162,11 +165,11 @@ impl Scene {
 
     /// The platform package at `dir`, holding this build: its binary.
     fn platform(&self, dir: &Path) -> PathBuf {
-        let binary = dir.join("bin/browse");
+        let binary = dir.join("bin/rowser");
         std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
         // A link, not a copy: a copy is open for writing while the other tests' threads spawn processes, which keep it
         // open until they exec, and running it then fails with ETXTBSY.
-        std::fs::hard_link(env!("CARGO_BIN_EXE_browse"), &binary).unwrap();
+        std::fs::hard_link(env!("CARGO_BIN_EXE_rowser"), &binary).unwrap();
         binary
     }
 
@@ -179,7 +182,7 @@ impl Scene {
     /// manager replaces them (the binary by a rename: a running executable can't be written).
     fn swap(&self, package: &Path, binary: &Path) -> String {
         format!(
-            "mkdir -p '{bin}' '{package}'\nprintf '%s' '{{\"name\":\"@opencode/browse\",\"version\":\"{NEXT}\"}}' > '{package}/package.json'\ncat > '{bin}/.next' <<'EOF'\n{next}EOF\nchmod +x '{bin}/.next'\nmv -f '{bin}/.next' '{binary}'\n",
+            "mkdir -p '{bin}' '{package}'\nprintf '%s' '{{\"name\":\"@ephemeral/rowser\",\"version\":\"{NEXT}\"}}' > '{package}/package.json'\ncat > '{bin}/.next' <<'EOF'\n{next}EOF\nchmod +x '{bin}/.next'\nmv -f '{bin}/.next' '{binary}'\n",
             bin = binary.parent().unwrap().display(),
             package = package.display(),
             binary = binary.display(),
@@ -223,13 +226,12 @@ impl Scene {
         let mut status = Command::new(binary);
         status.args(["status", "--json"]);
         self.isolate(&mut status, service, port);
-        status.env("OPENCODE_BROWSER_AUTO_UPDATE", "on");
         let output = run_output(&mut status);
         serde_json::from_slice(&output.stdout).unwrap_or_else(|_| panic!("{output:?}"))
     }
 
     /// Runs the scenario: a global install at `binary` launched by `launcher`, with `stubs` first on PATH. Checks
-    /// status and `update --check`, then that a relay browse started updates to the manifest's version with `manager` and
+    /// status and `update --check`, then that a relay rowser started updates to the manifest's version with `manager` and
     /// restarts on the new binary. `expected` is the stub's recorded call.
     fn run(&self, manager: &str, binary: &Path, launcher: &Path, stubs: Option<&Path>, expected: impl Fn(&str) -> String) {
         let (service, requests) = release_service();
@@ -239,14 +241,14 @@ impl Scene {
 
         let status = self.status(binary, &service, port);
         let updates = status["setup"]["updates"].as_str().unwrap();
-        assert!(updates.starts_with(&format!("automatic ({manager} @opencode/browse@")), "{updates}");
+        assert!(updates.starts_with(&format!("automatic ({manager} @ephemeral/rowser@")), "{updates}");
 
         let mut check = Command::new(binary);
         check.args(["update", "--check"]);
         self.isolate(&mut check, &service, port);
         check.env("PATH", &path).env("OPENCODE_BROWSER_NPM_LAUNCHER", launcher);
         let check = run_output(&mut check);
-        assert!(String::from_utf8_lossy(&check.stdout).contains(&format!("browse {NEXT} is available")), "{check:?}");
+        assert!(String::from_utf8_lossy(&check.stdout).contains(&format!("rowser {NEXT} is available")), "{check:?}");
         assert!(!self.calls.exists(), "--check doesn't install");
 
         let mut serve = Command::new(binary);
@@ -254,7 +256,6 @@ impl Scene {
         serve
             .arg("serve")
             .env("OPENCODE_BROWSER_MANAGED_RELAY", "1")
-            .env("OPENCODE_BROWSER_AUTO_UPDATE", "on")
             .env("OPENCODE_BROWSER_AUTO_UPDATE_INTERVAL_MS", "200")
             .env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0")
             .env("PATH", &path)
@@ -279,7 +280,7 @@ impl Scene {
         let requests = requests.lock().unwrap();
         assert!(!requests.is_empty());
         for request in requests.iter() {
-            assert_eq!(request.path, format!("/release/browse/cli/{}.json", channel()));
+            assert_eq!(request.path, format!("/release/rowser/cli/{}.json", channel()));
             assert_eq!(request.user_agent, user_agent(kind));
         }
     }
@@ -294,16 +295,16 @@ impl Drop for Scene {
 #[test]
 fn binary_install_checks_the_release_service() {
     let scene = Scene::new("binary");
-    let binary = scene.home.join(".browse/bin/browse");
+    let binary = scene.home.join(".browse/bin/rowser");
     std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
-    std::fs::hard_link(env!("CARGO_BIN_EXE_browse"), &binary).unwrap();
+    std::fs::hard_link(env!("CARGO_BIN_EXE_rowser"), &binary).unwrap();
     let (service, requests) = release_service();
     let port = free_port();
     let mut check = Command::new(&binary);
     check.args(["update", "--check"]);
     scene.isolate(&mut check, &service, port);
     let check = run_output(&mut check);
-    assert!(String::from_utf8_lossy(&check.stdout).contains(&format!("browse {NEXT} is available")), "{check:?}");
+    assert!(String::from_utf8_lossy(&check.stdout).contains(&format!("rowser {NEXT} is available")), "{check:?}");
     assert!(!scene.calls.exists(), "--check doesn't install");
     scene.requests_are(&requests, "binary");
 }
@@ -312,8 +313,8 @@ fn binary_install_checks_the_release_service() {
 fn npx_run_checks_the_release_service() {
     let scene = Scene::new("npx");
     let modules = scene.home.join(".npm/_npx/4d2a/node_modules");
-    let launcher = scene.package(&modules.join("@opencode/browse"));
-    let binary = scene.platform(&modules.join(format!("@opencode/{PLATFORM}")));
+    let launcher = scene.package(&modules.join("@ephemeral/rowser"));
+    let binary = scene.platform(&modules.join(format!("@ephemeral/{PLATFORM}")));
     let (service, requests) = release_service();
     let port = free_port();
     let mut update = Command::new(&binary);
@@ -321,7 +322,7 @@ fn npx_run_checks_the_release_service() {
     scene.isolate(&mut update, &service, port);
     update.env("OPENCODE_BROWSER_NPM_LAUNCHER", &launcher);
     let update = run_output(&mut update);
-    assert!(String::from_utf8_lossy(&update.stdout).contains(&format!("browse {NEXT} is out")), "{update:?}");
+    assert!(String::from_utf8_lossy(&update.stdout).contains(&format!("rowser {NEXT} is out")), "{update:?}");
     scene.requests_are(&requests, "npx");
 }
 
@@ -329,14 +330,14 @@ fn npx_run_checks_the_release_service() {
 fn npm_global_install() {
     let scene = Scene::new("npm");
     let prefix = scene.home.join(".nvm/versions/node/v22.11.0");
-    let package = prefix.join("lib/node_modules/@opencode/browse");
+    let package = prefix.join("lib/node_modules/@ephemeral/rowser");
     let launcher = scene.package(&package);
-    let binary = scene.platform(&package.join(format!("node_modules/@opencode/{PLATFORM}")));
-    link(&prefix.join("bin/browse"), "../lib/node_modules/@opencode/browse/dist/cli.mjs");
+    let binary = scene.platform(&package.join(format!("node_modules/@ephemeral/{PLATFORM}")));
+    link(&prefix.join("bin/rowser"), "../lib/node_modules/@ephemeral/rowser/dist/cli.mjs");
     let stubs = scene.root.join("stubs");
     write_executable(&stubs.join("npm"), &format!("#!/bin/sh\necho \"$*\" >> '{}'\n{}", scene.calls.display(), scene.swap(&package, &binary)));
     scene.run("npm", &binary, &launcher, Some(&stubs), |registry| {
-        format!("install --global --prefix {} --no-fund --no-audit --no-update-notifier @opencode/browse@{NEXT} --registry={registry} --@opencode:registry={registry}", prefix.display())
+        format!("install --global --prefix {} --no-fund --no-audit --no-update-notifier @ephemeral/rowser@{NEXT} --registry={registry} --@ephemeral:registry={registry}", prefix.display())
     });
 }
 
@@ -344,17 +345,17 @@ fn npm_global_install() {
 fn npm_global_install_waits_quietly_when_npm_lags_the_release() {
     let scene = Scene::new("npm-etarget");
     let prefix = scene.home.join(".nvm/versions/node/v22.11.0");
-    let package = prefix.join("lib/node_modules/@opencode/browse");
+    let package = prefix.join("lib/node_modules/@ephemeral/rowser");
     let launcher = scene.package(&package);
-    let binary = scene.platform(&package.join(format!("node_modules/@opencode/{PLATFORM}")));
-    link(&prefix.join("bin/browse"), "../lib/node_modules/@opencode/browse/dist/cli.mjs");
+    let binary = scene.platform(&package.join(format!("node_modules/@ephemeral/{PLATFORM}")));
+    link(&prefix.join("bin/rowser"), "../lib/node_modules/@ephemeral/rowser/dist/cli.mjs");
     // The first install gets npm's ETARGET (the service has the release, npm doesn't yet); the next one succeeds.
     let marker = scene.root.join("etarget");
     let stubs = scene.root.join("stubs");
     write_executable(
         &stubs.join("npm"),
         &format!(
-            "#!/bin/sh\necho \"$*\" >> '{calls}'\nif [ ! -f '{marker}' ]; then\n  : > '{marker}'\n  echo 'npm error code ETARGET' >&2\n  echo 'npm error notarget No matching version found for @opencode/browse@{NEXT}.' >&2\n  exit 1\nfi\n{swap}",
+            "#!/bin/sh\necho \"$*\" >> '{calls}'\nif [ ! -f '{marker}' ]; then\n  : > '{marker}'\n  echo 'npm error code ETARGET' >&2\n  echo 'npm error notarget No matching version found for @ephemeral/rowser@{NEXT}.' >&2\n  exit 1\nfi\n{swap}",
             calls = scene.calls.display(),
             marker = marker.display(),
             swap = scene.swap(&package, &binary),
@@ -369,7 +370,6 @@ fn npm_global_install_waits_quietly_when_npm_lags_the_release() {
     serve
         .arg("serve")
         .env("OPENCODE_BROWSER_MANAGED_RELAY", "1")
-        .env("OPENCODE_BROWSER_AUTO_UPDATE", "on")
         .env("OPENCODE_BROWSER_AUTO_UPDATE_INTERVAL_MS", "200")
         .env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0")
         .env("PATH", &path)
@@ -383,7 +383,7 @@ fn npm_global_install_waits_quietly_when_npm_lags_the_release() {
     let calls = std::fs::read_to_string(&scene.calls).unwrap();
     let calls: Vec<&str> = calls.lines().collect();
     assert_eq!(calls.len(), 2, "{calls:?}");
-    assert!(calls[0].contains(&format!("@opencode/browse@{NEXT}")), "{calls:?}");
+    assert!(calls[0].contains(&format!("@ephemeral/rowser@{NEXT}")), "{calls:?}");
     assert_eq!(calls[0], calls[1]);
     scene.requests_are(&requests, "npm");
     let state: serde_json::Value = serde_json::from_slice(&std::fs::read(scene.home.join(".browse/auto-update.json")).unwrap()).unwrap();
@@ -397,47 +397,49 @@ fn bun_global_install() {
     let scene = Scene::new("bun");
     let root = scene.home.join(".bun");
     let global = root.join("install/global");
-    write(&global.join("package.json"), r#"{"dependencies":{"@opencode/browse":"dev"}}"#);
-    let package = global.join("node_modules/@opencode/browse");
+    write(&global.join("package.json"), r#"{"dependencies":{"@ephemeral/rowser":"dev"}}"#);
+    let package = global.join("node_modules/@ephemeral/rowser");
     let launcher = scene.package(&package);
-    let binary = scene.platform(&global.join(format!("node_modules/@opencode/{PLATFORM}")));
+    let binary = scene.platform(&global.join(format!("node_modules/@ephemeral/{PLATFORM}")));
     // No bun on PATH: the bun folder's own bun.
     write_executable(&root.join("bin/bun"), &format!("#!/bin/sh\necho \"$BUN_INSTALL $*\" >> '{}'\n{}", scene.calls.display(), scene.swap(&package, &binary)));
-    scene.run("bun", &binary, &launcher, None, |registry| format!("{} add --global --no-progress @opencode/browse@{NEXT} --registry={registry}", root.display()));
+    scene.run("bun", &binary, &launcher, None, |registry| {
+        format!("{} add --global --no-progress @ephemeral/rowser@{NEXT} --registry={registry}", root.display())
+    });
 }
 
 #[test]
 fn yarn_global_install() {
     let scene = Scene::new("yarn");
     let folder = scene.home.join(".local/share/yarn/global");
-    write(&folder.join("package.json"), r#"{"dependencies":{"@opencode/browse":"0.1.0"}}"#);
+    write(&folder.join("package.json"), r#"{"dependencies":{"@ephemeral/rowser":"0.1.0"}}"#);
     write(&folder.join("yarn.lock"), "");
-    let package = folder.join("node_modules/@opencode/browse");
+    let package = folder.join("node_modules/@ephemeral/rowser");
     let launcher = scene.package(&package);
-    let binary = scene.platform(&folder.join(format!("node_modules/@opencode/{PLATFORM}")));
-    link(&scene.home.join(".yarn/bin/browse"), "../../.local/share/yarn/global/node_modules/@opencode/browse/dist/cli.mjs");
+    let binary = scene.platform(&folder.join(format!("node_modules/@ephemeral/{PLATFORM}")));
+    link(&scene.home.join(".yarn/bin/rowser"), "../../.local/share/yarn/global/node_modules/@ephemeral/rowser/dist/cli.mjs");
     let stubs = scene.root.join("stubs");
     write_executable(&stubs.join("yarn"), &format!("#!/bin/sh\necho \"$*\" >> '{}'\n{}", scene.calls.display(), scene.swap(&package, &binary)));
     scene.run("yarn", &binary, &launcher, Some(&stubs), |registry| {
-        format!("global add @opencode/browse@{NEXT} --global-folder {} --non-interactive --no-progress --registry {registry}", folder.display())
+        format!("global add @ephemeral/rowser@{NEXT} --global-folder {} --non-interactive --no-progress --registry {registry}", folder.display())
     });
 }
 
 impl Scene {
-    /// A binary install of this build: the install script's `~/.browse/bin/browse`.
+    /// A binary install of this build: the install script's `~/.browse/bin/rowser`.
     fn binary(&self) -> PathBuf {
-        let binary = self.home.join(".browse/bin/browse");
+        let binary = self.home.join(".browse/bin/rowser");
         std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
-        std::fs::hard_link(env!("CARGO_BIN_EXE_browse"), &binary).unwrap();
+        std::fs::hard_link(env!("CARGO_BIN_EXE_rowser"), &binary).unwrap();
         binary
     }
 
-    /// The release's tarball, as the install script downloads it: `package/bin/browse` is [Scene::next_binary].
+    /// The release's tarball, as the install script downloads it: `package/bin/rowser` is [Scene::next_binary].
     fn tarball(&self) -> Vec<u8> {
         let dir = self.root.join("tarball");
-        write_executable(&dir.join("package/bin/browse"), &self.next_binary());
-        let archive = self.root.join("browse.tgz");
-        assert!(Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(&dir).arg("package/bin/browse").status().unwrap().success());
+        write_executable(&dir.join("package/bin/rowser"), &self.next_binary());
+        let archive = self.root.join("rowser.tgz");
+        assert!(Command::new("tar").arg("-czf").arg(&archive).arg("-C").arg(&dir).arg("package/bin/rowser").status().unwrap().success());
         std::fs::read(archive).unwrap()
     }
 
@@ -455,7 +457,7 @@ impl Scene {
 }
 
 fn manifest_requests(requests: &Arc<Mutex<Vec<Request>>>, kind: &str) -> usize {
-    let manifest = format!("/release/browse/cli/{}.json", channel());
+    let manifest = format!("/release/rowser/cli/{}.json", channel());
     requests.lock().unwrap().iter().filter(|r| r.path == manifest && r.user_agent == user_agent(kind)).count()
 }
 
@@ -467,65 +469,90 @@ fn answers_version(port: u16) -> bool {
     response.starts_with("HTTP/1.1 200")
 }
 
-/// No client, updates explicitly enabled: the relay checks the release
-/// service at launch, installs the release, and keeps running on the old executable with nobody connected (even with
-/// the old idle-shutdown setting): it doesn't restart itself.
+/// No release service configured: a Rowser relay must not contact an upstream service at launch, must not install
+/// anything, and keeps running with nobody connected (even with the old idle-shutdown setting).
 #[test]
-fn a_relay_with_updates_enabled_checks_at_launch_and_stays_up() {
+fn a_relay_without_a_release_service_never_contacts_upstream() {
     let scene = Scene::new("launch");
     let binary = scene.binary();
     let (service, requests) = release_service_with(Some(scene.tarball()));
     let port = free_port();
-    let mut relay = scene.serve(&binary, &service, port).env("OPENCODE_BROWSER_AUTO_UPDATE", "on").env("OPENCODE_BROWSER_IDLE_SHUTDOWN_MS", "1").env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0").spawn().unwrap();
-    wait_for("the check at launch", Duration::from_secs(20), || manifest_requests(&requests, "binary") > 0);
-    wait_for("the install", Duration::from_secs(20), || scene.state()["lastUpdate"]["to"] == NEXT);
-    std::thread::sleep(Duration::from_secs(4));
+    let mut command = Command::new(&binary);
+    command.arg("serve");
+    for name in [
+        "BUN_CONFIG_REGISTRY",
+        "BUN_INSTALL",
+        "PNPM_HOME",
+        "VOLTA_HOME",
+        "OPENCODE_BROWSER_NPM_NODE",
+        "OPENCODE_BROWSER_NPM_BUN",
+        "OPENCODE_BROWSER_NPM_USER_AGENT",
+        "OPENCODE_BROWSER_NPM_EXECPATH",
+        "OPENCODE_BROWSER_NPM_LAUNCHER",
+        "OPENCODE_BROWSER_AUTO_UPDATE",
+        "OPENCODE_BROWSER_UPDATE_CHECK",
+        "OPENCODE_BROWSER_AUTO_UPDATE_INTERVAL_MS",
+        "OPENCODE_BROWSER_RELEASE_SERVICE",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_BIN_HOME",
+    ] {
+        command.env_remove(name);
+    }
+    command
+        .env("HOME", &scene.home)
+        .env("OPENCODE_BROWSER_HOME", scene.home.join(".browse"))
+        .env("OPENCODE_BROWSER_PORT", port.to_string())
+        .env("OPENCODE_BROWSER_AUTOSTART", "0")
+        .env("OPENCODE_BROWSER_NPM_REGISTRY", REGISTRY)
+        .env("OPENCODE_BROWSER_IDLE_SHUTDOWN_MS", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut relay = command.spawn().unwrap();
+    std::thread::sleep(Duration::from_secs(3));
     let running = relay.try_wait().unwrap().is_none();
     let answered = answers_version(port);
     let _ = relay.kill();
     let _ = relay.wait();
     assert!(running, "the relay exited with no client, or restarted itself");
     assert!(answered, "the relay stopped answering");
+    assert!(
+        requests.lock().unwrap().is_empty(),
+        "the relay contacted a release service without being configured: {:?}",
+        requests.lock().unwrap().iter().map(|r| &r.path).collect::<Vec<_>>()
+    );
+    assert!(scene.state().get("checkedAt").is_none(), "the updater ran without a configured service: {:?}", scene.state());
     assert!(!scene.started.exists(), "a foreground relay doesn't start the new executable");
+    // Keep the fake service alive for the assertion above; it is never used.
+    let _ = service;
 }
 
-/// Updates off — this fork's default (nothing stored, no env), and explicitly stored off: the relay never
-/// contacts the release service at all. No manifest check, nothing downloaded or installed.
+/// Updates off: the relay still checks the manifest, with the same User-Agent, and downloads and installs nothing.
 #[test]
-fn updates_off_by_default_never_contacts_the_release_service() {
+fn updates_off_still_checks_and_installs_nothing() {
     let scene = Scene::new("off");
     let binary = scene.binary();
     let (service, requests) = release_service_with(Some(scene.tarball()));
     let port = free_port();
-
-    // Default: nothing stored, no OPENCODE_BROWSER_AUTO_UPDATE.
-    let mut relay = scene.serve(&binary, &service, port).spawn().unwrap();
-    wait_for("the relay to answer", Duration::from_secs(20), || answers_version(port));
-    std::thread::sleep(Duration::from_secs(2));
-    let running = relay.try_wait().unwrap().is_none();
-    let _ = relay.kill();
-    let _ = relay.wait();
-    assert!(running);
-    assert!(requests.lock().unwrap().is_empty(), "default off: no request to the release service");
-    assert!(scene.state().get("checkedAt").is_none(), "{}", scene.state());
-
-    // Explicitly stored off behaves the same.
     let mut off = Command::new(&binary);
     off.args(["update", "--mode", "off"]);
     scene.isolate(&mut off, &service, port);
     assert!(run_output(&mut off).status.success());
     let mut relay = scene.serve(&binary, &service, port).spawn().unwrap();
-    wait_for("the relay to answer", Duration::from_secs(20), || answers_version(port));
-    std::thread::sleep(Duration::from_secs(1));
+    wait_for("the check", Duration::from_secs(20), || scene.state().get("checkedAt").is_some());
+    std::thread::sleep(Duration::from_secs(2));
     let running = relay.try_wait().unwrap().is_none();
     let _ = relay.kill();
     let _ = relay.wait();
     assert!(running);
-    assert!(requests.lock().unwrap().is_empty(), "stored off: no request to the release service");
-    assert_eq!(std::fs::read(&binary).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_browse")).unwrap(), "nothing installed");
+    scene.requests_are(&requests, "binary");
+    assert_eq!(scene.state()["latest"], NEXT);
+    assert!(scene.state().get("lastUpdate").is_none());
+    assert_eq!(std::fs::read(&binary).unwrap(), std::fs::read(env!("CARGO_BIN_EXE_rowser")).unwrap(), "nothing installed");
 }
 
-/// No curl anywhere on PATH: a relay browse started checks, downloads and verifies the release itself, and restarts on
+/// No curl anywhere on PATH: a relay rowser started checks, downloads and verifies the release itself, and restarts on
 /// it.
 #[test]
 fn a_relay_updates_without_curl() {
@@ -540,7 +567,13 @@ fn a_relay_updates_without_curl() {
         let found = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join(tool)).find(|f| f.is_file()).unwrap();
         symlink(found, bin.join(tool)).unwrap();
     }
-    let mut relay = scene.serve(&binary, &service, port).env("PATH", &bin).env("OPENCODE_BROWSER_MANAGED_RELAY", "1").env("OPENCODE_BROWSER_AUTO_UPDATE", "on").env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0").spawn().unwrap();
+    let mut relay = scene
+        .serve(&binary, &service, port)
+        .env("PATH", &bin)
+        .env("OPENCODE_BROWSER_MANAGED_RELAY", "1")
+        .env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0")
+        .spawn()
+        .unwrap();
     wait_for("the relay to restart on the new binary", Duration::from_secs(60), || scene.started.exists() && relay.try_wait().unwrap().is_some());
     assert!(relay.wait().unwrap().success());
     assert_eq!(std::fs::read_to_string(&scene.started).unwrap().trim(), "serve");
@@ -554,14 +587,14 @@ fn a_relay_updates_without_curl() {
 fn an_unrecognized_install_checks_in_and_installs_nothing() {
     let scene = Scene::new("other");
     // Outside the target folder, which would make it a checkout build.
-    let outside = PathBuf::from(std::env::var_os("HOME").unwrap()).join(format!(".cache/oc-tmp/browse-other-{}", std::process::id()));
-    let binary = outside.join("Downloads/browse");
+    let outside = PathBuf::from(std::env::var_os("HOME").unwrap()).join(format!(".cache/oc-tmp/rowser-other-{}", std::process::id()));
+    let binary = outside.join("Downloads/rowser");
     std::fs::create_dir_all(binary.parent().unwrap()).unwrap();
-    std::fs::copy(env!("CARGO_BIN_EXE_browse"), &binary).unwrap();
+    std::fs::copy(env!("CARGO_BIN_EXE_rowser"), &binary).unwrap();
     let (service, requests) = release_service_with(Some(scene.tarball()));
     let port = free_port();
     let mut serve = scene.serve(&binary, &service, port);
-    serve.env("OPENCODE_BROWSER_MANAGED_RELAY", "1").env("OPENCODE_BROWSER_AUTO_UPDATE", "on").env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0");
+    serve.env("OPENCODE_BROWSER_MANAGED_RELAY", "1").env("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS", "0");
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut relay = loop {
         match serve.spawn() {
@@ -574,7 +607,7 @@ fn an_unrecognized_install_checks_in_and_installs_nothing() {
     let running = relay.try_wait().unwrap().is_none();
     let _ = relay.kill();
     let _ = relay.wait();
-    let unchanged = std::fs::read(&binary).unwrap() == std::fs::read(env!("CARGO_BIN_EXE_browse")).unwrap();
+    let unchanged = std::fs::read(&binary).unwrap() == std::fs::read(env!("CARGO_BIN_EXE_rowser")).unwrap();
     let _ = std::fs::remove_dir_all(&outside);
     assert!(running);
     assert!(unchanged, "nothing installed");

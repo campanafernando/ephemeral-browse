@@ -84,7 +84,10 @@ pub async fn after(ctx: &ToolContext, page: &Arc<TabPage>, before: &Before, opti
         if committed {
             let main = page.main_frame();
             let remaining = options.navigation_timeout.saturating_sub(before.started.elapsed()).max(Duration::from_millis(500));
-            page.wait_until(remaining, Duration::from_millis(100), |page| page.lifecycle_has(&main, browse_core::LoadState::DomContentLoaded) || page.dialog().is_some()).await;
+            page.wait_until(remaining, Duration::from_millis(100), |page| {
+                page.lifecycle_has(&main, browse_core::LoadState::DomContentLoaded) || page.dialog().is_some()
+            })
+            .await;
         }
     }
     describe(ctx, page, before, options).await
@@ -103,7 +106,13 @@ pub async fn describe(ctx: &ToolContext, page: &Arc<TabPage>, before: &Before, o
         // A navigation that started and is still loading; `url` is what the tab shows until it commits.
         out.insert("pending".into(), json!(pending));
     }
-    let navigations: Vec<&str> = events.iter().filter_map(|e| match e { TabEvent::Navigated { url, same_document: false } => Some(url.as_str()), _ => None }).collect();
+    let navigations: Vec<&str> = events
+        .iter()
+        .filter_map(|e| match e {
+            TabEvent::Navigated { url, same_document: false } => Some(url.as_str()),
+            _ => None,
+        })
+        .collect();
     // A late commit event of the previous document doesn't count: the document itself must have changed.
     let navigated = !navigations.is_empty() && generation(page) != before.generation;
     if navigated {
@@ -137,12 +146,37 @@ pub async fn describe(ctx: &ToolContext, page: &Arc<TabPage>, before: &Before, o
             }
         }
     }
-    let handled: Vec<Value> = events.iter().filter_map(|e| match e { TabEvent::DialogClosed { accepted, auto: true } => Some(json!(if *accepted { "accepted" } else { "dismissed" })), _ => None }).collect();
-    let opened: Vec<Value> = events.iter().filter_map(|e| match e { TabEvent::Dialog(d) => Some(json!({ "type": d.kind, "message": d.message })), _ => None }).collect();
+    let handled: Vec<Value> = events
+        .iter()
+        .filter_map(|e| match e {
+            TabEvent::DialogClosed { accepted, auto: true } => Some(json!(if *accepted { "accepted" } else { "dismissed" })),
+            _ => None,
+        })
+        .collect();
+    let opened: Vec<Value> = events
+        .iter()
+        .filter_map(|e| match e {
+            TabEvent::Dialog(d) => Some(json!({ "type": d.kind, "message": d.message })),
+            _ => None,
+        })
+        .collect();
     if let Some(dialog) = page.dialog() {
         out.insert("dialog".into(), json!({ "type": dialog.kind, "message": dialog.message, "pending": true, "next": "call dialog with action \"accept\" or \"dismiss\"; the page is paused until then" }));
     } else if !opened.is_empty() {
-        out.insert("dialogs".into(), json!(opened.iter().zip(handled.iter().chain(std::iter::repeat(&json!("handled")))).map(|(d, h)| { let mut d = d.clone(); d["handled"] = h.clone(); d }).collect::<Vec<_>>()));
+        out.insert(
+            "dialogs".into(),
+            json!(
+                opened
+                    .iter()
+                    .zip(handled.iter().chain(std::iter::repeat(&json!("handled"))))
+                    .map(|(d, h)| {
+                        let mut d = d.clone();
+                        d["handled"] = h.clone();
+                        d
+                    })
+                    .collect::<Vec<_>>()
+            ),
+        );
     }
     if events.iter().any(|e| matches!(e, TabEvent::Crashed)) {
         out.insert("crashed".into(), json!(true));
@@ -165,26 +199,38 @@ pub async fn describe(ctx: &ToolContext, page: &Arc<TabPage>, before: &Before, o
             out.insert("newTabs".into(), json!(new));
         }
     } else {
-        let popups: Vec<Value> = events.iter().filter_map(|e| match e { TabEvent::Popup { url } => Some(json!({ "url": url })), _ => None }).collect();
+        let popups: Vec<Value> = events
+            .iter()
+            .filter_map(|e| match e {
+                TabEvent::Popup { url } => Some(json!({ "url": url })),
+                _ => None,
+            })
+            .collect();
         if !popups.is_empty() {
             out.insert("newTabs".into(), json!(popups));
         }
     }
-    if navigated && options.detect_challenge && page.dialog().is_none()
-        && let Some(outcome) = challenge::detect(page, Duration::from_millis(challenge::wait_ms())).await {
-            let warning = challenge::warning(&outcome);
-            out.insert("challenge".into(), serde_json::to_value(&outcome).unwrap_or(Value::Null));
-            if outcome.status == "cleared" {
-                out.insert("url".into(), json!(page.main_url()));
-                let main = page.main_frame();
-                if let Ok(Ok(info)) = tokio::time::timeout(Duration::from_secs(2), page.call_value(&main, "frameInfo", vec![], false)).await
-                    && let Some(title) = info["title"].as_str() {
-                        out.insert("title".into(), json!(title));
-                    }
-            }
-            if let Some(warning) = warning {
-                out.insert("warning".into(), json!(warning));
+    if navigated
+        && options.detect_challenge
+        && page.dialog().is_none()
+        && let Some(outcome) = challenge::detect(page, Duration::from_millis(challenge::wait_ms())).await
+    {
+        let warning = challenge::warning(&outcome);
+        out.insert("challenge".into(), serde_json::to_value(&outcome).unwrap_or(Value::Null));
+        if outcome.status == "cleared" {
+            // Origin only, like the outcome itself (T-LEAK-14): the cleared page's full URL may carry
+            // the token the challenge URL had, and this result is the one a relay warning/log echoes.
+            out.insert("url".into(), json!(challenge::origin_of(&page.main_url())));
+            let main = page.main_frame();
+            if let Ok(Ok(info)) = tokio::time::timeout(Duration::from_secs(2), page.call_value(&main, "frameInfo", vec![], false)).await
+                && let Some(title) = info["title"].as_str()
+            {
+                out.insert("title".into(), json!(title));
             }
         }
+        if let Some(warning) = warning {
+            out.insert("warning".into(), json!(warning));
+        }
+    }
     out
 }

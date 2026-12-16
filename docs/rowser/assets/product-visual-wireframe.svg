@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1440" height="760" viewBox="0 0 1440 760" font-family="Inter, 'Helvetica Neue', Arial, sans-serif">
+  <defs>
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="6" stdDeviation="10" flood-color="#0F172A" flood-opacity="0.12"/>
+    </filter>
+    <style>
+      .bg { fill: #F5F6F8; }
+      .grid { stroke: #E2E8F0; stroke-width: 1; }
+      .phone { fill: #FFFFFF; stroke: #0F172A; stroke-width: 3; }
+      .screen { fill: #F5F6F8; }
+      .card { fill: #FFFFFF; stroke: #E2E8F0; stroke-width: 1.5; rx: 12; }
+      .title { fill: #0F172A; font-weight: 700; }
+      .body { fill: #475569; }
+      .muted { fill: #94A3B8; }
+      .accent { fill: #D9531E; }
+      .accent-fill { fill: #D9531E; }
+      .pill { fill: #FFFFFF; stroke: #E2E8F0; stroke-width: 1.2; rx: 999; }
+      .label { fill: #0F172A; font-size: 18px; font-weight: 600; }
+      .caption { fill: #475569; font-size: 17px; }
+      .t-screen { font-size: 22px; font-weight: 700; fill: #0F172A; }
+      .t-card { font-size: 15px; font-weight: 600; fill: #0F172A; }
+      .t-small { font-size: 12.5px; fill: #475569; }
+      .t-muted { font-size: 11.5px; fill: #94A3B8; }
+      .nav { font-size: 11px; fill: #94A3B8; }
+      .nav-active { font-size: 11px; fill: #D9531E; font-weight: 600; }
+    </style>
+  </defs>
+
+  <rect class="bg" width="1440" height="760"/>
+  <g class="grid" opacity="0.55">
+    <path d="M0 120H1440M0 240H1440M0 360H1440M0 480H1440M0 600H1440M0 720H1440"/>
+    <path d="M120 0V760M360 0V760M600 0V760M840 0V760M1080 0V760M1320 0V760"/>
+  </g>
+
+  <!-- Phone 1: Intent Launch -->
+  <g transform="translate(90 86)">
+    <rect x="0" y="0" width="320" height="560" rx="36" class="phone" filter="url(#shadow)"/>
+    <rect x="12" y="12" width="296" height="536" rx="26" class="screen"/>
+    <rect x="120" y="24" width="80" height="18" rx="9" fill="#0F172A"/>
+    <!-- brand -->
+    <text x="30" y="78" class="t-card" font-size="16">rowser</text>
+    <text x="30" y="92" class="t-muted">ephemeral.co</text>
+    <circle cx="188" cy="74" r="3.5" fill="#475569"/>
+    <text x="196" y="78" class="t-muted">Pack ready · 64 slots</text>
+    <!-- hero -->
+    <text x="30" y="150" class="t-screen">What are we running</text>
+    <text x="30" y="178" class="t-screen">after today?</text>
+    <!-- input -->
+    <rect x="28" y="200" width="264" height="70" rx="12" class="card"/>
+    <text x="40" y="224" class="t-small">Comprar passagem SP-RJ mais barata</text>
+    <text x="40" y="243" class="t-small">para sexta pós 18h</text>
+    <rect x="208" y="230" width="72" height="30" rx="10" class="accent-fill"/>
+    <text x="222" y="250" font-size="13" font-weight="700" fill="#FFFFFF">→ Hunt</text>
+    <!-- suggestions -->
+    <text x="30" y="302" class="t-muted">Suggestions:</text>
+    <g>
+      <rect x="30" y="312" width="112" height="26" rx="13" class="pill"/><text x="42" y="329" class="t-small">Flight aggregation</text>
+      <rect x="150" y="312" width="100" height="26" rx="13" class="pill"/><text x="162" y="329" class="t-small">Lead extraction</text>
+      <rect x="30" y="344" width="112" height="26" rx="13" class="pill"/><text x="42" y="361" class="t-small">ERP invoice fetch</text>
+      <rect x="150" y="344" width="124" height="26" rx="13" class="pill"/><text x="162" y="361" class="t-small">Site price monitor</text>
+    </g>
+    <!-- recent -->
+    <line x1="30" y1="400" x2="290" y2="400" stroke="#E2E8F0"/>
+    <text x="30" y="424" class="t-muted">Recent:</text>
+    <text x="30" y="446" class="t-small">HUNT-740 · Completed</text>
+    <text x="30" y="466" class="t-small">HUNT-739 · Completed</text>
+    <!-- bottom nav -->
+    <line x1="12" y1="492" x2="308" y2="492" stroke="#E2E8F0"/>
+    <text x="40" y="518" class="nav-active">⚡ Hunt</text>
+    <text x="108" y="518" class="nav">▤ Packs</text>
+    <text x="176" y="518" class="nav">▣ Vault</text>
+    <text x="240" y="518" class="nav">📈 Metrics</text>
+    <text x="160" y="612" text-anchor="middle" class="label">1. Intent Launch</text>
+    <text x="160" y="636" text-anchor="middle" class="caption">intenção → Hunt</text>
+  </g>
+
+  <!-- Phone 2: Parallel Swarm -->
+  <g transform="translate(560 86)">
+    <rect x="0" y="0" width="320" height="560" rx="36" class="phone" filter="url(#shadow)"/>
+    <rect x="12" y="12" width="296" height="536" rx="26" class="screen"/>
+    <rect x="120" y="24" width="80" height="18" rx="9" fill="#0F172A"/>
+    <text x="30" y="78" class="t-card" font-size="16">HUNT #741 · ACTIVE</text>
+    <text x="30" y="94" class="t-muted">4 Raptors</text>
+    <text x="250" y="78" class="t-muted">⏱ 0:42s</text>
+    <text x="30" y="124" class="t-small" font-weight="600" fill="#0F172A">SP-RJ flight search &amp; reservation</text>
+    <text x="258" y="124" class="t-small">65%</text>
+    <rect x="30" y="134" width="260" height="6" rx="3" fill="#E2E8F0"/>
+    <rect x="30" y="134" width="169" height="6" rx="3" class="accent-fill"/>
+    <!-- cards -->
+    <g transform="translate(28 158)">
+      <rect width="264" height="66" class="card"/>
+      <text x="14" y="24" class="t-card" font-size="13.5">Raptor 01 · Authentic Navigation</text>
+      <text x="14" y="42" class="t-small">vault://airline/auth · active</text>
+      <text x="14" y="58" class="t-muted">Flank: BR-SP</text>
+      <rect x="220" y="15" width="32" height="32" rx="6" fill="#F5F6F8" stroke="#E2E8F0"/>
+      <path d="M226 22h20M226 28h20M226 34h12" stroke="#94A3B8" stroke-width="1.5"/>
+    </g>
+    <g transform="translate(28 232)">
+      <rect width="264" height="66" class="card"/>
+      <text x="14" y="24" class="t-card" font-size="13.5">Raptor 02 · Search &amp; AXTree Extraction</text>
+      <text x="14" y="42" class="t-small">Parsing 42 items · DOM stable</text>
+      <text x="14" y="58" class="t-muted">Flank: BR-RJ</text>
+      <rect x="220" y="15" width="32" height="32" rx="6" fill="#F5F6F8" stroke="#E2E8F0"/>
+      <path d="M226 22h20M226 28h20M226 34h12" stroke="#94A3B8" stroke-width="1.5"/>
+    </g>
+    <g transform="translate(28 306)">
+      <rect width="264" height="66" class="card"/>
+      <text x="14" y="24" class="t-card" font-size="13.5">Raptor 03 · Schedule Filter</text>
+      <text x="14" y="42" class="t-small">Scanning flights &gt;18:00 · page 2</text>
+      <text x="14" y="58" class="t-muted">Flank: BR-MG</text>
+    </g>
+    <g transform="translate(28 380)">
+      <rect width="264" height="66" class="card"/>
+      <text x="14" y="24" class="t-card" font-size="13.5">Raptor 04 · Option Evaluation</text>
+      <text x="14" y="42" class="t-small">Compiling results · storing data</text>
+      <text x="14" y="58" class="t-muted">Flank: BR-SP</text>
+    </g>
+    <text x="160" y="468" text-anchor="middle" class="t-muted">4 instances running in parallel</text>
+    <line x1="12" y1="492" x2="308" y2="492" stroke="#E2E8F0"/>
+    <text x="40" y="518" class="nav-active">⚡ Hunt</text>
+    <text x="108" y="518" class="nav">▤ Packs</text>
+    <text x="176" y="518" class="nav">▣ Vault</text>
+    <text x="240" y="518" class="nav">📈 Metrics</text>
+    <text x="160" y="612" text-anchor="middle" class="label">2. Parallel Swarm</text>
+    <text x="160" y="636" text-anchor="middle" class="caption">Hunt observável por Raptor</text>
+  </g>
+
+  <!-- Phone 3: Automated Packs -->
+  <g transform="translate(1030 86)">
+    <rect x="0" y="0" width="320" height="560" rx="36" class="phone" filter="url(#shadow)"/>
+    <rect x="12" y="12" width="296" height="536" rx="26" class="screen"/>
+    <rect x="120" y="24" width="80" height="18" rx="9" fill="#0F172A"/>
+    <text x="30" y="80" class="t-screen">Automations</text>
+    <rect x="28" y="96" width="264" height="34" rx="10" class="card"/>
+    <text x="54" y="118" class="t-muted">🔎 Search workflows...</text>
+    <text x="30" y="156" class="t-small" font-weight="600" fill="#0F172A">All (12)</text>
+    <text x="100" y="156" class="t-small">Scheduled (4)</text>
+    <text x="200" y="156" class="t-small">Completed (7)</text>
+    <line x1="28" y1="164" x2="292" y2="164" stroke="#E2E8F0"/>
+    <!-- packs -->
+    <g transform="translate(28 176)">
+      <rect width="264" height="66" class="card"/>
+      <text x="14" y="24" class="t-card" font-size="13.5">SP-RJ Friday Flight Scan</text>
+      <text x="14" y="42" class="t-small">Daily · 18:00 · 4 Raptors</text>
+      <rect x="154" y="38" width="30" height="16" rx="8" fill="#475569"/><circle cx="176" cy="46" r="6" fill="#FFFFFF"/>
+      <rect x="196" y="30" width="48" height="26" rx="8" class="pill"/><text x="209" y="47" class="t-muted" font-size="11">Run</text>
+    </g>
+    <g transform="translate(28 248)">
+      <rect width="264" height="58" class="card"/>
+      <text x="14" y="24" class="t-card" font-size="13.5">LinkedIn Lead Extraction</text>
+      <text x="14" y="42" class="t-small">Weekly · Monday · 8 Raptors</text>
+      <rect x="196" y="20" width="48" height="26" rx="8" class="pill"/><text x="209" y="37" class="t-muted" font-size="11">Run</text>
+    </g>
+    <g transform="translate(28 312)">
+      <rect width="264" height="58" class="card"/>
+      <text x="14" y="24" class="t-card" font-size="13.5">ERP Invoice Auto-Download</text>
+      <text x="14" y="42" class="t-small">Monthly · 2 Raptors · vault://erp</text>
+      <rect x="196" y="20" width="48" height="26" rx="8" class="pill"/><text x="211" y="37" class="t-muted" font-size="11">View</text>
+    </g>
+    <g transform="translate(28 376)">
+      <rect width="264" height="58" class="card"/>
+      <text x="14" y="24" class="t-card" font-size="13.5">Cloud Server Price Monitor</text>
+      <text x="14" y="42" class="t-small">Trigger: &lt; $120 · 3 Raptors</text>
+      <rect x="196" y="20" width="48" height="26" rx="8" class="pill"/><text x="211" y="37" class="t-muted" font-size="11">View</text>
+    </g>
+    <circle cx="264" cy="448" r="22" class="accent-fill"/>
+    <text x="264" y="456" text-anchor="middle" font-size="24" font-weight="700" fill="#FFFFFF">+</text>
+    <line x1="12" y1="492" x2="308" y2="492" stroke="#E2E8F0"/>
+    <text x="40" y="518" class="nav">⚡ Hunt</text>
+    <text x="108" y="518" class="nav-active">▤ Packs</text>
+    <text x="176" y="518" class="nav">▣ Vault</text>
+    <text x="240" y="518" class="nav">📈 Metrics</text>
+    <text x="160" y="612" text-anchor="middle" class="label">3. Automated Packs</text>
+    <text x="160" y="636" text-anchor="middle" class="caption">reuso: schedule · trigger · vault://ref</text>
+  </g>
+</svg>

@@ -23,6 +23,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const SESSION_TIMEOUT: Duration = Duration::from_secs(10);
 /// Full-page screenshots arrive as one base64 message, which can be far larger than tungstenite's defaults.
 const MAX_MESSAGE: usize = 1 << 30;
+/// Bounds commands queued for the socket writer. `send` awaits queue space (backpressure, bounded by
+/// `SESSION_TIMEOUT`) instead of growing memory behind a wedged writer.
+const OUTBOUND_CHANNEL_CAP: usize = 256;
 
 /// A failed BiDi command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,7 +96,7 @@ impl Drop for PendingGuard<'_> {
 
 /// A WebDriver BiDi session over one WebSocket.
 pub struct BiDiClient {
-    out: mpsc::UnboundedSender<Message>,
+    out: mpsc::Sender<Message>,
     pending: PendingMap,
     next: AtomicU64,
     events: Arc<Mutex<Option<broadcast::Sender<BiDiEvent>>>>,
@@ -106,11 +109,7 @@ pub struct BiDiClient {
 pub fn session_url(url: &str) -> String {
     let trimmed = url.trim();
     let rest = trimmed.split_once("://").map(|(_, rest)| rest).unwrap_or(trimmed);
-    if rest.contains('/') && !rest.ends_with('/') {
-        trimmed.to_string()
-    } else {
-        format!("{}/session", trimmed.trim_end_matches('/'))
-    }
+    if rest.contains('/') && !rest.ends_with('/') { trimmed.to_string() } else { format!("{}/session", trimmed.trim_end_matches('/')) }
 }
 
 impl BiDiClient {
@@ -118,9 +117,7 @@ impl BiDiClient {
     /// user prompts open for browse to answer.
     pub async fn connect(url: &str) -> DriverResult<Arc<BiDiClient>> {
         let url = session_url(url);
-        let stream = tokio::time::timeout(CONNECT_TIMEOUT, open_stream(&url))
-            .await
-            .map_err(|_| DriverError::Timeout(CONNECT_TIMEOUT))??;
+        let stream = tokio::time::timeout(CONNECT_TIMEOUT, open_stream(&url)).await.map_err(|_| DriverError::Timeout(CONNECT_TIMEOUT))??;
         Self::connect_stream(&url, stream).await
     }
 
@@ -128,9 +125,7 @@ impl BiDiClient {
     /// connection, before the WebSocket handshake. Returns the client and whether its peer is loopback.
     pub async fn connect_loopback_checked(url: &str, allow_remote: bool) -> DriverResult<(Arc<BiDiClient>, bool)> {
         let url = session_url(url);
-        let stream = tokio::time::timeout(CONNECT_TIMEOUT, open_stream(&url))
-            .await
-            .map_err(|_| DriverError::Timeout(CONNECT_TIMEOUT))??;
+        let stream = tokio::time::timeout(CONNECT_TIMEOUT, open_stream(&url)).await.map_err(|_| DriverError::Timeout(CONNECT_TIMEOUT))??;
         let local = stream.peer_addr().map(|peer| peer.ip().is_loopback()).unwrap_or(false);
         if !local && !allow_remote {
             return Err(DriverError::Refused(format!("the WebDriver BiDi endpoint at {url} is not on this computer")));
@@ -142,18 +137,13 @@ impl BiDiClient {
     /// No `Origin` header is sent: Firefox refuses a WebSocket upgrade that has one.
     pub async fn connect_stream(url: &str, stream: tokio::net::TcpStream) -> DriverResult<Arc<BiDiClient>> {
         let url = session_url(url);
-        let config = WebSocketConfig::default()
-            .max_message_size(Some(MAX_MESSAGE))
-            .max_frame_size(Some(MAX_MESSAGE));
-        let (socket, _) =
-            tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::client_async_with_config(url.as_str(), stream, Some(config)))
-                .await
-                .map_err(|_| DriverError::Timeout(CONNECT_TIMEOUT))?
-                .map_err(|error| {
-                    DriverError::Refused(format!("could not connect to the WebDriver BiDi endpoint at {url}: {error}"))
-                })?;
+        let config = WebSocketConfig::default().max_message_size(Some(MAX_MESSAGE)).max_frame_size(Some(MAX_MESSAGE));
+        let (socket, _) = tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::client_async_with_config(url.as_str(), stream, Some(config)))
+            .await
+            .map_err(|_| DriverError::Timeout(CONNECT_TIMEOUT))?
+            .map_err(|error| DriverError::Refused(format!("could not connect to the WebDriver BiDi endpoint at {url}: {error}")))?;
         let (mut sink, mut stream) = socket.split();
-        let (out, mut outgoing) = mpsc::unbounded_channel::<Message>();
+        let (out, mut outgoing) = mpsc::channel::<Message>(OUTBOUND_CHANNEL_CAP);
         let pending: PendingMap = Arc::default();
         let (events, _) = broadcast::channel(4096);
         let events = Arc::new(Mutex::new(Some(events)));
@@ -188,15 +178,7 @@ impl BiDiClient {
             reader_events.lock().unwrap().take();
         });
 
-        let mut client = BiDiClient {
-            out,
-            pending,
-            next: AtomicU64::new(1),
-            events,
-            closed,
-            ended: AtomicBool::new(true),
-            capabilities: Value::Null,
-        };
+        let mut client = BiDiClient { out, pending, next: AtomicU64::new(1), events, closed, ended: AtomicBool::new(true), capabilities: Value::Null };
         let status = client.timed("session.status", json!({})).await?;
         if status.get("ready").and_then(Value::as_bool) == Some(false) {
             let message = status.get("message").and_then(Value::as_str).unwrap_or("not ready");
@@ -263,7 +245,8 @@ impl Drop for BiDiClient {
         if !self.ended.swap(true, Ordering::SeqCst) {
             let id = self.next.fetch_add(1, Ordering::SeqCst);
             let end = json!({ "id": id, "method": "session.end", "params": {} });
-            let _ = self.out.send(Message::text(end.to_string()));
+            // Best effort in Drop: queue it only if there is room now; blocking here could stall any thread.
+            let _ = self.out.try_send(Message::text(end.to_string()));
         }
     }
 }
@@ -303,8 +286,9 @@ impl BiDiTransport for BiDiClient {
             return Err(BiDiError::Closed);
         }
         let message = json!({ "id": id, "method": method, "params": params });
-        if self.out.send(Message::text(message.to_string())).is_err() {
-            return Err(BiDiError::Closed);
+        match tokio::time::timeout(SESSION_TIMEOUT, self.out.send(Message::text(message.to_string()))).await {
+            Ok(Ok(())) => {}
+            Ok(Err(_)) | Err(_) => return Err(BiDiError::Closed),
         }
         rx.await.unwrap_or(Err(BiDiError::Closed))
     }
@@ -325,9 +309,7 @@ pub fn map_error(error: BiDiError) -> DriverError {
         BiDiError::Command { error, message } => (error, message),
     };
     match code.as_str() {
-        "no such frame" | "no such node" | "no such handle" | "stale element reference" | "detached shadow root" => {
-            DriverError::Stale
-        }
+        "no such frame" | "no such node" | "no such handle" | "stale element reference" | "detached shadow root" => DriverError::Stale,
         "unknown command" => DriverError::Unsupported("this WebDriver BiDi command"),
         "invalid session id" => DriverError::Closed(CloseReason::BrowserDisconnected),
         "no such alert" => DriverError::NoDialog,
@@ -359,10 +341,7 @@ mod tests {
         assert!(matches!(map_error(command("no such node", "")), DriverError::Stale));
         assert!(matches!(map_error(command("no such handle", "")), DriverError::Stale));
         assert!(matches!(map_error(command("unknown command", "emulation.nope")), DriverError::Unsupported(_)));
-        assert!(matches!(
-            map_error(command("invalid session id", "")),
-            DriverError::Closed(CloseReason::BrowserDisconnected)
-        ));
+        assert!(matches!(map_error(command("invalid session id", "")), DriverError::Closed(CloseReason::BrowserDisconnected)));
         assert!(matches!(map_error(BiDiError::Closed), DriverError::Closed(CloseReason::BrowserDisconnected)));
         assert!(matches!(map_error(command("unable to set file input", "not a file input")), DriverError::Refused(m) if m == "not a file input"));
         assert!(matches!(map_error(command("no such alert", "")), DriverError::NoDialog));
@@ -390,5 +369,67 @@ mod tests {
         assert_eq!(answer.try_recv().unwrap(), Ok(json!({ "ok": 1 })));
         dispatch("not json", &pending, &events);
         dispatch(r#"{"type":"success","id":99,"result":{}}"#, &pending, &events);
+    }
+
+    fn client(out: mpsc::Sender<Message>) -> BiDiClient {
+        BiDiClient {
+            out,
+            pending: Arc::default(),
+            next: AtomicU64::new(1),
+            events: Arc::new(Mutex::new(None)),
+            closed: Arc::new(AtomicBool::new(false)),
+            // Already ended, so dropping a test client never queues a session.end.
+            ended: AtomicBool::new(true),
+            capabilities: Value::Null,
+        }
+    }
+
+    #[tokio::test]
+    async fn outbound_send_backpressures_when_full_preserves_order_and_cleans_up() {
+        let (out, mut outgoing) = mpsc::channel::<Message>(2);
+        let client = Arc::new(client(out));
+        let mut tasks = Vec::new();
+        for method in ["m1", "m2", "m3"] {
+            let client = client.clone();
+            tasks.push(tokio::spawn(async move { client.send(method, json!({})).await }));
+        }
+        // Two sends fill the queue; the third waits for space instead of growing it.
+        for _ in 0..10_000 {
+            if outgoing.capacity() == 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(outgoing.capacity(), 0, "the queue saturated at its bound");
+        let mut ids = Vec::new();
+        while let Ok(Some(message)) = tokio::time::timeout(Duration::from_millis(200), outgoing.recv()).await {
+            if let Message::Text(text) = message {
+                ids.push(text);
+            }
+            if ids.len() == 3 {
+                break;
+            }
+        }
+        assert_eq!(ids.len(), 3);
+        for (index, text) in ids.iter().enumerate() {
+            assert!(text.contains(&format!(r#""id":{}"#, index + 1)), "order preserved: {text}");
+        }
+        // Cleanup: aborting the waiting calls frees every pending slot.
+        for task in &tasks {
+            task.abort();
+        }
+        for task in tasks {
+            assert!(task.await.unwrap_err().is_cancelled());
+        }
+        assert!(client.pending.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn outbound_send_reports_closed_and_cleans_up_when_writer_is_gone() {
+        let (out, outgoing) = mpsc::channel::<Message>(1);
+        drop(outgoing);
+        let client = client(out);
+        assert_eq!(client.send("m1", json!({})).await, Err(BiDiError::Closed));
+        assert!(client.pending.lock().unwrap().is_empty());
     }
 }

@@ -1,0 +1,22 @@
+# Optional, minimal container for the Rowser relay. Not a release artifact.
+#
+# It runs an already built rowser binary (bind-mounted) inside a slim image;
+# see deploy/README.md for the caveats (glibc match, Linux host networking).
+# It pins port 19990, never the live relay's 19988.
+services:
+  rowser:
+    image: debian:bookworm-slim
+    network_mode: host
+    command: ["/opt/rowser/rowser", "serve"]
+    volumes:
+      - ${ROWSER_BIN:-../../rust/target/release/rowser}:/opt/rowser/rowser:ro
+      - rowser-data:/data
+    environment:
+      OPENCODE_BROWSER_HOME: /data
+      OPENCODE_BROWSER_PROFILE: rowser
+      OPENCODE_BROWSER_PORT: "19990"
+      OPENCODE_BROWSER_AUTO_UPDATE: "off"
+    restart: unless-stopped
+
+volumes:
+  rowser-data:

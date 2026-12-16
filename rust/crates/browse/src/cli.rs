@@ -1,4 +1,4 @@
-//! `browse <tool> [positional]... [--arg value | --json '{...}']`: call any relay tool from a terminal and print its
+//! `rowser <tool> [positional]... [--arg value | --json '{...}']`: call any relay tool from a terminal and print its
 //! result.
 
 use std::path::PathBuf;
@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use anyhow::{Context, bail};
 use base64::Engine;
 use browse_core::{Content, ToolCallRequest, ToolSpec};
+use browse_relay::rowse::BrowserProfile;
 use serde_json::{Map, Value};
 
 use crate::{relay, session};
@@ -67,8 +68,12 @@ fn slot(spec: &ToolSpec, arguments: &Map<String, Value>, value: &str) -> Option<
     if looks_like_ref(value) && open("ref") {
         return Some("ref".into());
     }
-    // A word naming one of an enum option's values (`browse tabs close`) fills that option.
-    if let Some(key) = properties.iter().find(|(key, schema)| open(key) && schema["enum"].as_array().is_some_and(|values| values.iter().any(|v| v == value))).map(|(key, _)| key.clone()) {
+    // A word naming one of an enum option's values (`rowser tabs close`) fills that option.
+    if let Some(key) = properties
+        .iter()
+        .find(|(key, schema)| open(key) && schema["enum"].as_array().is_some_and(|values| values.iter().any(|v| v == value)))
+        .map(|(key, _)| key.clone())
+    {
         return Some(key);
     }
     // A required enum takes a free word so its own error says what it accepts (`console 12 strat`). The PRIMARY
@@ -77,7 +82,7 @@ fn slot(spec: &ToolSpec, arguments: &Map<String, Value>, value: &str) -> Option<
     required(spec).into_iter().find(|key| open(key)).or_else(|| PRIMARY.iter().find(|key| plain(key)).map(|key| (*key).to_owned()))
 }
 
-/// What `browse <tool> --help` shows as the positional form.
+/// What `rowser <tool> --help` shows as the positional form.
 fn usage(spec: &ToolSpec) -> String {
     let properties = properties(spec);
     let mut slots: Vec<String> = required(spec).into_iter().map(|key| format!("<{key}>")).collect();
@@ -94,7 +99,7 @@ fn usage(spec: &ToolSpec) -> String {
 
 fn help(spec: &ToolSpec) {
     let usage = usage(spec);
-    println!("browse {}{}{} [options]\n\n{}\n", spec.name, if usage.is_empty() { "" } else { " " }, usage, spec.description);
+    println!("rowser {}{}{} [options]\n\n{}\n", spec.name, if usage.is_empty() { "" } else { " " }, usage, spec.description);
     let required = required(spec);
     let mut boolean = false;
     for (name, schema) in properties(spec) {
@@ -169,7 +174,7 @@ fn matches(schema: &Value, value: &Value) -> bool {
 /// A `--tab` value: a numeric tab id stays a number, anything else is a chosen id like `work-mail`.
 fn tab_id(value: &str) -> anyhow::Result<Value> {
     if value.is_empty() {
-        bail!("--tab takes a tab id (a number from `browse navigate` or `browse tabs`) or a chosen id like `work-mail`, not {value:?}");
+        bail!("--tab takes a tab id (a number from `rowser navigate` or `rowser tabs`) or a chosen id like `work-mail`, not {value:?}");
     }
     Ok(match browse_core::tab_argument(&Value::String(value.to_owned()))? {
         browse_core::TabArg::Id(tab) => Value::from(tab),
@@ -202,13 +207,83 @@ fn check(name: &str, properties: &Map<String, Value>, arguments: &Map<String, Va
         if let Some(schema) = properties.get(key)
             && !matches(schema, value)
         {
-            bail!("{name}: {key} takes {}, not {value}; see `browse {name} --help`", kinds(schema).join(" or "));
+            bail!("{name}: {key} takes {}, not {value}; see `rowser {name} --help`", kinds(schema).join(" or "));
         }
     }
     Ok(())
 }
 
-/// Moves global flags given before the tool name (`browse --tab 12 snapshot`) after it.
+/// Splits `--name` or `--name=value` into its name and optional inline value.
+fn option_flag(arg: &str) -> Option<(&str, Option<&str>)> {
+    let flag = arg.strip_prefix("--")?;
+    Some(flag.split_once('=').map_or((flag, None), |(name, value)| (name, Some(value))))
+}
+
+/// The value of a `--profile` flag at `index`, and how many argv entries it consumed.
+fn profile_value<'a>(inline: Option<&'a str>, args: &'a [String], index: usize) -> Result<(&'a str, usize), String> {
+    if let Some(value) = inline {
+        return Ok((value, 1));
+    }
+    match args.get(index + 1) {
+        Some(value) if !value.starts_with("--") => Ok((value.as_str(), 2)),
+        _ => Err("--profile needs rowser or legacy".to_string()),
+    }
+}
+
+fn parse_profile(value: &str) -> Result<BrowserProfile, String> {
+    BrowserProfile::parse(value).ok_or_else(|| format!("--profile takes rowser or legacy, not {value:?}"))
+}
+
+/// Extracts the product profile flag (`--profile rowser|legacy` or `--profile=...`) from a command line.
+/// A leading `--profile` is always the product flag (e.g. `rowser --profile legacy serve`). After the
+/// command name it is extracted for every command except `firefox`, whose `--profile <name|dir>` selects a
+/// Firefox profile; put a product override before `firefox` or use `ROWSER_PROFILE`.
+pub fn extract_profile(args: Vec<String>) -> Result<(Vec<String>, Option<BrowserProfile>), String> {
+    let mut rest = Vec::with_capacity(args.len());
+    let mut profile = None;
+    let mut i = 0;
+    while i < args.len() {
+        let Some((name, inline)) = option_flag(&args[i]) else { break };
+        if name == "profile" {
+            let (value, consumed) = profile_value(inline, &args, i)?;
+            profile = Some(parse_profile(value)?);
+            i += consumed;
+            continue;
+        }
+        if !GLOBAL_FLAGS.contains(&name) {
+            break;
+        }
+        rest.push(args[i].clone());
+        i += 1;
+        if inline.is_none()
+            && let Some(value) = args.get(i)
+        {
+            rest.push(value.clone());
+            i += 1;
+        }
+    }
+    if let Some(command) = args.get(i).cloned() {
+        rest.push(command.clone());
+        i += 1;
+        if command == "firefox" {
+            rest.extend_from_slice(&args[i..]);
+        } else {
+            while i < args.len() {
+                if let Some((_, inline)) = option_flag(&args[i]).filter(|(name, _)| *name == "profile") {
+                    let (value, consumed) = profile_value(inline, &args, i)?;
+                    profile = Some(parse_profile(value)?);
+                    i += consumed;
+                    continue;
+                }
+                rest.push(args[i].clone());
+                i += 1;
+            }
+        }
+    }
+    Ok((rest, profile))
+}
+
+/// Moves global flags given before the tool name (`rowser --tab 12 snapshot`) after it.
 pub fn split_globals(args: &[String]) -> (Vec<String>, Vec<String>) {
     let mut globals = Vec::new();
     let mut i = 0;
@@ -248,7 +323,7 @@ fn parse(spec: &ToolSpec, args: &[String]) -> anyhow::Result<ParseResult> {
         [flag.to_owned(), flag.replace('-', "_"), camel(flag)]
             .into_iter()
             .find(|c| properties.contains_key(c))
-            .with_context(|| format!("{name} has no option --{flag}; see `browse {name} --help`"))
+            .with_context(|| format!("{name} has no option --{flag}; see `rowser {name} --help`"))
     };
     let mut arguments = Map::new();
     let (mut tab, mut output, mut positional) = (None, None, Vec::new());
@@ -276,7 +351,7 @@ fn parse(spec: &ToolSpec, args: &[String]) -> anyhow::Result<ParseResult> {
             "help" | "h" => {
                 return Ok(ParseResult::Help);
             }
-            // `browse execute --file script.js` (or `-` for stdin).
+            // `rowser execute --file script.js` (or `-` for stdin).
             "file" if name == "execute" && !properties.contains_key("file") => {
                 let path = inline.or_else(|| take(&mut i)).context("--file needs a path")?;
                 let code = if path == "-" {
@@ -310,11 +385,7 @@ fn parse(spec: &ToolSpec, args: &[String]) -> anyhow::Result<ParseResult> {
                 let schema = &properties[&key];
                 let boolean = kinds(schema) == ["boolean"];
                 // A boolean takes no value, but people write `--keepVisible true`: take a literal word as its value.
-                let literal = if boolean && inline.is_none() {
-                    args.get(i).filter(|next| matches!(next.as_str(), "true" | "false")).cloned()
-                } else {
-                    None
-                };
+                let literal = if boolean && inline.is_none() { args.get(i).filter(|next| matches!(next.as_str(), "true" | "false")).cloned() } else { None };
                 let value = match inline {
                     Some(raw) => coerce(flag, schema, raw)?,
                     None if boolean => match literal {
@@ -328,7 +399,7 @@ fn parse(spec: &ToolSpec, args: &[String]) -> anyhow::Result<ParseResult> {
                     // another option (`--url --readOnly`), which leaves the value missing as it was before.
                     None => match take(&mut i) {
                         Some(raw) => coerce(flag, schema, raw)?,
-                        None => bail!("--{flag} needs a value; see `browse {name} --help`"),
+                        None => bail!("--{flag} needs a value; see `rowser {name} --help`"),
                     },
                 };
                 arguments.insert(key, value);
@@ -343,7 +414,7 @@ fn parse(spec: &ToolSpec, args: &[String]) -> anyhow::Result<ParseResult> {
         arguments.insert("tab".into(), tab);
     }
     for value in positional {
-        let key = slot(spec, &arguments, &value).with_context(|| format!("unexpected argument {value:?}; see `browse {name} --help`"))?;
+        let key = slot(spec, &arguments, &value).with_context(|| format!("unexpected argument {value:?}; see `rowser {name} --help`"))?;
         let parsed = coerce(&key, &properties[&key], value)?;
         arguments.insert(key, parsed);
     }
@@ -353,7 +424,7 @@ fn parse(spec: &ToolSpec, args: &[String]) -> anyhow::Result<ParseResult> {
 pub fn call(name: &str, args: &[String]) -> anyhow::Result<i32> {
     let specs = relay::cli_specs();
     let Some(spec) = specs.iter().find(|s| s.name == name).or_else(|| specs.iter().find(|s| s.name == name.replace('-', "_"))) else {
-        eprintln!("Unknown command or tool: {name}. Run `browse --help`.");
+        eprintln!("Unknown command or tool: {name}. Run `rowser --help`.");
         return Ok(2);
     };
     let name = spec.name.as_str();
@@ -372,7 +443,7 @@ pub fn call(name: &str, args: &[String]) -> anyhow::Result<i32> {
     let result = match relay::call(&request, None) {
         Ok(result) => result,
         Err(error) => {
-            eprintln!("browse: {error:#}");
+            eprintln!("rowser: {error:#}");
             return Ok(4);
         }
     };
@@ -688,5 +759,35 @@ mod tests {
         let (globals, rest) = split_globals(&args);
         assert_eq!(globals, ["--tab", "12", "--output=a.png"]);
         assert_eq!(rest, ["screenshot"]);
+    }
+
+    #[test]
+    fn product_profile_flag_extracts_before_and_after_commands_but_not_firefox_profile() {
+        let args = |words: &[&str]| words.iter().map(|word| (*word).to_owned()).collect::<Vec<_>>();
+
+        let (rest, profile) = extract_profile(args(&["--profile", "legacy", "--tab", "12", "snapshot"])).unwrap();
+        assert_eq!(rest, ["--tab", "12", "snapshot"]);
+        assert_eq!(profile, Some(BrowserProfile::Legacy));
+
+        let (rest, profile) = extract_profile(args(&["tools", "--profile=rowser"])).unwrap();
+        assert_eq!(rest, ["tools"]);
+        assert_eq!(profile, Some(BrowserProfile::Rower));
+
+        let (rest, profile) = extract_profile(args(&["mcp", "serve", "--profile", "legacy", "--tools", "all"])).unwrap();
+        assert_eq!(rest, ["mcp", "serve", "--tools", "all"]);
+        assert_eq!(profile, Some(BrowserProfile::Legacy));
+
+        let (rest, profile) = extract_profile(args(&["firefox", "--profile", "legacy"])).unwrap();
+        assert_eq!(rest, ["firefox", "--profile", "legacy"], "firefox owns its --profile");
+        assert_eq!(profile, None);
+
+        let (rest, profile) = extract_profile(args(&["--profile", "rowser", "firefox", "--profile", "work"])).unwrap();
+        assert_eq!(rest, ["firefox", "--profile", "work"]);
+        assert_eq!(profile, Some(BrowserProfile::Rower));
+
+        let missing = extract_profile(args(&["serve", "--profile"])).err().unwrap_or_default();
+        assert!(missing.contains("--profile needs"), "{missing}");
+        let invalid = extract_profile(args(&["serve", "--profile", "bogus"])).err().unwrap_or_default();
+        assert!(invalid.contains("--profile takes"), "{invalid}");
     }
 }

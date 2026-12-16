@@ -87,9 +87,7 @@ impl ExtensionTab {
     }
 
     pub fn cdp(&mut self, relay: &Arc<Relay>, tab: i64) -> Arc<crate::cdp::TabCdp> {
-        self.cdp
-            .get_or_insert_with(|| Arc::new(crate::cdp::TabCdp { relay: relay.clone(), tab, events: self.events.downgrade() }))
-            .clone()
+        self.cdp.get_or_insert_with(|| Arc::new(crate::cdp::TabCdp { relay: relay.clone(), tab, events: self.events.downgrade() })).clone()
     }
 }
 
@@ -140,8 +138,15 @@ pub struct DriverEntry {
 }
 
 impl DriverEntry {
-    #[allow(clippy::too_many_arguments)]
-    pub fn new(key: String, id: String, name: String, version: Option<String>, endpoint: Option<String>, local: bool, driver: Arc<dyn browse_core::BrowserDriver>) -> Self {
+    pub fn new(
+        key: String,
+        id: String,
+        name: String,
+        version: Option<String>,
+        endpoint: Option<String>,
+        local: bool,
+        driver: Arc<dyn browse_core::BrowserDriver>,
+    ) -> Self {
         let info = driver.info();
         Self {
             key,
@@ -348,6 +353,15 @@ pub struct KnownBrowser {
     pub name: String,
 }
 
+/// Swarm provenance of a Rowser Raptor: the hunt or imprint that spawned it, recorded when it does
+/// and dropped when the Raptor is destroyed. Only real ids flow here (never invented); it is what a
+/// later vault audit names when the tool arguments don't carry them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RaptorProvenance {
+    pub hunt_id: Option<String>,
+    pub imprint_id: Option<String>,
+}
+
 #[derive(Default)]
 pub struct HandshakeStats {
     pub pairing_failures: u32,
@@ -483,6 +497,134 @@ impl CallTracker {
     }
 }
 
+/// A live lease on a tab: who holds it, its fencing number, and when it expires.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Lease {
+    pub owner: String,
+    pub fencing: u64,
+    pub ttl: Duration,
+    pub expires_at: Instant,
+}
+
+/// A lease seen at an instant: a holder, or free with the tab's last fencing number (if it ever had one).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeaseView {
+    pub tab: i64,
+    pub owner: Option<String>,
+    pub fencing: Option<u64>,
+    pub ttl: Option<Duration>,
+    pub expires_at: Option<Instant>,
+}
+
+/// Per-tab leases (advisory, in-memory): one writer per tab, with a fencing number that increases on every
+/// new grant. `seq` is never purged, so fencing stays monotonic for the relay's lifetime even if a numeric
+/// tab id is recycled; it resets only when the relay restarts.
+#[derive(Default)]
+pub struct Leases {
+    /// Live grants only; expired ones are purged lazily (and by the housekeeping sweep).
+    pub active: HashMap<i64, Lease>,
+    /// The last fencing number granted per tab.
+    pub seq: HashMap<i64, u64>,
+}
+
+impl Leases {
+    /// The live lease on `tab` at `now`, purging it first if it has expired (live iff `expires_at > now`).
+    pub fn live(&mut self, tab: i64, now: Instant) -> Option<&Lease> {
+        if self.active.get(&tab).is_some_and(|lease| lease.expires_at <= now) {
+            self.active.remove(&tab);
+        }
+        self.active.get(&tab)
+    }
+
+    fn snapshot(&self, tab: i64) -> LeaseView {
+        match self.active.get(&tab) {
+            Some(lease) => {
+                LeaseView { tab, owner: Some(lease.owner.clone()), fencing: Some(lease.fencing), ttl: Some(lease.ttl), expires_at: Some(lease.expires_at) }
+            }
+            None => LeaseView { tab, owner: None, fencing: self.seq.get(&tab).copied(), ttl: None, expires_at: None },
+        }
+    }
+
+    fn held_by_other(tab: i64, holder: &Lease, now: Instant) -> String {
+        let ms = holder.expires_at.saturating_duration_since(now).as_millis();
+        format!(
+            "Tab {tab} is leased by {} (fencing {}, expires in {ms} ms). Wait for expiry or release, or check with lease status.",
+            holder.owner, holder.fencing
+        )
+    }
+
+    /// Grants `tab` to `owner`. A live lease held by `owner` is renewed (fencing unchanged); held by another
+    /// it errors naming the holder. A new grant bumps the tab's fencing number.
+    pub fn acquire(&mut self, tab: i64, owner: &str, ttl: Duration, now: Instant) -> Result<LeaseView, String> {
+        if let Some(holder) = self.live(tab, now) {
+            if holder.owner != owner {
+                return Err(Self::held_by_other(tab, holder, now));
+            }
+            let lease = self.active.get_mut(&tab).expect("the live lease is there");
+            lease.ttl = ttl;
+            lease.expires_at = now + ttl;
+            return Ok(self.snapshot(tab));
+        }
+        let fencing = self.seq.get(&tab).copied().unwrap_or(0).saturating_add(1).max(1);
+        self.seq.insert(tab, fencing);
+        self.active.insert(tab, Lease { owner: owner.to_string(), fencing, ttl, expires_at: now + ttl });
+        Ok(self.snapshot(tab))
+    }
+
+    /// Resets the expiry of `owner`'s live lease on `tab` (to `ttl`, or the stored ttl when None). Never
+    /// re-acquires: a free or expired lease is an error.
+    pub fn renew(&mut self, tab: i64, owner: &str, ttl: Option<Duration>, now: Instant) -> Result<LeaseView, String> {
+        let Some(holder) = self.live(tab, now) else {
+            return Err(format!("Tab {tab} has no live lease to renew; acquire it again with lease acquire."));
+        };
+        if holder.owner != owner {
+            return Err(format!("Tab {tab} is leased by {} (fencing {}); only {} can renew it.", holder.owner, holder.fencing, holder.owner));
+        }
+        let ttl = ttl.unwrap_or(holder.ttl);
+        let lease = self.active.get_mut(&tab).expect("the live lease is there");
+        lease.ttl = ttl;
+        lease.expires_at = now + ttl;
+        Ok(self.snapshot(tab))
+    }
+
+    /// Releases `owner`'s live lease on `tab`. With no live lease it succeeds (idempotent), whoever asks.
+    pub fn release(&mut self, tab: i64, owner: &str, now: Instant) -> Result<LeaseView, String> {
+        if let Some(holder) = self.live(tab, now) {
+            if holder.owner != owner {
+                return Err(format!("Tab {tab} is leased by {} (fencing {}); only {} can release it.", holder.owner, holder.fencing, holder.owner));
+            }
+            self.active.remove(&tab);
+        }
+        Ok(self.snapshot(tab))
+    }
+
+    /// The lease on `tab` at `now`, after purging an expired one.
+    pub fn status(&mut self, tab: i64, now: Instant) -> LeaseView {
+        self.live(tab, now);
+        self.snapshot(tab)
+    }
+
+    /// Every live lease at `now`, sorted by tab.
+    pub fn list(&mut self, now: Instant) -> Vec<LeaseView> {
+        self.sweep(now);
+        let mut tabs: Vec<i64> = self.active.keys().copied().collect();
+        tabs.sort_unstable();
+        tabs.iter().map(|&tab| self.snapshot(tab)).collect()
+    }
+
+    /// Drops every lease expired at `now`; returns how many.
+    pub fn sweep(&mut self, now: Instant) -> usize {
+        let before = self.active.len();
+        self.active.retain(|_, lease| lease.expires_at > now);
+        before - self.active.len()
+    }
+
+    /// Forgets `tab`'s active lease (the tab went away); its fencing number is kept.
+    pub fn purge_tab(&mut self, tab: i64) {
+        self.active.remove(&tab);
+    }
+}
+
 pub struct State {
     pub links: Vec<Arc<Link>>,
     /// Browsers driven directly (WebDriver BiDi), connected ones only.
@@ -497,12 +639,16 @@ pub struct State {
     pub calls: CallTracker,
     /// One handoff per tab.
     pub handoffs: HashMap<i64, Handoff>,
+    /// One writer per tab: the leases workers hold.
+    pub leases: Leases,
     /// Tabs of a browser that disconnected, by target id, until it reconnects.
     pub reconnect_owners: HashMap<String, KnownOwner>,
     /// Agent tabs from the registry of the relay before this one, by target id, until their browser announces them.
     pub restorable: HashMap<String, PersistedTab>,
     pub gone: VecDeque<GoneTab>,
     pub tombstones: HashMap<String, String>,
+    /// Raptor id → the hunt/imprint that spawned it (real provenance for the vault audit).
+    pub raptor_provenance: HashMap<String, RaptorProvenance>,
     pub handshake: HandshakeStats,
     pub presented: HashMap<i64, Presented>,
     pub last_activity: Instant,
@@ -614,9 +760,7 @@ impl State {
         self.restorable.retain(|_, held| held.browser_key != browser_key || keep_tabs.contains(&held.tab));
         let tabs = &self.tabs;
         let reconnect_owners = &self.reconnect_owners;
-        self.ids.drop_stale_seeded(browser_key, |tab| {
-            tabs.contains_key(&tab) || keep_tabs.contains(&tab) || reconnect_owners.values().any(|k| k.tab == tab)
-        });
+        self.ids.drop_stale_seeded(browser_key, |tab| tabs.contains_key(&tab) || keep_tabs.contains(&tab) || reconnect_owners.values().any(|k| k.tab == tab));
     }
 
     /// Releases a single pre-seeded id mapping (and any `restorable` entry) for a tab that failed inventory setup.
@@ -913,10 +1057,12 @@ impl Relay {
                 tabs: HashMap::new(),
                 calls: CallTracker::default(),
                 handoffs: HashMap::new(),
+                leases: Leases::default(),
                 reconnect_owners: HashMap::new(),
                 restorable: HashMap::new(),
                 gone: VecDeque::new(),
                 tombstones: HashMap::new(),
+                raptor_provenance: HashMap::new(),
                 handshake: HandshakeStats::default(),
                 presented: HashMap::new(),
                 last_activity: Instant::now(),
@@ -990,9 +1136,10 @@ impl Relay {
         params["tabId"] = local.into();
         let result = self.ext_link_raw(&link, method, params, None).await;
         if let Err(RpcError::Remote(message)) = &result
-            && missing_tab(message) {
-                self.me().forget_missing_tab(tab, method);
-            }
+            && missing_tab(message)
+        {
+            self.me().forget_missing_tab(tab, method);
+        }
         result
     }
 
@@ -1046,9 +1193,10 @@ impl Relay {
             Err(RpcError::Remote(message)) if message.starts_with(NAVIGATE_DETACHED) => {
                 let url = message[NAVIGATE_DETACHED.len()..].to_string();
                 if !url.is_empty()
-                    && let Some(entry) = self.st().tabs.get_mut(&tab) {
-                        entry.url = url.clone();
-                    }
+                    && let Some(entry) = self.st().tabs.get_mut(&tab)
+                {
+                    entry.url = url.clone();
+                }
                 return Err(RpcError::Remote(navigate_detached_message(&url)));
             }
             Err(RpcError::Remote(message))

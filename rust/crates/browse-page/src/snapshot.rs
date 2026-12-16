@@ -352,20 +352,22 @@ enum Query {
 }
 
 fn parse_query(query: &str) -> Result<Query> {
-    if query.len() > 2 && query.starts_with('/')
+    if query.len() > 2
+        && query.starts_with('/')
         && let Some(end) = query.rfind('/')
-            && end > 0 {
-                let pattern = &query[1..end];
-                let flags = &query[end + 1..];
-                if flags.chars().all(|c| "gimsuy".contains(c)) {
-                    let mut prefix = String::new();
-                    if flags.contains('i') {
-                        prefix.push_str("(?i)");
-                    }
-                    let regex = regex_lite::Regex::new(&format!("{prefix}{pattern}")).map_err(|e| anyhow!("Invalid find pattern {query}: {e}"))?;
-                    return Ok(Query::Regex(regex, query.to_string()));
-                }
+        && end > 0
+    {
+        let pattern = &query[1..end];
+        let flags = &query[end + 1..];
+        if flags.chars().all(|c| "gimsuy".contains(c)) {
+            let mut prefix = String::new();
+            if flags.contains('i') {
+                prefix.push_str("(?i)");
             }
+            let regex = regex_lite::Regex::new(&format!("{prefix}{pattern}")).map_err(|e| anyhow!("Invalid find pattern {query}: {e}"))?;
+            return Ok(Query::Regex(regex, query.to_string()));
+        }
+    }
     Ok(Query::Text(query.to_string()))
 }
 
@@ -391,7 +393,9 @@ fn find_some_lines(lines: &[String], query: &str, context: Option<i64>, max_matc
     if matches.is_empty() {
         let shown = match &parsed {
             // A | in plain text is literal, so "a|b" looks for that exact text.
-            Query::Text(text) if text.contains('|') && !text.contains(" | ") => format!("{} (literal text; wrap it in /.../i for a regex)", serde_json::to_string(text).unwrap()),
+            Query::Text(text) if text.contains('|') && !text.contains(" | ") => {
+                format!("{} (literal text; wrap it in /.../i for a regex)", serde_json::to_string(text).unwrap())
+            }
             Query::Text(text) => serde_json::to_string(text).unwrap(),
             Query::Regex(_, source) => source.clone(),
         };
@@ -555,7 +559,13 @@ async fn capture_frames<'a>(
             Err(error) => {
                 frames.insert(
                     index,
-                    FrameNode { frame: Some(child), capture: Capture::default(), children: HashMap::new(), note: Some(format!("content not captured ({})", frame_failure_note(&error.to_string()))), generation },
+                    FrameNode {
+                        frame: Some(child),
+                        capture: Capture::default(),
+                        children: HashMap::new(),
+                        note: Some(format!("content not captured ({})", frame_failure_note(&error.to_string()))),
+                        generation,
+                    },
                 );
             }
         }
@@ -580,7 +590,15 @@ async fn resolve_scope(page: &Arc<TabPage>, tab_state: &PageTab, options: &Optio
     let main = page.main_frame();
     let main_generation = page.frame(&main).map(|f| f.generation).unwrap_or(0);
     let Some(within) = options.within.as_ref().map(|w| w.trim().to_string()).filter(|w| !w.is_empty()) else {
-        return Ok(Scope { frame: main, follows_main: true, settings_root: None, report_fallback: false, signature: json!({ "kind": "page" }), owner_generation: main_generation, ref_root: None });
+        return Ok(Scope {
+            frame: main,
+            follows_main: true,
+            settings_root: None,
+            report_fallback: false,
+            signature: json!({ "kind": "page" }),
+            owner_generation: main_generation,
+            ref_root: None,
+        });
     };
     if target::is_compact_ref(&within) {
         let id = within.strip_prefix('@').unwrap_or(&within).to_string();
@@ -618,7 +636,15 @@ async fn resolve_scope(page: &Arc<TabPage>, tab_state: &PageTab, options: &Optio
         let generation = page.frame(&frame).map(|f| f.generation).unwrap_or(0);
         let rest = rest.trim().to_string();
         let root = if rest.is_empty() || rest == "html" || rest == "body" { None } else { Some((target::normalize_selector(&rest), None, None)) };
-        return Ok(Scope { report_fallback: root.is_some(), settings_root: root, frame, follows_main: false, signature: json!({ "kind": "selector", "selector": within }), owner_generation: generation, ref_root: None });
+        return Ok(Scope {
+            report_fallback: root.is_some(),
+            settings_root: root,
+            frame,
+            follows_main: false,
+            signature: json!({ "kind": "selector", "selector": within }),
+            owner_generation: generation,
+            ref_root: None,
+        });
     }
     Ok(Scope {
         frame: main,
@@ -659,10 +685,17 @@ async fn capture_main(
                     unrooted.root_role = None;
                     unrooted.root_name = None;
                     let value = page
-                        .call_value(&frame, "captureRef", vec![v(id), v(checked_role), v(checked_name), v(selector), v(unrooted.to_json())], selector.contains(" >> "))
+                        .call_value(
+                            &frame,
+                            "captureRef",
+                            vec![v(id), v(checked_role), v(checked_name), v(selector), v(unrooted.to_json())],
+                            selector.contains(" >> "),
+                        )
                         .await?;
                     match value["refStatus"].as_str() {
-                        Some(status) if status.starts_with("multiple:") => bail!("within {id} now matches several elements; call snapshot again for fresh refs"),
+                        Some(status) if status.starts_with("multiple:") => {
+                            bail!("within {id} now matches several elements; call snapshot again for fresh refs")
+                        }
                         Some("hidden") => bail!("within {id}: the element is hidden"),
                         Some(_) => bail!("within {id} no longer matches an element (the page removed or re-rendered it); call snapshot again"),
                         None => value,
@@ -694,7 +727,10 @@ async fn capture_main(
             }
             Err(error) => {
                 let message = error.to_string();
-                if settings.root_selector.is_some() && scope.report_fallback && (message.contains("not a valid selector") || message.contains("querySelectorAll")) {
+                if settings.root_selector.is_some()
+                    && scope.report_fallback
+                    && (message.contains("not a valid selector") || message.contains("querySelectorAll"))
+                {
                     // A Playwright selector rather than CSS: resolve it with the injected script and capture from it.
                     let selector = target::normalize_selector(settings.root_selector.as_deref().unwrap());
                     let mut unrooted = settings.clone();
@@ -706,7 +742,10 @@ async fn capture_main(
                     *captured_frame.lock().unwrap() = frame;
                     return serde_json::from_value::<Capture>(value).map_err(|e| anyhow!("unexpected capture result: {e}"));
                 }
-                if (is_stale(&error) || message.contains("navigated or re-rendered") || message.contains(INTERRUPTED_COMMAND)) && !diff && Instant::now() + RETRY_DELAY < deadline {
+                if (is_stale(&error) || message.contains("navigated or re-rendered") || message.contains(INTERRUPTED_COMMAND))
+                    && !diff
+                    && Instant::now() + RETRY_DELAY < deadline
+                {
                     let _ = with_deadline(deadline, page.refresh_frames()).await;
                     // A frame that stays gone isn't coming back: say so instead of retrying until the deadline.
                     let next = if scope.follows_main { page.main_frame() } else { scope.frame.clone() };
@@ -782,13 +821,17 @@ pub async fn snapshot(page: &Arc<TabPage>, tab_state: &PageTab, options: &Option
             match refs.baseline.as_ref() {
                 None => bail!("snapshot with diff: true needs an earlier snapshot of this page to compare with; call snapshot without diff first"),
                 Some(previous) if previous.tab != page.tab() => {
-                    bail!("snapshot with diff: true compares with the previous snapshot, which was of another tab; call snapshot without diff on this tab first")
+                    bail!(
+                        "snapshot with diff: true compares with the previous snapshot, which was of another tab; call snapshot without diff on this tab first"
+                    )
                 }
                 Some(previous) if previous.document != document => {
                     bail!("The page loaded a new document since the previous snapshot, so there is nothing to diff against; call snapshot without diff")
                 }
                 Some(previous) if previous.signature != signature => {
-                    bail!("snapshot with diff: true must use the same snapshot options (within, interactive, depth, maxItems, frames, compact) as the previous snapshot")
+                    bail!(
+                        "snapshot with diff: true must use the same snapshot options (within, interactive, depth, maxItems, frames, compact) as the previous snapshot"
+                    )
                 }
                 _ => {}
             }
@@ -799,10 +842,7 @@ pub async fn snapshot(page: &Arc<TabPage>, tab_state: &PageTab, options: &Option
         capture_main(page, &scope, &captured_frame, &settings, deadline, true, true).await?
     } else {
         let probe = settle::PageProbe { page, frame: (!scope.follows_main).then_some(scope.frame.as_str()) };
-        settle::settled(&probe, settle::legacy_env(), deadline, |first| {
-            capture_main(page, &scope, &captured_frame, &settings, deadline, false, first)
-        })
-        .await?
+        settle::settled(&probe, settle::legacy_env(), deadline, |first| capture_main(page, &scope, &captured_frame, &settings, deadline, false, first)).await?
     };
     scope.frame = captured_frame.into_inner().unwrap();
     let main_frame = page.main_frame();
@@ -831,7 +871,7 @@ pub async fn snapshot(page: &Arc<TabPage>, tab_state: &PageTab, options: &Option
         let (main_limit, child_limit) = if find.is_some() { (MAX_FIND_CANDIDATES, MAX_FIND_CANDIDATES_CHILD) } else { (max_items, max_items) };
         let mut omitted = 0usize;
 
-        #[allow(clippy::too_many_arguments)]
+        #[expect(clippy::too_many_arguments, reason = "recursive emitter state passed explicitly")]
         fn emit(
             node: &FrameNode,
             indent: usize,
@@ -895,7 +935,10 @@ pub async fn snapshot(page: &Arc<TabPage>, tab_state: &PageTab, options: &Option
             entries.push(RenderedEntry { prefix: frame_skip_note(budget.skipped_items, "maxItems reached"), ..Default::default() });
         }
         if budget.skipped_budget > 0 {
-            entries.push(RenderedEntry { prefix: frame_skip_note(budget.skipped_budget, &format!("{MAX_FRAMES} iframes at most per snapshot")), ..Default::default() });
+            entries.push(RenderedEntry {
+                prefix: frame_skip_note(budget.skipped_budget, &format!("{MAX_FRAMES} iframes at most per snapshot")),
+                ..Default::default()
+            });
         }
         if budget.skipped_deadline > 0 {
             entries.push(RenderedEntry { prefix: frame_skip_note(budget.skipped_deadline, "snapshot deadline reached"), ..Default::default() });
@@ -1125,7 +1168,8 @@ fn aria_frame<'a>(
         let snapshot = with_deadline(deadline, page.call_value(frame, "ariaSnapshot", args, true)).await?;
         let mut json = snapshot["json"].clone();
         let depths = snapshot["iframeDepths"].as_object().cloned().unwrap_or_default();
-        let iframe_refs: Vec<String> = snapshot["iframeRefs"].as_array().map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default();
+        let iframe_refs: Vec<String> =
+            snapshot["iframeRefs"].as_array().map(|a| a.iter().filter_map(|r| r.as_str().map(str::to_string)).collect()).unwrap_or_default();
         let shown: Vec<&String> = iframe_refs.iter().filter(|r| depths.contains_key(*r)).collect();
         let mut children: HashMap<String, Value> = HashMap::new();
         for (index, reference) in shown.iter().enumerate() {
@@ -1196,7 +1240,8 @@ fn aria_frame<'a>(
 /// and a note under frames whose content is missing.
 fn label_iframes(yaml: &str, labels: &HashMap<String, (String, String, Option<String>)>) -> String {
     static PATTERN: std::sync::OnceLock<regex_lite::Regex> = std::sync::OnceLock::new();
-    let pattern = PATTERN.get_or_init(|| regex_lite::Regex::new(r#"^(\s*)- iframe(?: "(?:[^"\\]|\\.)*")?((?: \[[^\]]*\])*) \[ref=((?:f\d+)?e\d+)\](:?)$"#).unwrap());
+    let pattern =
+        PATTERN.get_or_init(|| regex_lite::Regex::new(r#"^(\s*)- iframe(?: "(?:[^"\\]|\\.)*")?((?: \[[^\]]*\])*) \[ref=((?:f\d+)?e\d+)\](:?)$"#).unwrap());
     let mut out = Vec::new();
     for line in yaml.lines() {
         let Some(caps) = pattern.captures(line) else {
@@ -1225,9 +1270,10 @@ fn merge_iframes(node: &mut Value, children: &HashMap<String, Value>) {
             if object.get("role").and_then(Value::as_str) == Some("iframe") {
                 if let Some(reference) = object.get("ref").and_then(Value::as_str)
                     && let Some(child) = children.get(reference)
-                        && child.as_array().map(|a| !a.is_empty()).unwrap_or(false) {
-                            object.insert("children".into(), child.clone());
-                        }
+                    && child.as_array().map(|a| !a.is_empty()).unwrap_or(false)
+                {
+                    object.insert("children".into(), child.clone());
+                }
                 return;
             }
             if let Some(items) = object.get_mut("children") {
@@ -1271,7 +1317,8 @@ mod tests {
         .unwrap();
         let rendered = render_capture(&capture);
         assert_eq!(rendered.entries[0].prefix, "- list \"Items\"");
-        let unnamed: Capture = serde_json::from_value(json!({ "entries": [{ "depth": 0, "role": "link", "name": "link", "unnamed": true, "priority": 1 }] })).unwrap();
+        let unnamed: Capture =
+            serde_json::from_value(json!({ "entries": [{ "depth": 0, "role": "link", "name": "link", "unnamed": true, "priority": 1 }] })).unwrap();
         assert_eq!(render_capture(&unnamed).entries[0].prefix, "- link");
         assert_eq!(rendered.entries[1].prefix, "  - link \"One \\\"1\\\"\"");
         assert_eq!(rendered.entries[1].role.as_deref(), Some("link"));
@@ -1329,14 +1376,18 @@ mod tests {
 
     #[test]
     fn find_shows_the_first_max_items_matches_with_all_their_context() {
-        let lines: Vec<String> = (0..12).map(|i| format!("{}- {} \"Item {i}\" [ref=e{i}]", "  ".repeat(i % 2), if i % 4 == 3 { "button" } else { "text" })).collect();
+        let lines: Vec<String> =
+            (0..12).map(|i| format!("{}- {} \"Item {i}\" [ref=e{i}]", "  ".repeat(i % 2), if i % 4 == 3 { "button" } else { "text" })).collect();
         // The matches come first: context never takes a match's place, however small maxItems is.
         let (found, shown) = find_some_lines(&lines, "/button/", Some(2), Some(1)).unwrap();
         assert_eq!(shown.into_iter().collect::<Vec<_>>(), vec![1, 2, 3, 4, 5]);
         assert!(found.starts_with("3 matching snapshot lines, the first 1 shown (maxItems);"), "{found}");
         assert!(found.contains("  - button \"Item 3\" [ref=e3]"), "{found}");
         let (found, _) = find_some_lines(&lines, "/button/", Some(0), Some(3)).unwrap();
-        assert_eq!(found, "3 matching snapshot lines:\n...\n  - button \"Item 3\" [ref=e3]\n...\n  - button \"Item 7\" [ref=e7]\n...\n  - button \"Item 11\" [ref=e11]");
+        assert_eq!(
+            found,
+            "3 matching snapshot lines:\n...\n  - button \"Item 3\" [ref=e3]\n...\n  - button \"Item 7\" [ref=e7]\n...\n  - button \"Item 11\" [ref=e11]"
+        );
         // Matched on the line as it renders: indentation and refs included.
         assert!(find_lines(&lines, "/^  - button/", Some(0)).unwrap().starts_with("3 matching snapshot lines:"));
         assert_eq!(find_lines(&lines, "ref=e1]", Some(0)).unwrap(), "1 matching snapshot line:\n...\n  - text \"Item 1\" [ref=e1]");
@@ -1355,7 +1406,10 @@ mod tests {
     #[test]
     fn plain_find_text_with_a_bar_suggests_a_regex() {
         let lines: Vec<String> = ["- table", "  - row \"Team | Wins\""].iter().map(|s| s.to_string()).collect();
-        assert_eq!(find_lines(&lines, "Color|Red|Price", None).unwrap(), "No snapshot lines matched \"Color|Red|Price\" (literal text; wrap it in /.../i for a regex).");
+        assert_eq!(
+            find_lines(&lines, "Color|Red|Price", None).unwrap(),
+            "No snapshot lines matched \"Color|Red|Price\" (literal text; wrap it in /.../i for a regex)."
+        );
         assert!(find_lines(&lines, "Team | Wins", None).unwrap().starts_with("1 matching snapshot line:"));
         assert_eq!(find_lines(&lines, "Team | Losses", None).unwrap(), "No snapshot lines matched \"Team | Losses\".");
     }

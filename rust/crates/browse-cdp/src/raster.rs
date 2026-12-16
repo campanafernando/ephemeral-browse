@@ -9,7 +9,6 @@
 use browse_core::image::{Rgba, decode_png, encode_png, image_size, resample};
 use std::time::Duration;
 
-use base64::Engine;
 use browse_core::{DriverError, DriverResult, Image, ImageFormat, Screenshot, ScreenshotArea, TabDriver};
 use serde_json::{Value, json};
 
@@ -39,10 +38,7 @@ impl OnScreen {
     /// viewport and one image pixel is one device pixel. `image` is the capture's size.
     pub fn is_whole(&self, image: (u32, u32)) -> bool {
         let (x, y, width, height) = self.region;
-        let covers = x.abs() < 1.0
-            && y.abs() < 1.0
-            && (width - self.viewport.0).abs() < 1.0
-            && (height - self.viewport.1).abs() < 1.0;
+        let covers = x.abs() < 1.0 && y.abs() < 1.0 && (width - self.viewport.0).abs() < 1.0 && (height - self.viewport.1).abs() < 1.0;
         covers && (self.scale - 1.0).abs() < 1e-3 && image == self.expected_whole()
     }
 
@@ -118,11 +114,7 @@ pub(crate) fn cut(png: Vec<u8>, shot: &OnScreen, format: ImageFormat, quality: O
     match format {
         ImageFormat::Png => Ok(Image { bytes: encode_png(&region)?, format, note: None }),
         ImageFormat::Jpeg => Ok(Image { bytes: encode_jpeg(&region, quality.unwrap_or(80))?, format, note: None }),
-        ImageFormat::Webp => Ok(Image {
-            bytes: encode_png(&region)?,
-            format: ImageFormat::Png,
-            note: Some("returned as PNG (asked for webp)".into()),
-        }),
+        ImageFormat::Webp => Ok(Image { bytes: encode_png(&region)?, format: ImageFormat::Png, note: Some("returned as PNG (asked for webp)".into()) }),
     }
 }
 
@@ -130,13 +122,7 @@ const TILE_SIDE: f64 = 4_096.0;
 const MAX_TILED_PIXELS: u64 = 16 * 1024 * 1024;
 
 impl CdpTabDriver {
-    async fn capture_raw(
-        &self,
-        format: ImageFormat,
-        quality: Option<i64>,
-        clip: Option<(f64, f64, f64, f64, f64)>,
-        beyond: bool,
-    ) -> DriverResult<Vec<u8>> {
+    async fn capture_raw(&self, format: ImageFormat, quality: Option<i64>, clip: Option<(f64, f64, f64, f64, f64)>, beyond: bool) -> DriverResult<Vec<u8>> {
         let mut params = json!({
             "format": format.name(),
             "captureBeyondViewport": beyond,
@@ -182,18 +168,12 @@ impl CdpTabDriver {
             res = self.shared.cdp.send("Page.captureScreenshot", params, None) => res.map_err(map_cdp_error)?,
             _ = nudges => unreachable!(),
         };
-        let data = result
-            .get("data")
-            .and_then(Value::as_str)
-            .ok_or_else(|| DriverError::Protocol("Chrome returned no image".into()))?
-            .to_string();
-        tokio::task::spawn_blocking(move || {
-            base64::engine::general_purpose::STANDARD
-                .decode(&data)
-                .map_err(|error| DriverError::Protocol(format!("invalid screenshot image data: {error}")))
-        })
-        .await
-        .map_err(|error| DriverError::Protocol(format!("screenshot decode task failed: {error}")))?
+        let data = result.get("data").and_then(Value::as_str).ok_or_else(|| DriverError::Protocol("Chrome returned no image".into()))?.to_string();
+        // Large captures decode on the blocking pool (the shared threshold policy in `screencast`); a small
+        // viewport JPEG decodes inline. Nudge probes are tiny and stay inline under the same rule.
+        crate::screencast::decode_base64_payload(data, &self.shared.stats)
+            .await
+            .map_err(|error| DriverError::Protocol(format!("invalid screenshot image data: {error}")))
     }
 
     async fn capture_tiled(&self, x: f64, y: f64, width: f64, height: f64, scale: f64) -> DriverResult<Vec<u8>> {
@@ -214,9 +194,7 @@ impl CdpTabDriver {
             let top = (y + offset).round();
             let tw = width.round().max(1.0);
             let th = part.round().max(1.0);
-            let png_bytes = self
-                .capture_raw(ImageFormat::Png, None, Some((left, top, tw, th, scale)), true)
-                .await?;
+            let png_bytes = self.capture_raw(ImageFormat::Png, None, Some((left, top, tw, th, scale)), true).await?;
             raw_tiles.push(png_bytes);
             offset += part;
         }
@@ -240,10 +218,7 @@ impl CdpTabDriver {
     pub(crate) async fn take_screenshot(&self, shot: Screenshot) -> DriverResult<Image> {
         let (clip, beyond) = match shot.area {
             ScreenshotArea::Viewport => (None, false),
-            ScreenshotArea::Clip { rect, beyond_viewport } => (
-                Some((rect.x, rect.y, rect.width, rect.height, shot.scale)),
-                beyond_viewport,
-            ),
+            ScreenshotArea::Clip { rect, beyond_viewport } => (Some((rect.x, rect.y, rect.width, rect.height, shot.scale)), beyond_viewport),
         };
         if let Some((x, y, width, height, scale)) = clip
             && !beyond
@@ -285,8 +260,7 @@ impl CdpTabDriver {
                         "Chrome couldn't capture this screenshot ({message}; in tiles: {error}). Capture a clip or an element instead."
                     ))
                 })?;
-                let note = (shot.format != ImageFormat::Png)
-                    .then(|| format!("taken in tiles and returned as PNG (asked for {})", shot.format.name()));
+                let note = (shot.format != ImageFormat::Png).then(|| format!("taken in tiles and returned as PNG (asked for {})", shot.format.name()));
                 Ok(Image { bytes: stitched, format: ImageFormat::Png, note })
             }
             Err(error) => Err(error),

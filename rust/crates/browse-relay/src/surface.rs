@@ -10,7 +10,7 @@ const INSTRUCTIONS: &str = include_str!("instructions.md");
 const EXECUTE_INSTRUCTIONS: &str = include_str!("instructions-execute.md");
 const EXECUTE: &str = "execute";
 /// What clients without a code mode see: `execute` for the browser work, and the tools to look around and clean up.
-const EXECUTE_SURFACE: &[&str] = &[EXECUTE, "status", "tabs", "job_status", "job_cancel"];
+const EXECUTE_SURFACE: &[&str] = &[EXECUTE, "status", "tabs", "lease", "job_status", "job_cancel"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Surface {
@@ -94,17 +94,17 @@ mod tests {
         assert_eq!(choose(None, None, ""), Surface::Execute);
         assert_eq!(choose(Some("all"), None, "opencode"), Surface::All);
         assert_eq!(choose(Some("EXECUTE"), None, "opencode"), Surface::Execute);
-        let all = || ["status", "tabs", "navigate", "click", "execute", "settings"].map(spec).to_vec();
+        let all = || ["status", "tabs", "lease", "navigate", "click", "execute", "settings"].map(spec).to_vec();
         let names = |list: Vec<ToolSpec>| list.into_iter().map(|s| s.name).collect::<Vec<_>>();
         if std::env::var_os("OPENCODE_BROWSER_TOOLS").is_none() {
-            assert_eq!(names(tools(Some("opencode"), None, all())), ["status", "tabs", "navigate", "click", "settings"]);
-            assert_eq!(names(tools(Some("claude-code"), None, all())), ["execute", "status", "tabs"]);
-            assert_eq!(names(tools(Some("codex"), Some("plain"), all())), ["status", "tabs", "navigate", "click", "settings"]);
+            assert_eq!(names(tools(Some("opencode"), None, all())), ["status", "tabs", "lease", "navigate", "click", "settings"]);
+            assert_eq!(names(tools(Some("claude-code"), None, all())), ["execute", "status", "tabs", "lease"]);
+            assert_eq!(names(tools(Some("codex"), Some("plain"), all())), ["status", "tabs", "lease", "navigate", "click", "settings"]);
             assert!(instructions("opencode", None).contains("navigate"));
             assert!(instructions("cursor", None).contains("execute"));
             assert!(instructions("cursor", Some("plain")).contains("navigate"));
         }
-        assert_eq!(names(tools(None, None, all())).len(), 6, "the CLI sees every tool");
+        assert_eq!(names(tools(None, None, all())).len(), 7, "the CLI sees every tool");
     }
 
     #[test]

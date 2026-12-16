@@ -13,7 +13,7 @@ use crate::relay_api;
 pub enum Probe {
     Running(Value),
     Absent,
-    /// Something answered that isn't a browse relay.
+    /// Something answered that isn't a rowser relay.
     Foreign(String),
 }
 
@@ -27,7 +27,7 @@ pub(crate) enum Answer {
 fn answer(status: u16, body: &[u8]) -> Answer {
     match serde_json::from_slice::<Value>(body) {
         Ok(version) if status == 200 && browse_relay::protocol::is_browse_version(&version) => Answer::Browse(version),
-        // A browse relay still starting answers 503 with this code; any other 503 is another program holding the port.
+        // A rowser relay still starting answers 503 with this code; any other 503 is another program holding the port.
         Ok(version) if status == 503 && version["code"].as_str() == Some("relay-starting") => Answer::Starting,
         _ => Answer::Other,
     }
@@ -61,7 +61,7 @@ pub fn probe_at(endpoint: &str) -> Probe {
         Ok(Answer::Browse(version)) => Probe::Running(version),
         Ok(Answer::Starting) => Probe::Absent,
         Ok(Answer::Other) => Probe::Foreign(format!(
-            "port {} is in use by another program, so the browse relay can't start there. Stop that program, or pick another port for browse with OPENCODE_BROWSER_PORT (set it where your agent starts, then restart the agent)",
+            "port {} is in use by another program, so the rowser relay can't start there. Stop that program, or pick another port for rowser with OPENCODE_BROWSER_PORT (set it where your agent starts, then restart the agent)",
             endpoint.rsplit(':').next().unwrap_or("")
         )),
     }
@@ -71,7 +71,7 @@ pub fn probe_at(endpoint: &str) -> Probe {
 pub fn ensure() -> anyhow::Result<Value> {
     let (endpoint, found) = probe_endpoint();
     match found {
-        // A relay of the TypeScript browse can't serve this build: hand over to this one.
+        // A relay of the TypeScript rowser can't serve this build: hand over to this one.
         Probe::Running(version) if crate::legacy::is_legacy(&version) => crate::legacy::stop(&endpoint, &version, false)?,
         Probe::Running(version) => return Ok(version),
         // Another program's server on the default port: a relay that may choose its port takes a free fallback one.
@@ -87,7 +87,7 @@ pub fn ensure() -> anyhow::Result<Value> {
         match probe() {
             Probe::Running(version) => return Ok(version),
             Probe::Foreign(message) if Instant::now() > deadline => bail!(message),
-            _ if Instant::now() > deadline => bail!("browse relay did not start at {}", relay_api::endpoint()),
+            _ if Instant::now() > deadline => bail!("rowser relay did not start at {}", relay_api::endpoint()),
             _ => std::thread::sleep(Duration::from_millis(50)),
         }
     }
@@ -118,15 +118,15 @@ pub fn stop() -> anyhow::Result<bool> {
     let paths = relay_api::paths();
     let configured = browse_relay::port::configured_port();
     // The relay removes relay.json after its final tab write and shutdown log (serve.rs). While it still names this
-    // instance, the files it writes as it exits may still come, so uninstall can't delete browse's folders yet.
+    // instance, the files it writes as it exits may still come, so uninstall can't delete Rowser's folders yet.
     let recorded = browse_relay::port::read_relay_state(&paths, configured).is_some_and(|state| state.instance_id == instance);
     let auth = format!("Bearer {}", relay_api::token().unwrap_or_default());
     match http::request(&endpoint, "POST", "/shutdown", &[("Authorization", auth.as_str())], Some(b"{}"), Some(Duration::from_secs(10))) {
         Ok(response) if (200..300).contains(&response.status) => {}
         // It stopped before answering: wait for it to finish with its files below.
         Err(http::Error::Unreachable(_)) => {}
-        Ok(response) => bail!("the browse relay didn't stop: {}", String::from_utf8_lossy(&response.body).trim()),
-        Err(error) => bail!("the browse relay didn't stop: {error}"),
+        Ok(response) => bail!("the rowser relay didn't stop: {}", String::from_utf8_lossy(&response.body).trim()),
+        Err(error) => bail!("the rowser relay didn't stop: {error}"),
     }
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
@@ -141,7 +141,7 @@ pub fn stop() -> anyhow::Result<bool> {
             return Ok(true);
         }
         if Instant::now() > deadline {
-            bail!("the browse relay accepted the shutdown but is still running");
+            bail!("the rowser relay accepted the shutdown but is still running");
         }
         std::thread::sleep(Duration::from_millis(100));
     }
@@ -158,21 +158,55 @@ pub fn restart() -> anyhow::Result<bool> {
 
 /// This executable's path, even after an update replaced the file it was started from.
 pub fn current_exe() -> anyhow::Result<std::path::PathBuf> {
-    let exe = std::env::current_exe().context("can't locate the browse executable")?;
+    let exe = std::env::current_exe().context("can't locate the rowser executable")?;
     let text = exe.to_string_lossy();
     Ok(text.strip_suffix(" (deleted)").map(Into::into).unwrap_or(exe))
 }
 
 const ENV_NAMES: &[&str] = &[
-    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "TMPDIR", "TEMP", "TMP", "LANG", "LANGUAGE", "TZ", "XDG_DATA_HOME",
-    "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_BIN_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS",
-    "DISPLAY", "WAYLAND_DISPLAY",
-    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "SYSTEMROOT", "SYSTEMDRIVE",
-    "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
-    "PROGRAMFILES(X86)", "HOMEDRIVE", "HOMEPATH", "USERNAME",
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "LANG",
+    "LANGUAGE",
+    "TZ",
+    "XDG_DATA_HOME",
+    "XDG_CONFIG_HOME",
+    "XDG_STATE_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_BIN_HOME",
+    "XDG_RUNTIME_DIR",
+    "DBUS_SESSION_BUS_ADDRESS",
+    "DISPLAY",
+    "WAYLAND_DISPLAY",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "ALL_PROXY",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "USERNAME",
 ];
 
-/// Starts `browse serve` detached from this install's executable: for a global install, the binary the launcher runs
+/// Starts `rowser serve` detached from this install's executable: for a global install, the binary the launcher runs
 /// now, which an update may have moved to another platform package.
 pub fn start() -> anyhow::Result<()> {
     match crate::update::install().executable() {
@@ -181,24 +215,37 @@ pub fn start() -> anyhow::Result<()> {
     }
 }
 
+/// The explicit profile flag a spawned relay needs when its executable name alone would resolve differently
+/// from this process's effective profile (a legacy alias symlink, `--profile`, or env override mismatch).
+fn relay_profile_flag(executable: &std::path::Path) -> Option<&'static str> {
+    let profile = browse_relay::rowse::profile();
+    let name = executable.file_name().and_then(|name| name.to_str());
+    let inherited = browse_relay::rowse::profile_for_binary(name);
+    (profile != inherited).then_some(profile.name())
+}
+
 /// Starts `<executable> serve` detached, with only the environment it needs (never the agent's API keys).
 pub fn start_from(executable: &std::path::Path) -> anyhow::Result<()> {
+    let profile_flag = relay_profile_flag(executable);
     #[cfg(target_os = "linux")]
     if let Some(systemd_run) = systemd_run()
-        && let Some(child) = start_in_scope(&systemd_run, executable)
+        && let Some(child) = start_in_scope(&systemd_run, executable, profile_flag)
     {
         reap(child);
         return Ok(());
     }
     let mut command = relay_command(executable);
     command.arg("serve");
+    if let Some(profile) = profile_flag {
+        command.args(["--profile", profile]);
+    }
     detach(&mut command);
-    let child = spawn(&mut command).context("failed to start the browse relay")?;
+    let child = spawn(&mut command).context("failed to start the rowser relay")?;
     reap(child);
     Ok(())
 }
 
-/// Reaps a detached relay child when it eventually exits, so a long-lived caller (`browse mcp`) doesn't leave a
+/// Reaps a detached relay child when it eventually exits, so a long-lived caller (`rowser mcp`) doesn't leave a
 /// zombie process that `kill(pid, 0)` would still count as alive.
 fn reap(mut child: std::process::Child) {
     let _ = std::thread::Builder::new().name("relay-reap".into()).spawn(move || {
@@ -215,7 +262,12 @@ fn relay_command(program: &std::path::Path) -> Command {
         let upper = name.to_string_lossy().to_uppercase();
         // The package managers' own settings, for a global install's updates.
         let npm = ["NPM_CONFIG_", "BUN_", "PNPM_", "YARN_", "VOLTA_", "COREPACK_"].iter().any(|p| upper.starts_with(p)) || upper == "NODE_EXTRA_CA_CERTS";
-        if ENV_NAMES.contains(&upper.as_str()) || upper.starts_with("OPENCODE_BROWSER_") || upper.starts_with("LC_") || npm {
+        if ENV_NAMES.contains(&upper.as_str())
+            || upper.starts_with("OPENCODE_BROWSER_")
+            || matches!(upper.as_str(), "ROWSER_TOOLS" | "ROWSER_PROFILE")
+            || upper.starts_with("LC_")
+            || npm
+        {
             command.env(name, value);
         }
     }
@@ -238,9 +290,12 @@ fn systemd_run() -> Option<std::path::PathBuf> {
 /// `systemd-run --scope` creates the scope and then execs the relay in place; None when it exited (or hung) before
 /// that, e.g. with no user systemd or session bus, and the caller then starts the relay directly.
 #[cfg(target_os = "linux")]
-fn start_in_scope(systemd_run: &std::path::Path, executable: &std::path::Path) -> Option<std::process::Child> {
+fn start_in_scope(systemd_run: &std::path::Path, executable: &std::path::Path, profile: Option<&str>) -> Option<std::process::Child> {
     let mut command = relay_command(systemd_run);
-    command.args(["--user", "--scope", "--collect", "--quiet", "--description=browse relay", "--"]).arg(executable).arg("serve");
+    command.args(["--user", "--scope", "--collect", "--quiet", "--description=rowser relay", "--"]).arg(executable).arg("serve");
+    if let Some(profile) = profile {
+        command.args(["--profile", profile]);
+    }
     detach(&mut command);
     scoped(command, executable, Duration::from_secs(3))
 }
@@ -344,7 +399,7 @@ fn authorized(method: &str, path: &str, extra: &[(&str, &str)], body: Option<&[u
             }
             other => other,
         }
-        .map_err(|error| anyhow!("the browse relay at {} failed: {error}", relay_api::endpoint()))?;
+        .map_err(|error| anyhow!("the rowser relay at {} failed: {error}", relay_api::endpoint()))?;
         let value: Value = serde_json::from_slice(&response.body).unwrap_or(Value::Null);
         let waiting = response.status == 503 && matches!(value["code"].as_str(), Some("relay-starting" | "relay-restarting"));
         if waiting && restarting < 30 {
@@ -366,10 +421,18 @@ fn authorized(method: &str, path: &str, extra: &[(&str, &str)], body: Option<&[u
     }
 }
 
-/// The header naming the MCP client, when there is one, and the tools it asked for (`browse mcp --tools`): the relay
-/// decides its tools and instructions by them.
+/// Whether a client name may go on the wire as a header value: headers are written raw (`http::request`), so a
+/// `clientInfo.name` with CR/LF would smuggle headers into the request. Client names are tokens (`opencode`,
+/// `claude-code`); anything else is sent as no name.
+fn valid_client_name(name: &str) -> bool {
+    !name.is_empty() && name.len() <= 64 && name.bytes().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+}
+
+/// The header naming the MCP client, when there is one, and the tools it asked for (`rowser mcp --tools`): the relay
+/// decides its tools and instructions by them. An invalid client name goes out as no name (an empty value), never
+/// verbatim. The session header is never built here: it belongs to tool calls only (`call_keyed_session`).
 fn client_header<'a>(client: Option<&'a str>, requested: Option<&'a str>) -> Vec<(&'static str, &'a str)> {
-    let mut headers: Vec<_> = client.map(|name| (browse_core::CLIENT_HEADER, name)).into_iter().collect();
+    let mut headers: Vec<_> = client.map(|name| (browse_core::CLIENT_HEADER, if valid_client_name(name) { name } else { "" })).into_iter().collect();
     headers.extend(requested.map(|surface| (browse_core::TOOLS_HEADER, surface)));
     headers
 }
@@ -385,10 +448,20 @@ pub fn call(request: &ToolCallRequest, client: Option<&str>) -> anyhow::Result<T
 
 /// [call], with a key for the call (browse_core::CALL_HEADER) that [cancel] can stop it by.
 pub fn call_keyed(request: &ToolCallRequest, client: Option<&str>, key: Option<&str>) -> anyhow::Result<ToolOutput> {
+    call_keyed_session(request, client, key, None)
+}
+
+/// [call_keyed], with the caller's OpenCode session (browse_core::SESSION_HEADER) from the MCP request's `_meta`.
+/// An absent or invalid session is not sent. Tool calls only: `tools`/`specs` never carry it.
+pub fn call_keyed_session(request: &ToolCallRequest, client: Option<&str>, key: Option<&str>, session: Option<&str>) -> anyhow::Result<ToolOutput> {
     let body = serde_json::to_vec(request)?;
     let mut headers = client_header(client, None);
     if let Some(key) = key {
         headers.push((browse_core::CALL_HEADER, key));
+    }
+    let session = browse_core::claimed_session_id(session);
+    if let Some(session) = session.as_deref() {
+        headers.push((browse_core::SESSION_HEADER, session));
     }
     Ok(serde_json::from_value(authorized("POST", "/tools/call", &headers, Some(&body), None)?)?)
 }
@@ -407,9 +480,7 @@ pub fn instructions(client: &str, requested: Option<&str>) -> String {
         Probe::Running(_) => authorized("GET", "/instructions", &client_header(Some(client), requested), None, Some(Duration::from_secs(10))).ok(),
         _ => None,
     };
-    running
-        .and_then(|v| v["instructions"].as_str().map(str::to_string))
-        .unwrap_or_else(|| browse_relay::surface::instructions(client, requested).to_string())
+    running.and_then(|v| v["instructions"].as_str().map(str::to_string)).unwrap_or_else(|| browse_relay::surface::instructions(client, requested).to_string())
 }
 
 /// The extension's state (`connected`, `pairingState`, `nextStep`, browsers, tabs) when a relay is running.
@@ -426,7 +497,7 @@ pub fn drivers(action: &str, body: &Value) -> anyhow::Result<(u16, Value)> {
     ensure()?;
     let bytes = serde_json::to_vec(body)?;
     let response = send("POST", &format!("/drivers/{action}"), &[], Some(&bytes), Some(Duration::from_secs(90)))
-        .map_err(|error| anyhow!("the browse relay at {} failed: {error}", relay_api::endpoint()))?;
+        .map_err(|error| anyhow!("the rowser relay at {} failed: {error}", relay_api::endpoint()))?;
     Ok((response.status, serde_json::from_slice(&response.body).unwrap_or(Value::Null)))
 }
 
@@ -437,7 +508,7 @@ pub fn show_tab(tab: Option<&str>) -> anyhow::Result<Option<(u16, Value)>> {
     let tab = tab.map(|tab| tab.parse::<i64>().map_or_else(|_| Value::from(tab), Value::from));
     let bytes = serde_json::to_vec(&serde_json::json!({ "tab": tab }))?;
     let response = send("POST", "/tabs/show", &[], Some(&bytes), Some(Duration::from_secs(15)))
-        .map_err(|error| anyhow!("the browse relay at {} failed: {error}", relay_api::endpoint()))?;
+        .map_err(|error| anyhow!("the rowser relay at {} failed: {error}", relay_api::endpoint()))?;
     Ok(Some((response.status, serde_json::from_slice(&response.body).unwrap_or(Value::Null))))
 }
 
@@ -453,6 +524,11 @@ pub fn drop_browser(key: &str) {
 pub fn local_tools() -> Vec<std::sync::Arc<dyn browse_core::Tool>> {
     let mut tools = browse_relay::tools();
     tools.extend(browse_page::tools());
+    // Rowser page tools (vault_totp) ride the same profile as the relay's Rowser tools; before the execute
+    // tool is built so `browse.vault_totp(...)` is reachable from scripts too.
+    if browse_relay::rowse_enabled() {
+        tools.extend(browse_page::rowse_tools());
+    }
     tools.extend(browse_capture::tools());
     let execute = browse_script::tools(&tools);
     tools.extend(execute);
@@ -464,7 +540,7 @@ pub fn local_specs() -> Vec<ToolSpec> {
 }
 
 /// A running relay's tools for `client` (authoritative), else this build's, without starting a relay. `requested` is
-/// the tools the client asked for (`browse mcp --tools`).
+/// the tools the client asked for (`rowser mcp --tools`).
 pub fn specs(client: Option<&str>, requested: Option<&str>) -> Vec<ToolSpec> {
     // Without a relay no browser says which Labs features are on: they're off.
     let local = || browse_relay::surface::labs(browse_relay::surface::tools(client, requested, local_specs()), |_| false);
@@ -493,7 +569,7 @@ fn with_labs(mut specs: Vec<ToolSpec>, local: Vec<ToolSpec>) -> Vec<ToolSpec> {
 mod tests {
     use super::*;
 
-    /// A TypeScript browse relay (0.0.17, which legacy.rs takes over from): no `runtime`, but browse's own shape.
+    /// A TypeScript rowser relay (0.0.17, which legacy.rs takes over from): no `runtime`, but Rowser's own shape.
     const OLD_BROWSE: &[u8] = br#"{"version":"0.0.17","buildId":"3f2a1c9d","instanceId":"b1d0c7f0-2f6a-4f43-9d0b-6a1d0f5e8c11","startedAt":"2026-11-01T12:00:00.000Z","pid":4242,"managed":true,"shutdownProtocol":2}"#;
     /// This build's relay.
     const RUST_BROWSE: &[u8] = br#"{"version":"0.1.3","buildId":"9e8d7c6b","instanceId":"0f4a2c11-8b7e-4b4d-9c1e-1a2b3c4d5e6f","startedAt":"2026-11-17T09:30:00.000Z","pid":5150,"managed":true,"shutdownProtocol":2,"runtime":"rust"}"#;
@@ -508,7 +584,7 @@ mod tests {
         let false_bin = browse_core::sys::on_path("false").expect("false on PATH");
         let true_bin = browse_core::sys::on_path("true").expect("true on PATH");
         // systemd-run exits with an error before it execs the relay: no user systemd or session bus.
-        assert!(start_in_scope(&false_bin, &true_bin).is_none());
+        assert!(start_in_scope(&false_bin, &true_bin, None).is_none());
     }
 
     #[cfg(target_os = "linux")]
@@ -519,7 +595,7 @@ mod tests {
         // Use this test binary as a distinct-inode target for negative cases: on distros with
         // multi-call coreutils (e.g. uutils/busybox), `sleep` and `false` share one inode.
         let self_bin = std::env::current_exe().expect("current_exe");
-        let dir = std::env::temp_dir().join(format!("browse-scope-test-{}", browse_core::rand::random_hex(6)));
+        let dir = std::env::temp_dir().join(format!("rowser-scope-test-{}", browse_core::rand::random_hex(6)));
         std::fs::create_dir_all(&dir).unwrap();
 
         // 1. Success: shell launcher execs into `sleep` (distinct inode -> positive dev+ino match).
@@ -559,6 +635,17 @@ mod tests {
     }
 
     #[test]
+    fn a_client_name_with_crlf_never_reaches_the_wire_verbatim() {
+        // Headers are written raw; a clientInfo.name carrying CR/LF must go out as no name, not as smuggled headers.
+        for name in ["opencode\r\nOpenCode-Browser-Session: ses_victim", "bad name", "bad\nname", "", &"a".repeat(65)] {
+            assert_eq!(client_header(Some(name), None), vec![(browse_core::CLIENT_HEADER, "")], "{name:?} must not be forwarded verbatim");
+        }
+        assert_eq!(client_header(Some("opencode"), None), vec![(browse_core::CLIENT_HEADER, "opencode")]);
+        assert_eq!(client_header(Some("claude-code"), Some("plain")), vec![(browse_core::CLIENT_HEADER, "claude-code"), (browse_core::TOOLS_HEADER, "plain")]);
+        assert!(client_header(None, None).is_empty(), "no client, no header: the CLI path and tools/list carry no session either");
+    }
+
+    #[test]
     fn an_older_browse_relay_is_still_recognised() {
         assert!(browse(OLD_BROWSE));
         assert!(crate::legacy::is_legacy(&serde_json::from_slice(OLD_BROWSE).unwrap()));
@@ -569,10 +656,9 @@ mod tests {
     #[test]
     fn only_a_starting_relay_reads_as_absent() {
         // This build's answer, and the TypeScript relay's from the first relay commit (cli/src/relay.ts, 3eb1f8e).
-        assert!(matches!(answer(503, br#"{"error":"browse relay is starting","code":"relay-starting"}"#), Answer::Starting));
+        assert!(matches!(answer(503, br#"{"error":"rowser relay is starting","code":"relay-starting"}"#), Answer::Starting));
         assert!(matches!(answer(503, br#"{"error":"OpenCode Browser relay is starting","code":"relay-starting"}"#), Answer::Starting));
         // Another program's 503 is foreign: it holds the port, so an unpinned relay moves on rather than waiting.
         assert!(matches!(answer(503, br#"{"error":"unavailable"}"#), Answer::Other));
     }
 }
-

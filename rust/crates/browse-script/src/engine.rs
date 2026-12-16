@@ -13,7 +13,7 @@ use rquickjs::context::EvalOptions;
 use rquickjs::function::Rest;
 use rquickjs::{Context, Ctx, Exception, Function, Object, Persistent, Runtime, Value as JsValue};
 use serde_json::Value;
-use tokio::sync::mpsc::UnboundedSender;
+use tokio::sync::mpsc::Sender;
 
 const PRELUDE: &str = include_str!("prelude.js");
 /// How long synchronous JavaScript may run before the host gets control back (TS's CPU slice).
@@ -27,8 +27,25 @@ const WORKER_IDLE_TTL: Duration = Duration::from_secs(30);
 const RUNTIME_REUSE_LIMIT: i64 = 16 * 1024 * 1024;
 /// The globals the code gets, in the order of the wrapper's parameters (the prelude returns them in this order).
 pub const GLOBALS: &[&str] = &[
-    "console", "browser", "context", "page", "state", "browse", "files", "snapshot", "ariaSnapshot", "ref", "handoff", "demonstrate",
-    "screenshotWithLabels", "screenshotDiff", "network", "pageConsole", "webmcp", "fillInput", "fillInputs",
+    "console",
+    "browser",
+    "context",
+    "page",
+    "state",
+    "browse",
+    "files",
+    "snapshot",
+    "ariaSnapshot",
+    "ref",
+    "handoff",
+    "demonstrate",
+    "screenshotWithLabels",
+    "screenshotDiff",
+    "network",
+    "pageConsole",
+    "webmcp",
+    "fillInput",
+    "fillInputs",
 ];
 
 pub enum ToHost {
@@ -64,14 +81,14 @@ pub struct Finished {
 
 struct Work {
     job: Job,
-    host: UnboundedSender<ToHost>,
+    host: Sender<ToHost>,
     settles: mpsc::Receiver<Settle>,
     cancel: Arc<AtomicBool>,
 }
 
 static WORKER_POOL: LazyLock<Mutex<Vec<mpsc::Sender<Work>>>> = LazyLock::new(Mutex::default);
 
-pub fn spawn(job: Job, host: UnboundedSender<ToHost>, settles: mpsc::Receiver<Settle>, cancel: Arc<AtomicBool>) -> std::io::Result<()> {
+pub fn spawn(job: Job, host: Sender<ToHost>, settles: mpsc::Receiver<Settle>, cancel: Arc<AtomicBool>) -> std::io::Result<()> {
     let mut work = Work { job, host, settles, cancel };
     loop {
         let idle = WORKER_POOL.lock().unwrap_or_else(|p| p.into_inner()).pop();
@@ -93,7 +110,8 @@ fn worker_loop(first: Work) {
     loop {
         let Work { job, host, settles, cancel } = current;
         let finished = run_on(&mut runtime, job, &host, settles, &cancel);
-        let _ = host.send(ToHost::Done(finished));
+        // Off-runtime thread: block until the host takes it (or the receiver is gone), never drop the completion.
+        let _ = host.blocking_send(ToHost::Done(finished));
         // Park this thread briefly for reuse if the pool has room.
         let (tx, rx) = mpsc::channel::<Work>();
         let parked = {
@@ -116,7 +134,7 @@ fn worker_loop(first: Work) {
 }
 
 struct Shared {
-    host: UnboundedSender<ToHost>,
+    host: Sender<ToHost>,
     cancel: Arc<AtomicBool>,
     next: Cell<u64>,
     pending: RefCell<HashSet<u64>>,
@@ -147,7 +165,8 @@ impl Shared {
 
     fn report_unhandled(&self) {
         for (text, _) in self.unhandled.borrow().iter() {
-            let _ = self.host.send(ToHost::Log { level: "unhandled".into(), text: text.clone() });
+            // Drop-not-block: a flood of rejections must not wedge the engine thread behind a full channel.
+            let _ = self.host.try_send(ToHost::Log { level: "unhandled".into(), text: text.clone() });
         }
     }
 }
@@ -165,7 +184,7 @@ fn stopped(message: impl Into<String>) -> Finished {
     Finished { report: None, stopped: Some(message.into()), state: None }
 }
 
-fn run_on(cached_runtime: &mut Option<Runtime>, job: Job, host: &UnboundedSender<ToHost>, settles: mpsc::Receiver<Settle>, cancel: &Arc<AtomicBool>) -> Finished {
+fn run_on(cached_runtime: &mut Option<Runtime>, job: Job, host: &Sender<ToHost>, settles: mpsc::Receiver<Settle>, cancel: &Arc<AtomicBool>) -> Finished {
     let runtime = match cached_runtime.take() {
         Some(rt) => rt,
         None => match Runtime::new() {
@@ -188,7 +207,7 @@ fn run_on(cached_runtime: &mut Option<Runtime>, job: Job, host: &UnboundedSender
     finished
 }
 
-fn run_in_runtime(runtime: &Runtime, job: Job, host: &UnboundedSender<ToHost>, settles: mpsc::Receiver<Settle>, cancel: &Arc<AtomicBool>) -> Finished {
+fn run_in_runtime(runtime: &Runtime, job: Job, host: &Sender<ToHost>, settles: mpsc::Receiver<Settle>, cancel: &Arc<AtomicBool>) -> Finished {
     let slice = Rc::new(Cell::new(Instant::now()));
     let over = Rc::new(Cell::new(false));
     // While the state is saved after a cancel, only the CPU slice applies.
@@ -234,21 +253,19 @@ fn run_in_runtime(runtime: &Runtime, job: Job, host: &UnboundedSender<ToHost>, s
             options.filename = Some("browse-prelude.js".into());
             options
         };
-        let prelude: Function = ctx.eval_with_options(PRELUDE, options()).map_err(|e| format!("prelude failed: {}", caught(&ctx, e)))?;
-        let api: Object = prelude
-            .call((host_object, config.to_string(), job.state.clone()))
-            .map_err(|e| format!("prelude failed: {}", caught(&ctx, e)))?;
-        let settle: Function = api.get("settle").map_err(|e| e.to_string())?;
-        let start: Function = api.get("start").map_err(|e| e.to_string())?;
-        let fail: Function = api.get("fail").map_err(|e| e.to_string())?;
-        let save: Function = api.get("saveState").map_err(|e| e.to_string())?;
+        let prelude: Function<'_> = ctx.eval_with_options(PRELUDE, options()).map_err(|e| format!("prelude failed: {}", caught(&ctx, e)))?;
+        let api: Object<'_> = prelude.call((host_object, config.to_string(), job.state.clone())).map_err(|e| format!("prelude failed: {}", caught(&ctx, e)))?;
+        let settle: Function<'_> = api.get("settle").map_err(|e| e.to_string())?;
+        let start: Function<'_> = api.get("start").map_err(|e| e.to_string())?;
+        let fail: Function<'_> = api.get("fail").map_err(|e| e.to_string())?;
+        let save: Function<'_> = api.get("saveState").map_err(|e| e.to_string())?;
         shared.slice.set(Instant::now());
         match compile(&ctx, &job.code) {
             Ok(function) => {
-                let _: rquickjs::Result<JsValue> = start.call((function,));
+                let _: rquickjs::Result<JsValue<'_>> = start.call((function,));
             }
             Err(error) => {
-                let _: rquickjs::Result<JsValue> = fail.call((error,));
+                let _: rquickjs::Result<JsValue<'_>> = fail.call((error,));
             }
         }
         Ok((Persistent::save(&ctx, settle), Persistent::save(&ctx, save)))
@@ -305,7 +322,9 @@ fn run_in_runtime(runtime: &Runtime, job: Job, host: &UnboundedSender<ToHost>, s
             let state = save_state(&context);
             return Finished {
                 report: None,
-                stopped: Some("The code is waiting on a promise that nothing will ever settle (no browse call or timer is pending), so execute ended it.".into()),
+                stopped: Some(
+                    "The code is waiting on a promise that nothing will ever settle (no browse call or timer is pending), so execute ended it.".into(),
+                ),
                 state,
             };
         }
@@ -322,7 +341,7 @@ fn run_in_runtime(runtime: &Runtime, job: Job, host: &UnboundedSender<ToHost>, s
                 Ok(value) => (true, value.to_string()),
                 Err(error) => (false, Value::String(error).to_string()),
             };
-            let _: rquickjs::Result<JsValue> = settle.call((message.id as f64, ok, json));
+            let _: rquickjs::Result<JsValue<'_>> = settle.call((message.id as f64, ok, json));
         });
     }
     let report = shared.report.borrow_mut().take();
@@ -342,12 +361,12 @@ fn compile<'js>(ctx: &Ctx<'js>, code: &str) -> Result<Function<'js>, JsValue<'js
         options
     };
     let expression = format!("(async function ({params}) {{ \"use strict\"; return await ({trimmed}\n) }})");
-    if let Ok(function) = ctx.eval_with_options::<Function, _>(expression, options()) {
+    if let Ok(function) = ctx.eval_with_options::<Function<'_>, _>(expression, options()) {
         return Ok(function);
     }
     let _ = ctx.catch();
     let statements = format!("(async function ({params}) {{ \"use strict\"; {code}\n}})");
-    match ctx.eval_with_options::<Function, _>(statements, options()) {
+    match ctx.eval_with_options::<Function<'_>, _>(statements, options()) {
         Ok(function) => Ok(function),
         Err(_) => Err(ctx.catch()),
     }
@@ -383,7 +402,8 @@ fn host_functions<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>) -> rquickjs::Result<
             let id = s.next.get();
             s.next.set(id + 1);
             s.pending.borrow_mut().insert(id);
-            if s.host.send(ToHost::Async { id, op, payload }).is_err() {
+            // Block (engine thread, off-runtime) rather than drop: a lost async op would never settle its promise.
+            if s.host.blocking_send(ToHost::Async { id, op, payload }).is_err() {
                 return Err(Exception::throw_message(&ctx, "execute has ended"));
             }
             Ok(id as f64)
@@ -402,7 +422,7 @@ fn host_functions<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>) -> rquickjs::Result<
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, op: String, payload: String| -> rquickjs::Result<String> {
             let payload: Value = serde_json::from_str(&payload).map_err(|e| Exception::throw_type(&ctx, &e.to_string()))?;
             let (reply, answer) = mpsc::channel();
-            if s.host.send(ToHost::Sync { op, payload, reply }).is_err() {
+            if s.host.blocking_send(ToHost::Sync { op, payload, reply }).is_err() {
                 return Err(Exception::throw_message(&ctx, "execute has ended"));
             }
             let result = loop {
@@ -424,7 +444,8 @@ fn host_functions<'js>(ctx: &Ctx<'js>, shared: &Rc<Shared>) -> rquickjs::Result<
     object.set(
         "log",
         Function::new(ctx.clone(), move |level: String, text: Rest<String>| {
-            let _ = s.host.send(ToHost::Log { level, text: text.0.join(" ") });
+            // Drop-not-block: `console.log` floods lose lines, never memory (the host caps retained logs too).
+            let _ = s.host.try_send(ToHost::Log { level, text: text.0.join(" ") });
         })?,
     )?;
     let s = shared.clone();

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use anyhow::bail;
 use serde_json::Value;
 
-use crate::agents::{block_end, content, decide, indent_of, owned, Edit, Location};
+use crate::agents::{Edit, Location, block_end, content, decide, indent_of, owned};
 
 /// The dsh MCP plugin whose rows run browse.
 const CLIENT: &str = "@deepseek-ai/dsh-mcp-client";
@@ -369,7 +369,13 @@ pub(crate) fn write(before: &str, expected: &Value, remove: bool) -> anyhow::Res
             let trailing = if only {
                 let Ok((parent, parent_end)) = parent(&refs, start) else { return Ok((None, Edit::Conflict)) };
                 let from = if parent > 0 && out[parent - 1].is_empty() { parent - 1 } else { parent };
-                let trailing = if from < parent { true } else if parent_end == out.len() { false } else { trailing };
+                let trailing = if from < parent {
+                    true
+                } else if parent_end == out.len() {
+                    false
+                } else {
+                    trailing
+                };
                 out.drain(from..parent_end);
                 wanted.remove(patch);
                 trailing
@@ -453,7 +459,7 @@ pub(crate) fn read(text: &str) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agents::{current, edit, Location};
+    use crate::agents::{Location, current, edit};
 
     fn loc(name: &'static str, file: PathBuf) -> Location {
         Location { name, file, installed: true }
@@ -470,7 +476,9 @@ mod tests {
     }
 
     fn row(command: &str) -> String {
-        format!("- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: {command}\n        args: [mcp]\n")
+        format!(
+            "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: {command}\n        args: [mcp]\n"
+        )
     }
 
     #[test]
@@ -681,25 +689,58 @@ mod tests {
         let dir = temp("dsh-unsafe");
         let cases = [
             // The apostrophe must not hide the tag; a rewrite would drop it.
-            ("tag", "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: /bin/browse\n        args: [mcp]\n        env: {A: it's, B: !!js process.env.X}\n"),
+            (
+                "tag",
+                "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: /bin/browse\n        args: [mcp]\n        env: {A: it's, B: !!js process.env.X}\n",
+            ),
             // Another plugin, even with browse's id and server name.
-            ("name", "- insert:\n    - id: browse\n      name: '@deepseek-ai/other-mcp'\n      config:\n        serverName: browse\n        transport: stdio\n        command: /bin/browse\n        args: [mcp]\n"),
+            (
+                "name",
+                "- insert:\n    - id: browse\n      name: '@deepseek-ai/other-mcp'\n      config:\n        serverName: browse\n        transport: stdio\n        command: /bin/browse\n        args: [mcp]\n",
+            ),
             // A block list would have to be rebuilt.
-            ("args", "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: /bin/browse\n        args:\n          - serve\n"),
+            (
+                "args",
+                "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: /bin/browse\n        args:\n          - serve\n",
+            ),
             // A command on its own line has no simple value to replace.
-            ("block", "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command:\n          - x\n        args: [mcp]\n"),
+            (
+                "block",
+                "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command:\n          - x\n        args: [mcp]\n",
+            ),
             // A trailing comment on the line we would replace.
-            ("comment", "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: /bin/browse # old\n        args: [mcp]\n"),
+            (
+                "comment",
+                "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: /bin/browse # old\n        args: [mcp]\n",
+            ),
             // An apostrophe in a plain path must not hide a following comment.
-            ("apostrophe", "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: /home/o'b/browse # mine\n        args: [mcp]\n"),
+            (
+                "apostrophe",
+                "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: /home/o'b/browse # mine\n        args: [mcp]\n",
+            ),
             // A quote in the comment must not be mistaken for the value's closing quote.
-            ("single-quote-comment", "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: '/bin/browse' # don't touch\n        args: [mcp]\n"),
-            ("double-quote-comment", "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: \"/bin/browse\" # see \"docs\"\n        args: [mcp]\n"),
+            (
+                "single-quote-comment",
+                "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: '/bin/browse' # don't touch\n        args: [mcp]\n",
+            ),
+            (
+                "double-quote-comment",
+                "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: \"/bin/browse\" # see \"docs\"\n        args: [mcp]\n",
+            ),
             // Escaped quotes inside a quoted value, with a comment after it.
-            ("escaped-single", "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: '/bin/o''b/browse' # c\n        args: [mcp]\n"),
-            ("escaped-double", "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: \"/bin/br\\\"owse/browse\" # c\n        args: [mcp]\n"),
+            (
+                "escaped-single",
+                "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: '/bin/o''b/browse' # c\n        args: [mcp]\n",
+            ),
+            (
+                "escaped-double",
+                "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: \"/bin/br\\\"owse/browse\" # c\n        args: [mcp]\n",
+            ),
             // A value that continues on a deeper line.
-            ("continuation", "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: /bin/\n          browse\n        args: [mcp]\n"),
+            (
+                "continuation",
+                "- insert:\n    - id: browse\n      name: '@deepseek-ai/dsh-mcp-client'\n      config:\n        serverName: browse\n        transport: stdio\n        command: /bin/\n          browse\n        args: [mcp]\n",
+            ),
         ];
         for (name, original) in cases {
             let file = dir.join(format!("{name}.yml"));

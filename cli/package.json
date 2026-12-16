@@ -1,11 +1,12 @@
 {
-  "name": "@opencode/browse",
-  "version": "0.3.1",
-  "description": "browse: connect the extension to opencode, and drive your browser from any agent (CLI, MCP, Playwright).",
+  "name": "@ephemeral/rowser",
+  "version": "0.4.0",
+  "description": "rowser: Rowser CLI/MCP bridge for the browser extension (legacy alias ephemeral-browse).",
   "type": "module",
   "license": "MIT",
   "bin": {
-    "browse": "dist/cli.mjs",
+    "rowser": "dist/cli.mjs",
+    "ephemeral-browse": "dist/cli.mjs",
     "opencode-browser": "dist/cli.mjs",
     "opencode-browser-cli": "dist/cli.mjs"
   },
@@ -14,11 +15,6 @@
   ],
   "engines": {
     "node": ">=22.19.0"
-  },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/anomalyco/browse.git",
-    "directory": "cli"
   },
   "scripts": {
     "build": "bun build.ts",
@@ -51,5 +47,6 @@
   },
   "publishConfig": {
     "access": "public"
-  }
+  },
+  "homepage": "https://rowser.ephemeral.co"
 }

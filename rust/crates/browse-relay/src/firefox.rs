@@ -379,9 +379,7 @@ pub fn profiles(root: &Path) -> io::Result<Profiles> {
                 if !found.list.iter().any(|p| p.dir == dir) {
                     found.list.push(Profile { name, dir });
                 }
-            } else if install
-                && let Some(path) = ini_get(&entries, "Default")
-            {
+            } else if install && let Some(path) = ini_get(&entries, "Default") {
                 let dir = resolve(root, path, None);
                 if !installs.contains(&dir) {
                     installs.push(dir);
@@ -560,11 +558,7 @@ impl RecordedFirefox {
     }
 
     pub fn driver_key(&self) -> String {
-        if self.profile.as_os_str().is_empty() {
-            format!("driver:bidi:app:{}", self.app)
-        } else {
-            driver_key(&self.profile)
-        }
+        if self.profile.as_os_str().is_empty() { format!("driver:bidi:app:{}", self.app) } else { driver_key(&self.profile) }
     }
 }
 
@@ -660,7 +654,9 @@ impl std::fmt::Display for SelectError {
         match self {
             SelectError::PermissionDenied(detail) => write!(f, "browse can't read the profile folder ({detail})"),
             SelectError::NotFound { wanted, names } => write!(f, "no profile is called {wanted:?}; profiles: {}", names.join(", ")),
-            SelectError::Ambiguous(names) => write!(f, "there are several profiles and none is the default; pick one with --profile <name>: {}", names.join(", ")),
+            SelectError::Ambiguous(names) => {
+                write!(f, "there are several profiles and none is the default; pick one with --profile <name>: {}", names.join(", "))
+            }
             SelectError::None => write!(f, "no profile found"),
         }
     }
@@ -743,7 +739,8 @@ pub fn select_profile(
 }
 
 /// The comment above the pref browse adds to a real profile.
-pub const PREFS_MARKER: &str = "// browse: keeps Firefox's defaults (password autofill, Safe Browsing, extension updates, Sync) while browse drives it; browse uninstall removes it";
+pub const PREFS_MARKER: &str =
+    "// browse: keeps Firefox's defaults (password autofill, Safe Browsing, extension updates, Sync) while browse drives it; browse uninstall removes it";
 const RECOMMENDED_OFF: &str = "user_pref(\"remote.prefs.recommended\", false);";
 const RESUME_ONCE: &str = "user_pref(\"browser.sessionstore.resume_session_once\", true);";
 
@@ -760,7 +757,10 @@ fn refuse_running(profile: &Path) -> io::Result<()> {
     match state(profile) {
         ProfileState::NotRunning => Ok(()),
         ProfileState::Unreadable(detail) => Err(io::Error::new(io::ErrorKind::PermissionDenied, detail)),
-        _ => Err(io::Error::new(io::ErrorKind::WouldBlock, format!("the browser using {} is running; its prefs.js is changed only while it's closed", profile.display()))),
+        _ => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!("the browser using {} is running; its prefs.js is changed only while it's closed", profile.display()),
+        )),
     }
 }
 
@@ -804,7 +804,9 @@ pub fn ensure_real_profile_prefs(profile: &Path) -> io::Result<bool> {
 pub fn ensure_resume_once(profile: &Path) -> io::Result<bool> {
     refuse_running(profile)?;
     let text = read_prefs(profile)?;
-    if pref_value(&text, "browser.startup.page").as_deref() == Some("3") || pref_value(&text, "browser.sessionstore.resume_session_once").as_deref() == Some("true") {
+    if pref_value(&text, "browser.startup.page").as_deref() == Some("3")
+        || pref_value(&text, "browser.sessionstore.resume_session_once").as_deref() == Some("true")
+    {
         return Ok(false);
     }
     append_prefs(profile, &text, &[RESUME_ONCE])?;
@@ -847,7 +849,9 @@ pub fn next_step_hint(discovery: Option<&Discovery>, recorded: &[RecordedFirefox
                 ));
             }
             ProfileState::Unreadable(_) => {
-                return Some(format!(" browse can't read {name}'s profile folder from here: run `browse firefox` to connect its default profile, or `browse firefox --dedicated` for a separate profile."));
+                return Some(format!(
+                    " browse can't read {name}'s profile folder from here: run `browse firefox` to connect its default profile, or `browse firefox --dedicated` for a separate profile."
+                ));
             }
             ProfileState::Listening { .. } if busy.contains(&key) => {
                 return Some(format!(" {name} already has another WebDriver BiDi client: close it, or run `browse firefox --relaunch` (ask the user first)."));

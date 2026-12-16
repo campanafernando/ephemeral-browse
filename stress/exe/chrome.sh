@@ -44,11 +44,19 @@ profile["exited_cleanly"] = True
 json.dump(prefs, open(path + ".tmp", "w"))
 os.replace(path + ".tmp", path)
 PY
-exec "$CHROME" \
-  --user-data-dir="$PROFILE" \
-  --load-extension="$EXT" \
-  --no-first-run --no-default-browser-check --password-store=basic \
-  --disable-dev-shm-usage \
-  --remote-debugging-port="${BROWSE_STRESS_CHROME_PORT:-9222}" --remote-debugging-address=127.0.0.1 \
-  --window-size=1880,1040 --window-position=0,0 \
-  about:blank
+# BROWSE_STRESS_IGNORE_CERT_ERRORS=1 (set only via a systemd drop-in by stress/run-close-scenarios.sh
+# for the phase-3 HTTPS secret fixtures, reverted by its trap) adds --ignore-certificate-errors so the
+# box stress profile alone trusts the run's self-signed cert. Never set it for any other profile:
+# certificate errors then cannot surface as challenges during that phase, by design.
+ARGS=(
+  --user-data-dir="$PROFILE"
+  --load-extension="$EXT"
+  --no-first-run --no-default-browser-check --password-store=basic
+  --disable-dev-shm-usage
+  --remote-debugging-port="${BROWSE_STRESS_CHROME_PORT:-9222}" --remote-debugging-address=127.0.0.1
+  --window-size=1880,1040 --window-position=0,0
+)
+if [ "${BROWSE_STRESS_IGNORE_CERT_ERRORS:-0}" = "1" ]; then
+  ARGS+=(--ignore-certificate-errors)
+fi
+exec "$CHROME" "${ARGS[@]}" about:blank
