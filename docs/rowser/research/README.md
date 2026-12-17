@@ -25,6 +25,7 @@ commit named in the note, `[P]` proposal, `[M]` measured locally.
 | [`PF-P0-BASELINE.md`](PF-P0-BASELINE.md) | Performance baseline PF-P0-01/PF-P0-02 (dhat blocked) and P6-01 state. |
 | [`STREAM-RESEARCH.md`](STREAM-RESEARCH.md) | Render/input transport research, measurements and ADRs for native HumanControl. |
 | [`IMPRINT-PROFILE-COPY.md`](IMPRINT-PROFILE-COPY.md) | P2-10 stopped-profile copy decision and why it is not wired. |
+| [`ENGINE-PERFORMANCE-PARALLELISM.md`](ENGINE-PERFORMANCE-PARALLELISM.md) | Front 3 synthesis (2026-12-17): capacity/admission, scheduler, Rust latency, AX/tokens/SoM, M3/O2 idle protocol, case catalogs, CDP vs CEF memo, residuals, Railway phase 1. |
 
 ## Rust, engines and agent stacks
 
@@ -45,6 +46,8 @@ commit named in the note, `[P]` proposal, `[M]` measured locally.
 | [`RESEARCH-INTERVENTION-BRIDGE.md`](RESEARCH-INTERVENTION-BRIDGE.md) | Minimal human-intervention bridge (visual research). |
 | [`RESEARCH-BRIDGE-ARCHITECTURE.md`](RESEARCH-BRIDGE-ARCHITECTURE.md) | Bridge architecture for the same problem. |
 | [`RESEARCH-WORKFLOW-LEARNER-UX.md`](RESEARCH-WORKFLOW-LEARNER-UX.md) | Rust × automation × UI/UX for non-experts: state translation, anti-fatigue queue, handoff. |
+| [`FRONTEND-MINIMAL-TOUCH.md`](FRONTEND-MINIMAL-TOUCH.md) | Front 1 synthesis (2026-12-17): minimal-touch frontend spec — stack, relay delivery, exception queue, secret-safe surfaces, Flare WS/auth/recovery, Railway containment, operator decisions. |
+| [`EXTENSION-HANDOFF-RESOURCES.md`](EXTENSION-HANDOFF-RESOURCES.md) | Front 2 synthesis (2026-12-17): browser-family integration (Chromium/Firefox BiDi), extension bridge/protocol v3, selective handoff/isolation/security, resource alerts/guardrails, profile-copy limits. |
 
 ## Hosting and the modern browser landscape
 
@@ -59,3 +62,4 @@ commit named in the note, `[P]` proposal, `[M]` measured locally.
 | Note | Subject |
 |---|---|
 | [`OPENCODE-DECOUPLING.md`](OPENCODE-DECOUPLING.md) | Read-only OpenCode coupling inventory at `78754c5`: fork/upstream compatibility to keep (browse-* crates, protocol v3, extension, MCP env), direct OpenCode product assumptions to decouple (`opencode.json`, client surface, session metadata, dev-env paths, npm identity), and agent-first MCP → optional CLI seams. |
+| [`HARNESS-PLUG-AND-PLAY-FEFO.md`](HARNESS-PLUG-AND-PLAY-FEFO.md) | Front 4 synthesis (2026-12-17): harness adapters (OpenCode/Codex/Claude/Gemini), OpenCode-as-product + decoupling path, FEFO low-cost routing/governance, websearch pricing/benchmark engine + trust defenses. |
