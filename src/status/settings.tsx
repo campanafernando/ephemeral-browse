@@ -4,15 +4,9 @@
 // until opened, for the relay's address and pairing code, reconnect and diagnostics. Each row is a chrome.storage.local
 // key the background reads when it needs it (or sends to the relay, for input); a setting the relay's environment fixes
 // is shown as such.
-import { createSignal, Show, type JSX } from "solid-js"
+import { createSignal, createUniqueId, Show, type JSX } from "solid-js"
 import { render } from "solid-js/web"
-import { Button } from "@opencode/ui/button"
-import { Icon } from "@opencode/ui/icon"
-import { Select } from "@opencode/ui/select"
-import { Switch } from "@opencode/ui/switch"
-import { TextInput } from "@opencode/ui/text-input"
-import { Tooltip } from "@opencode/ui/tooltip"
-import { showToast, Toast } from "@opencode/ui/toast"
+import { Button, Icon, Select, Switch, TextInput, Toast, Tooltip, showToast } from "./components"
 import {
   AGENT_DIAGNOSTICS,
   AGENT_GROUPING_KEY,
@@ -79,7 +73,12 @@ function Settings() {
   let advanced!: HTMLElement
   const openAdvanced = () => {
     setAdvancedOpen(true)
-    requestAnimationFrame(() => advanced.scrollIntoView({ block: "nearest", behavior: "smooth" }))
+    requestAnimationFrame(() =>
+      advanced.scrollIntoView({
+        block: "nearest",
+        behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+      }),
+    )
   }
 
   const copyDiagnostics = () =>
@@ -125,7 +124,7 @@ function Settings() {
         </div>
         <Show when={cliUpdateNotice(state()?.autoUpdate)}>
           {(notice) => (
-            <Note tone="warn">
+            <Note tone="warn" live>
               <Rich text={cliUpdateText(notice())} />
             </Note>
           )}
@@ -176,7 +175,7 @@ function Settings() {
           </Switch>
         </Row>
         <Row label="Group agent tabs" description="Keeps the tabs agents open together in a tab group.">
-          <Choice options={groupingOptions} value={grouping()} onChange={(value) => setGrouping(value)} />
+          <Choice aria-label="Group agent tabs" options={groupingOptions} value={grouping()} onChange={(value) => setGrouping(value)} />
         </Row>
         <Row label="Collapse agent tab groups" description="Folds agent tab groups away while you're on one of your own tabs.">
           <Switch
@@ -191,7 +190,7 @@ function Settings() {
           label="Close idle agent tabs"
           description="A tab stays open while a script or recording runs in it, or while it waits for you."
         >
-          <Choice options={idleOptions} value={String(idle())} onChange={(value) => setIdle(Number(value))} />
+          <Choice aria-label="Close idle agent tabs" options={idleOptions} value={String(idle())} onChange={(value) => setIdle(Number(value))} />
         </Row>
         <Row label="Mute agent tabs" description="Nothing plays from a tab an agent opened.">
           <Switch hideLabel checked={muted() === "on"} onChange={(on) => setMuted(on ? "on" : "off")}>
@@ -278,7 +277,13 @@ function Settings() {
           closed, then the chevron. */}
       <section class="settings-section" ref={advanced}>
         <h2 class="settings-section-title">
-          <button type="button" class="advanced-toggle" aria-expanded={advancedOpen()} onClick={() => setAdvancedOpen(!advancedOpen())}>
+          <button
+            type="button"
+            class="advanced-toggle"
+            aria-expanded={advancedOpen()}
+            aria-controls="advanced-body"
+            onClick={() => setAdvancedOpen(!advancedOpen())}
+          >
             <span class="advanced-title">Advanced</span>
             <Show when={!advancedOpen()}>
               <span class="advanced-hint">Relay address, pairing code, diagnostics</span>
@@ -289,7 +294,7 @@ function Settings() {
           </button>
         </h2>
         <Show when={advancedOpen()}>
-          <div class="settings-list advanced-body">
+          <div id="advanced-body" class="settings-list advanced-body">
             <Show when={state()}>
               {(current) => (
                 <p class="advanced-status" data-state={state()?.status}>
@@ -351,9 +356,15 @@ const idleOptions = [
 ]
 
 /** A dropdown of labelled values, as the desktop app's settings use. */
-function Choice<T extends string>(props: { options: { value: T; label: string }[]; value: T; onChange: (value: T) => void }) {
+function Choice<T extends string>(props: {
+  options: { value: T; label: string }[]
+  value: T
+  onChange: (value: T) => void
+  "aria-label"?: string
+}) {
   return (
     <Select
+      aria-label={props["aria-label"]}
       options={props.options}
       current={props.options.find((option) => option.value === props.value)}
       value={(option) => option.value}
@@ -380,10 +391,13 @@ function Section(props: { title: string; children: JSX.Element }) {
  * them. `fixedBy` names the relay's environment variable when it fixes the setting.
  */
 function Row(props: { label: string; description?: string; fixedBy?: string; children: JSX.Element }) {
+  const labelId = `settings-row-${createUniqueId()}`
   return (
     <div class="row">
       <div class="row-text">
-        <span class="row-label">{props.label}</span>
+        <span class="row-label" id={labelId}>
+          {props.label}
+        </span>
         <Show when={props.description}>
           {(description) => (
             <span class="row-desc">
@@ -392,21 +406,20 @@ function Row(props: { label: string; description?: string; fixedBy?: string; chi
           )}
         </Show>
       </div>
-      <div class="row-control">
+      <div class="row-control" role="group" aria-labelledby={labelId}>
         {/* A setting the relay's environment fixes: the control shows the value in effect, disabled, and this says why. */}
         <Show when={props.fixedBy}>
           {(variable) => (
             <Tooltip
               placement="top"
+              label={`Set by ${variable()} on the relay`}
               value={
                 <>
                   Set by <code>{variable()}</code> on the relay. Unset it there to change this here.
                 </>
               }
             >
-              <span class="row-fixed" tabIndex={0} aria-label={`Set by ${variable()} on the relay`}>
-                <Icon name="info" />
-              </span>
+              <Icon name="info" />
             </Tooltip>
           )}
         </Show>

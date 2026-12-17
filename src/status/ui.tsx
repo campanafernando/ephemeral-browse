@@ -1,7 +1,7 @@
 // What the onboarding and settings pages share: the color scheme, the port to the worker, stored settings as signals,
-// and a few small pieces of UI built on @opencode/ui.
+// and a few small pieces of Rowser UI.
 import { createSignal, For, onCleanup, Show, type JSX } from "solid-js"
-import { Button } from "@opencode/ui/button"
+import { Button } from "./components"
 import {
   STATUS_PORT,
   type AgentRelayState,
@@ -11,7 +11,7 @@ import {
 import { richParts } from "./describe"
 import "./pages.css"
 
-/** The opencode dark theme, unless the system asks for light. */
+/** Keep data-color-scheme in step with the system theme (tokens also follow prefers-color-scheme). */
 export function applyColorScheme() {
   const light = matchMedia("(prefers-color-scheme: light)")
   const apply = () => (document.documentElement.dataset.colorScheme = light.matches ? "light" : "dark")
@@ -99,6 +99,9 @@ export function CopyBox(props: { text: string; label?: string }) {
       >
         {label()}
       </Button>
+      <span class="sr-only" role="status" aria-live="polite">
+        {label() === "Copied" ? "Copied" : ""}
+      </span>
     </div>
   )
 }
@@ -107,7 +110,7 @@ export function CopyBox(props: { text: string; label?: string }) {
 export function Brand(props: { page?: string; end?: JSX.Element }) {
   return (
     <header class="brand">
-      <img src="/icons/icon-48.png" width="24" height="24" alt="" />
+      <img src="/icons/swarm-32.png" width="24" height="24" alt="" />
       <span class="brand-name">browse</span>
       <Show when={props.page}>
         <span class="brand-page">{props.page}</span>
@@ -117,10 +120,15 @@ export function Brand(props: { page?: string; end?: JSX.Element }) {
   )
 }
 
-/** A line in a tone: neutral, good or a warning. */
-export function Note(props: { tone?: "ok" | "warn" | "neutral"; children: JSX.Element }) {
+/** A line in a tone: neutral, good or a warning. `live` announces changes as a status message. */
+export function Note(props: { tone?: "ok" | "warn" | "neutral"; live?: boolean; children: JSX.Element }) {
   return (
-    <p class="note" data-tone={props.tone ?? "neutral"}>
+    <p
+      class="note"
+      data-tone={props.tone ?? "neutral"}
+      role={props.live ? "status" : undefined}
+      aria-live={props.live ? "polite" : undefined}
+    >
       {props.children}
     </p>
   )

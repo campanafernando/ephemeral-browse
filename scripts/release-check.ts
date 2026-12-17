@@ -16,6 +16,7 @@ import { parseArgs } from "node:util"
 import * as extensionProtocol from "../src/agent-relay/protocol.ts"
 import { checkPackageInstall, checkPackageTarball, checkStoreZip } from "./check-artifacts.ts"
 import { packMain } from "./npm-package.ts"
+import { UI_BUDGET, uiBytes, uiDirFiles, uiDirProblems } from "./ui-budget.ts"
 import { cargoLockMemberVersions, cargoWorkspaceVersion, manifestVersionFields, parseReleaseVersion } from "./version.ts"
 
 const root = path.resolve(import.meta.dir, "..")
@@ -107,6 +108,13 @@ if (import.meta.main) {
   if (problems.length || parityProblems.length) fail([...problems, ...parityProblems])
   console.log(`✓ version ${version} agrees across cli/package.json, package.json, public/manifest.json and the Rust workspace${values.tag ? ` and ${values.tag}` : ""}`)
   if (values["versions-only"]) process.exit(0)
+  // The relay embeds rust/crates/browse-relay/ui-dist in the binary: a placeholder, a source map or an over-budget
+  // bundle must never reach packaging (docs/rowser/research/FRONTEND-MINIMAL-TOUCH.md §5).
+  const uiDist = path.join(root, "rust", "crates", "browse-relay", "ui-dist")
+  const uiFound = uiDirProblems(uiDist, version)
+  if (uiFound.length) fail(uiFound)
+  const ui = uiBytes(uiDirFiles(uiDist))
+  console.log(`✓ UI shell ${ui.total} B (index ${ui.index}, css ${ui.css}, js ${ui.js}, icons ${ui.icons}; budget ${UI_BUDGET.total})`)
   const dev = parseReleaseVersion(version).channel === "dev"
   // The Rust CLI has the public store item built in (rust/crates/browse-relay/src/protocol.rs PUBLIC_STORE_ID), where
   // the TypeScript CLI took it from OPENCODE_BROWSER_STORE_ID (the CWS_ITEM_ID repository variable) at build time.

@@ -1,6 +1,8 @@
 node_modules/
 dist/
 /release/
+# Embedded UI shell build output (bun run build:ui); the relay embeds it at build time
+rust/crates/browse-relay/ui-dist/
 # One-time pairing code written by `install` (see cli/src/browser-pairing.ts)
 relay-pairing.json
 cli/LICENSE

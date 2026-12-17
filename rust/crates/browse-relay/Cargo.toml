@@ -35,6 +35,9 @@ tokio-tungstenite = { version = "0.27", default-features = false, features = ["h
 url = "2"
 ureq = { version = "3", default-features = false, features = ["rustls", "platform-verifier"] }
 
+[build-dependencies]
+sha2 = "0.10"
+
 [target.'cfg(unix)'.dependencies]
 signal-hook-registry = "1"
 

@@ -48,6 +48,7 @@ commit named in the note, `[P]` proposal, `[M]` measured locally.
 | [`RESEARCH-WORKFLOW-LEARNER-UX.md`](RESEARCH-WORKFLOW-LEARNER-UX.md) | Rust × automation × UI/UX for non-experts: state translation, anti-fatigue queue, handoff. |
 | [`FRONTEND-MINIMAL-TOUCH.md`](FRONTEND-MINIMAL-TOUCH.md) | Front 1 synthesis (2026-12-17): minimal-touch frontend spec — stack, relay delivery, exception queue, secret-safe surfaces, Flare WS/auth/recovery, Railway containment, operator decisions. |
 | [`EXTENSION-HANDOFF-RESOURCES.md`](EXTENSION-HANDOFF-RESOURCES.md) | Front 2 synthesis (2026-12-17): browser-family integration (Chromium/Firefox BiDi), extension bridge/protocol v3, selective handoff/isolation/security, resource alerts/guardrails, profile-copy limits. |
+| [`FRONTEND-P0-STATIC-SHELL.md`](FRONTEND-P0-STATIC-SHELL.md) | Implementation note (2026-12-17): F12 P0 static preview shell served at `/ui/` (headers/CSP, fallback, Handoff/Hunts/Vault/Settings IA, disabled static previews), measured budget, `@opencode/ui` removal and extension decoupling, gate evidence and open operator gates; no live data. |
 
 ## Hosting and the modern browser landscape
 
@@ -63,3 +64,9 @@ commit named in the note, `[P]` proposal, `[M]` measured locally.
 |---|---|
 | [`OPENCODE-DECOUPLING.md`](OPENCODE-DECOUPLING.md) | Read-only OpenCode coupling inventory at `78754c5`: fork/upstream compatibility to keep (browse-* crates, protocol v3, extension, MCP env), direct OpenCode product assumptions to decouple (`opencode.json`, client surface, session metadata, dev-env paths, npm identity), and agent-first MCP → optional CLI seams. |
 | [`HARNESS-PLUG-AND-PLAY-FEFO.md`](HARNESS-PLUG-AND-PLAY-FEFO.md) | Front 4 synthesis (2026-12-17): harness adapters (OpenCode/Codex/Claude/Gemini), OpenCode-as-product + decoupling path, FEFO low-cost routing/governance, websearch pricing/benchmark engine + trust defenses. |
+
+## Process and operator intent
+
+| Note | Subject |
+|---|---|
+| [`OPERATOR-PROMPTS-0-12.md`](OPERATOR-PROMPTS-0-12.md) | Provenance record (2026-12-17): operator initial session prompts phases 0–12 and in-session directives for phases 11–12, verbatim with per-session provenance and machine-local path normalization. |

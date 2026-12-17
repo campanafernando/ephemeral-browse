@@ -1,0 +1,91 @@
+/* Rowser V1 design tokens (pilot 0.0.1)
+ * Palette: official BRAND.md colors + documented UI extensions.
+ * Contrast notes are computed WCAG 2.x ratios (see V1-UI-UX.md §3).
+ * No font is bundled; system stacks only.
+ *
+ * Brand mark preference (operator directive 2026-12-16, lane p7-visual-swarm):
+ *   preferred = multi-raptor swarm mark (brand/brand-identity-swarm.jpg)
+ *   secondary = single raptor (brand/logo-raptor.jpg)
+ * No vector original exists; derived raster icons live next to this file
+ * (swarm-icon-*.png) and are composed, never redrawn.
+ */
+:root {
+  /* Brand (official BRAND.md) */
+  --rs-core: #0F172A;       /* Core Brand deep slate */
+  --rs-rust: #D9531E;       /* Burnt Rust accent */
+  --rs-slate: #475569;      /* Tactical Slate */
+  --rs-steel: #94A3B8;      /* Cool Steel */
+
+  /* UI extensions (documented, not brand changes) */
+  --rs-canvas: #F5F6F8;
+  --rs-surface: #FFFFFF;
+  --rs-border: #E2E8F0;
+  --rs-rust-strong: #B23A0F; /* AA-safe rust for text/buttons on light (5.99:1 vs white) */
+  --rs-rust-on-dark: #F08A5D; /* rust tint for dark surfaces (7.22:1 vs #0F172A) */
+
+  /* Semantic */
+  --rs-bg: var(--rs-canvas);
+  --rs-fg: var(--rs-core);
+  --rs-fg-secondary: var(--rs-slate);
+  --rs-fg-muted: var(--rs-steel);
+  --rs-accent: var(--rs-rust);
+  --rs-accent-text: var(--rs-rust-strong);
+  --rs-danger: #B42318;
+  --rs-warn: #B54708;
+  --rs-ok: #067647;
+
+  /* Typography */
+  --rs-font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --rs-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --rs-text-display: 700 28px/1.2 var(--rs-font-sans);
+  --rs-text-title: 650 20px/1.3 var(--rs-font-sans);
+  --rs-text-card: 600 15px/1.35 var(--rs-font-sans);
+  --rs-text-body: 400 14px/1.5 var(--rs-font-sans);
+  --rs-text-meta: 400 12px/1.4 var(--rs-font-sans);
+  --rs-text-label: 600 11px/1.3 var(--rs-font-sans);
+  --rs-tracking-label: 0.08em;
+
+  /* Spacing (4/8 grid) */
+  --rs-space-1: 4px;
+  --rs-space-2: 8px;
+  --rs-space-3: 12px;
+  --rs-space-4: 16px;
+  --rs-space-5: 20px;
+  --rs-space-6: 24px;
+  --rs-space-8: 32px;
+  --rs-space-10: 40px;
+  --rs-space-12: 48px;
+
+  /* Radius */
+  --rs-radius-card: 14px;
+  --rs-radius-control: 10px;
+  --rs-radius-pill: 999px;
+
+  /* Elevation: flat by design, one soft card shadow max */
+  --rs-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.06), 0 8px 24px rgba(15, 23, 42, 0.06);
+
+  /* Motion: state changes only, no decorative animation */
+  --rs-motion-fast: 120ms;
+  --rs-motion-base: 180ms;
+  --rs-ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Targets */
+  --rs-target-min: 44px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --rs-bg: #0B1220;
+    --rs-surface: #111C30;
+    --rs-border: #22314A;
+    --rs-fg: #E2E8F0;
+    --rs-fg-secondary: #94A3B8;
+    --rs-fg-muted: #64748B;
+    --rs-accent: var(--rs-rust-on-dark);
+    --rs-accent-text: var(--rs-rust-on-dark);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root { --rs-motion-fast: 0ms; --rs-motion-base: 0ms; }
+}

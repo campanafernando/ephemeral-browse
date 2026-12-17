@@ -1,4 +1,3 @@
-import { Predicate } from "effect"
 import crypto from "node:crypto"
 import fsSync from "node:fs"
 import fs from "node:fs/promises"
@@ -12,7 +11,7 @@ export function isNodeError(error: unknown): error is NodeJS.ErrnoException {
 
 export function isUnsupportedDirectorySyncError(error: unknown): boolean {
   return isNodeError(error) &&
-    Predicate.isString(error.code) &&
+    typeof error.code === "string" &&
     unsupportedDirectorySyncCodes.has(error.code)
 }
 

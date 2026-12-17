@@ -41,7 +41,7 @@ async function show() {
   if ((await notifications.getPermissionLevel()) !== "granted") return
   await notifications.create(ID, {
     type: "basic",
-    iconUrl: chrome.runtime.getURL("icons/icon-128.png"),
+    iconUrl: chrome.runtime.getURL("icons/swarm-192.png"),
     title: "browse stopped using your tabs",
     message: "The debugging bar's button disconnects browse from every tab. Click the browse button on a tab to lend it again.",
     requireInteraction: true,

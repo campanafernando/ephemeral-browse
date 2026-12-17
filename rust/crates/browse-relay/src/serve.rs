@@ -445,7 +445,7 @@ async fn persist_loop(relay: Arc<Relay>) {
     }
 }
 
-fn json_response(status: StatusCode, value: &Value) -> Response<Full<Bytes>> {
+pub(crate) fn json_response(status: StatusCode, value: &Value) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::from(value.to_string())));
     *response.status_mut() = status;
     response.headers_mut().insert("content-type", HeaderValue::from_static("application/json"));
@@ -541,8 +541,11 @@ async fn route(relay: Arc<Relay>, peer: SocketAddr, mut request: Request<Incomin
 
 async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incoming>) -> Answer {
     let local = crate::origins::is_local_peer(&peer);
-    let path = request.uri().path().trim_end_matches('/').to_string();
-    let path = if path.is_empty() { "/".to_string() } else { path };
+    // The raw path answers /ui (redirect) versus /ui/ (index); every existing route keeps using the
+    // trailing-slash-tolerant form.
+    let raw_path = request.uri().path().to_string();
+    let path = raw_path.trim_end_matches('/');
+    let path = if path.is_empty() { "/" } else { path };
     if !local && path != "/extension" {
         return untouched(json_response(StatusCode::NOT_FOUND, &json!({})));
     }
@@ -556,11 +559,14 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
         return untouched(upgrade_extension(relay, peer, request));
     }
     let probing = header(request, "x-browse-install") == Some("probe") && relay.st().install_waiting_until.is_some_and(|until| Instant::now() < until);
+    // Built only for the answers that carry it (/ and /version, including /version's Fetch-Site
+    // 403): a /ui/* request never allocates this JSON.
     let compatibility =
-        json!({ "extensionProtocol": { "min": MIN_EXTENSION_PROTOCOL_VERSION, "version": EXTENSION_PROTOCOL_VERSION }, "pairing": PAIRING_SCHEME });
+        || json!({ "extensionProtocol": { "min": MIN_EXTENSION_PROTOCOL_VERSION, "version": EXTENSION_PROTOCOL_VERSION }, "pairing": PAIRING_SCHEME });
     if let Err(error) = crate::origins::validate_fetch_site(header(request, "sec-fetch-site")) {
         let mut body = json!({ "error": error });
         if request.method() == hyper::Method::GET && path == "/version" {
+            let compatibility = compatibility();
             body["extensionProtocol"] = compatibility["extensionProtocol"].clone();
             body["pairing"] = compatibility["pairing"].clone();
             if probing {
@@ -568,6 +574,14 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
             }
         }
         return untouched(json_response(StatusCode::FORBIDDEN, &body));
+    }
+    // Static P0 shell at /ui/: tokenless bytes only, granting no API access, after the peer, Host
+    // and Fetch-Site gates and before the Bearer check. Non-GET/HEAD methods fall through to that
+    // Bearer gate like any other unknown route.
+    if (raw_path == "/ui" || raw_path.starts_with("/ui/"))
+        && let Some(response) = crate::ui::answer(&raw_path, request.method(), request.headers())
+    {
+        return untouched(response);
     }
     if path == "/" || path == "/version" {
         let mut body = json!({
@@ -581,6 +595,7 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
             "shutdownProtocol": 2,
             "runtime": "rust",
         });
+        let compatibility = compatibility();
         body["extensionProtocol"] = compatibility["extensionProtocol"].clone();
         body["pairing"] = compatibility["pairing"].clone();
         if probing {
@@ -638,7 +653,7 @@ async fn answer(relay: Arc<Relay>, peer: SocketAddr, request: &mut Request<Incom
         serde_json::from_slice(&body)
             .map_err(|_| Box::new(json_response(StatusCode::BAD_REQUEST, &json!({ "error": "Invalid JSON body", "code": "invalid-request" }))))
     };
-    finish(match (method.as_str(), path.as_str()) {
+    finish(match (method.as_str(), path) {
         ("GET", "/tools") => {
             let specs: Vec<_> = relay.tools.read().unwrap_or_else(|poisoned| poisoned.into_inner()).iter().map(|t| t.spec()).collect();
             let specs = crate::surface::labs(crate::surface::tools(client.as_deref(), requested.as_deref(), specs), |lab| relay.lab_on_anywhere(lab));

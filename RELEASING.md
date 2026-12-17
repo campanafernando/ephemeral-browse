@@ -23,7 +23,9 @@ internal crates keep their `browse-*` names to preserve merges with the MIT upst
 ## What runs today
 
 - `bun run release:check` — the local dry run. It checks that the version agrees across `cli/package.json`,
-  `package.json`, `public/manifest.json` and the Rust workspace (`rust/Cargo.toml`, `rust/Cargo.lock`); builds the
+  `package.json`, `public/manifest.json` and the Rust workspace (`rust/Cargo.toml`, `rust/Cargo.lock`); checks the
+  embedded UI shell (`bun run build:ui` must have written `rust/crates/browse-relay/ui-dist`, its `ui-build.json`
+  version and budget); builds the
   extension zip (`scripts/package.ts`) and the npm launcher tarball (`scripts/npm-package.ts`); runs
   `scripts/check-artifacts.ts` on both; and writes `release/SHA256SUMS`. `--versions-only` stops after the version
   check, `--platform-tarball <file>` also installs the launcher next to a platform package and starts its relay and MCP

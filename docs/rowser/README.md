@@ -5,16 +5,28 @@ No secret or PII.
 
 > **Pilot 0.0.1** (initial version, in evolution and to be tested; inherited internal
 > numbering `0.4.0`). Pilot ≠ GA: formal acceptance is the operator's, and **§12-6 remains
-> open**. Product status: see [`LIMITATIONS.md`](LIMITATIONS.md) and [`ROADMAP.md`](ROADMAP.md).
-> Last measured full gate: @ `9f14af6` (2026-12-16) — F 0 / G1 0 / G2 EXIT 0 **1439 passed /
-> 0 failed / 2 ignored** (136 result lines incl. 15 doc-tests; the only 2 ignored are
-> pre-existing) / DOC 0 (14 real warnings, 0 fatal) / 35-36 OFF and 46-47 ON intact /
-> protocol v3. Logs: `/tmp/opencode/final-gate-f8/logs/`.
+> open** (M3 also open; no GA; Railway kept for now; no `//content`). Product status: see
+> [`LIMITATIONS.md`](LIMITATIONS.md), [`ROADMAP.md`](ROADMAP.md) and
+> [`CONSOLIDATION.md`](CONSOLIDATION.md).
+> **Last measured full gate: F12 @ `a0ed51e` (2026-12-17)** — F 0 / G1 0 / G2 EXIT 0
+> **1449 passed / 0 failed / 2 ignored** (137 result lines; +10 vs 1439; the only 2 ignored
+> are pre-existing and unchanged) / DOC 0 (14 pre-existing real warnings, 0 new from
+> `ui.rs`/`build.rs`) / fallback-only relay UI tests 10/10 / **35/36 OFF and 46/47 ON** intact /
+> protocol **v3**. Integration tree includes post-gate docs commits (code gate `a0ed51e`);
+> operator-authorized repo publish fast-forward 2026-12-17 (workflows unpublished). Evidence:
+> [`research/FRONTEND-P0-STATIC-SHELL.md`](research/FRONTEND-P0-STATIC-SHELL.md) §6.
+
+> **Human surface today:** a **P0 static preview shell** is served by the relay at `/ui/`
+> (Handoff/Hunts/Vault/Settings hash routes, disabled `Example only — static, not live`
+> previews, no live data, no wired actions, no bearer/token in the page, 18,400 B raw).
+> **Product/data UI is not implemented**; Q2/OP-5, C13, UI/UX-03 and OP-6 remain open
+> operator gates. See [`research/FRONTEND-P0-STATIC-SHELL.md`](research/FRONTEND-P0-STATIC-SHELL.md).
 
 ## Start here
 
 | Doc | What it answers |
 |---|---|
+| [`CONSOLIDATION.md`](CONSOLIDATION.md) | Consolidated measured state of phases 0–12 (2026-12-17): gate @ `a0ed51e`, per-phase deliveries, P0 static preview shell at `/ui/`, open gates. |
 | [`VISION.md`](VISION.md) | What Rowser is for: agent-native browser, parallel swarms, three layers (delivered / gated R&D / revolution). |
 | [`CAPACITY-AND-TRUST.md`](CAPACITY-AND-TRUST.md) | Measured capacity, detection numbers, trust model, sizing and honest limits. |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | How the Rust control plane (relay/CLI/MCP), Raptors, engines and crates fit together. |
@@ -41,8 +53,8 @@ No secret or PII.
 | [`PERCEPTION.md`](PERCEPTION.md) | AX perception, `ax_snapshot`, `act` and SoM contract and measurements. |
 | [`SOM.md`](SOM.md) | On-demand Set-of-Mark in `screenshot{som:true}`. |
 | [`BRAND.md`](BRAND.md) | Brand, palette, tone and glossary. Preferred brand: multi-raptor swarm. |
-| [`PRODUCT-VISUAL.md`](PRODUCT-VISUAL.md) | Visual concept and product intent (north star; the UI is not implemented). |
-| [`V1-UI-UX.md`](V1-UI-UX.md) | UI/UX specification for the human surface (**not implemented**). |
+| [`PRODUCT-VISUAL.md`](PRODUCT-VISUAL.md) | Visual concept and product intent (north star; product/data UI not implemented; P0 static preview shell at `/ui/` exists as static-only). |
+| [`V1-UI-UX.md`](V1-UI-UX.md) | UI/UX specification for the human surface (product/data UI not implemented; P0 static preview shell exists at `/ui/`, no live data/actions/token). |
 | [`V1-LAUNCH-VISUAL.md`](V1-LAUNCH-VISUAL.md) · [`V1-VISUAL-DISCOVERY.md`](V1-VISUAL-DISCOVERY.md) | Launch kit and visual discovery notes. |
 | [`assets/`](assets) | Wireframes, V1 kit and brand derivatives (SVG/PNG/CSS/HTML/JSON). |
 

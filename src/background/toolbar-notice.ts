@@ -95,7 +95,7 @@ async function show(tabId: number, message: string) {
   await chrome.notifications
     .create(PREFIX + tabId, {
       type: "basic",
-      iconUrl: chrome.runtime.getURL("icons/icon-128.png"),
+      iconUrl: chrome.runtime.getURL("icons/swarm-192.png"),
       title: "browse",
       message,
       requireInteraction: true,

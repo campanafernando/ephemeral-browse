@@ -1,10 +1,54 @@
 # Rowser backlog (findings + open decisions)
 
-> Current as of 2026-12-16 (Phase 8/9 continuation). Pilot 0.0.1; formal acceptance =
-> operator; §12-6 not closed. Items delivered by the continuation lanes are marked
-> **FIXED** with the measured evidence; everything unmarked is still a gate or an operator
-> decision. Canonical index: [`README.md`](README.md); limits: [`LIMITATIONS.md`](LIMITATIONS.md);
-> launch gates: [`LAUNCH-CHECKLIST.md`](LAUNCH-CHECKLIST.md).
+> Current as of 2026-12-17 (F12 frontend minimal-touch + phase 0–12 consolidation). Pilot
+> 0.0.1; formal acceptance = operator; §12-6 not closed; M3 open; no GA; Railway kept for
+> now; counts 35/36 OFF and 46/47 ON; protocol v3; no `//content`. Items delivered by the
+> continuation/F12 lanes are marked **FIXED**/delivered with the measured evidence;
+> everything unmarked is still a gate or an operator decision. Canonical index:
+> [`README.md`](README.md); consolidated state: [`CONSOLIDATION.md`](CONSOLIDATION.md);
+> limits: [`LIMITATIONS.md`](LIMITATIONS.md); launch gates:
+> [`LAUNCH-CHECKLIST.md`](LAUNCH-CHECKLIST.md).
+
+## F12 delivered (2026-12-17)
+
+- **P0 static preview shell at `/ui/`** served by the relay: deterministic embed
+  (`rust/crates/browse-relay/build.rs`; `ui-dist` or committed `ui-fallback/index.html`),
+  tokenless GET/HEAD branch in `src/ui.rs` after Fetch-Site and before Bearer; `/ui` 308;
+  `/ui/` + `/ui/index.html` `no-cache` + strong SHA-256 ETag; `/ui/assets/*` immutable;
+  misses reuse existing JSON 404 (no SPA fallback); POST/non-GET/HEAD falls through to
+  Bearer; exact CSP + nosniff + no-referrer; no `Set-Cookie`/`Content-Encoding`; 10 raw-TCP
+  tests, fallback-only 10/10.
+- **Shell source** `ui/` + `vite.ui.config.ts` + `bun run build:ui` + `scripts/ui-budget.ts`
+  + `scripts/release-check.ts` asserts: Handoff (default)/Hunts/Vault/Settings hash routes;
+  calm `Nothing waiting for you.`; disabled `Example only — static, not live` previews with
+  visible reasons; fictional `vault://browser/example/*` refs; `[hidden: N characters]`;
+  B10 capture-veto wording; OTP parked; doctor/installer copy honest; no fake metrics; no
+  inline script/style/forms/inputs/embeds; no storage/cookies/service worker/token/remote
+  URLs/fonts; a11y landmarks/skip link/44 px/reduced motion/dark+light; official swarm icons
+  byte copies. Measured budget `ui-build.json`: **18,400 B raw** (index 8,163 B ≤8 KiB with
+  29 B headroom; CSS 7,474; JS 473; icons 2,290) vs proposed ≤256 KiB ceiling (**OP-3
+  unsigned**).
+- **Extension decoupling:** `@opencode/ui` removed (8,717,743 B / 1,762 files before removal;
+  `bun.lock` −483 lines; 153 packages remain); Rowser-owned `src/status/components/` +
+  tokens; official `swarm-{16,32,192}.png` byte copies; manifest key/name/permissions/
+  version/content script/protocol untouched; `dist/` 536,248→**319,236 B** (−40.5%), release
+  zip 157,349→**129,201 B** (−17.9%); `cli/src/fs-durability.ts` effect import removed for
+  root-only typecheck. `ci.yml`/`release.yml`/`perf.yml` run `build:ui` in order in tree but
+  remain unpublished.
+- **Gate @ `a0ed51e`:** F 0 / G1 0 / G2 0 / DOC 0; **1449 passed / 0 failed / 2 ignored**
+  (137 result lines; +10 vs 1439); DOC 14 pre-existing real warnings, 0 new; fallback-only
+  10/10; TS install/typecheck/build/build:ui/UI+status tests (36 pass)/release:check/
+  folder-shape PASS; `bun test ./test` 233 pass / 8 fail pre-existing (7 `publish-cws` need
+  missing `jq`; 1 `file-size` ceiling test for 10 existing Rust errors); `verify_docs` 0;
+  counts 35/36 OFF + 46/47 ON; protocol v3; Chrome 0 before/after; operator-authorized repo publish fast-forward 2026-12-17 (workflows unpublished; no live deploy).
+- **Rust frontend exploration (10 read-only lanes):** keep static P0 embedded in relay +
+  Solid extension pages; reject WASM/SSR runtime/native/new crates now; conditional
+  in-process read-model after gates open with trigger + bench + ADR.
+- **Not delivered (open gates):** data-bearing UI (Q2/OP-5, C13, UI/UX-03, OP-6), OTP
+  auto-fill (parked), profile copy (crate-only), capability enforcement (default OFF),
+  durable replay (opt-in crate-only), remote/mobile/PWA, installer Mode 1/2 (brainstorm
+  only), real screenshots, published workflows (token lacks `workflow` scope), automated axe
+  run offline (manual static a11y checklist passed; operator Chrome smoke optional).
 
 ## 1. Stress findings (A1/A2/M1–M3/B1–B5) and capacity
 
@@ -29,7 +73,7 @@
 | P1 | Real execution of `FactorBackend` in the automatic flow (call `vault_totp`/`fill_secret`/OTP via `ToolContext` + real page evidence) | **FIXED with limits (2026-12-16, `p8-auth-p1` + `f8-auth-e2e` `bd10287`):** `RelayToolInvoker` runs the real tool through `delegate_tool` with all guards, `DriverEvidenceSource` reads closed boolean evidence from the real driver, and `human_control` action `apply` advances the flow. The automatic P1 path is now **exercised end-to-end with the Rowser profile ON** (`factor_p1_e2e.rs`: real Chrome, loopback TLS synthetic TOTP fixture, real registry, `factor_accepted`/`advanced=true`, ≥2 closed boolean signals, replay rejected, no ref/seed/code in output/audit/journal, no orphans; flag-OFF child remains `handoff`; browse-relay 361 passed / 0 failed / 1 ignored; counts 35/36 OFF & 46/47 ON preserved). A real production bug was fixed: `FactorBrowser`/`FactorTabPolicy` lifts **only** `check_paused` for the factor tool call on the lease tab (agent-initiated calls on a paused tab still refused). Residues: real mailbox, OTP relay wiring, durable replay not wired by default, quota pre-check is "registry reachable", capability pre-check is "resolver present", client UI spec. |
 | P1 | Durable replay across restarts (TOTP/recovery/OTP) | **PARTIAL (2026-12-16, `p8-auth-p1`):** durable metadata-only store exists in `rowser-vault` and is opt-in by env (`OPENCODE_BROWSER_TOTP_REPLAY_PATH` / `OPENCODE_BROWSER_OTP_REPLAY_PATH`); the relay providers still use the in-memory cache unless configured. FIFO eviction can re-allow an old code; no cross-process lock. |
 | P1 | Real `OtpResolverProvider` (IMAP TLS 993 / signed webhook) | **TLS 993 DELIVERED with limits (2026-12-16, `f8-otp-tls` `0bac305`):** `TlsImapTransport` (rustls over tokio, verification always on, platform roots, SNI, no insecure flag, no plaintext fallback; `ImapClient::connect_tls`), 7 offline loopback TLS tests with a synthetic test PKI, `rowser-vault` 116 passed/0 failed; Cargo.lock only +2 edges to already-locked crates. Limits: real mailbox = `handoff` (P5-07 parked), no STARTTLS, platform roots not exercised against a public server, webhook without provider signature, relay `resolve_before_flare` wiring still not done ([`OTP.md`](OTP.md)). |
-| P1 | Client UI: `getCoalescedEvents()`, rendered optimistic cursor, per-Raptor/panel OOB queue | Wire accepts `coalesced`; `OptimisticCursor` is visual-only with no dispatch. The UI itself is spec ([`V1-UI-UX.md`](V1-UI-UX.md)). |
+| P1 | Client UI: `getCoalescedEvents()`, rendered optimistic cursor, per-Raptor/panel OOB queue | Wire accepts `coalesced`; `OptimisticCursor` is visual-only with no dispatch. P0 static preview shell exists at `/ui/` (static-only; no live data/actions/token); the product/data UI remains spec ([`V1-UI-UX.md`](V1-UI-UX.md)) and gated ([`research/FRONTEND-P0-STATIC-SHELL.md`](research/FRONTEND-P0-STATIC-SHELL.md)). |
 | P1 | Journal v2→v1 downgrade with active flow discards entry metadata in the old binary | No secret loss (metadata only); documented. |
 | P2 | WebP/PNG/WebRTC/rayon/new codec | Only with bench/ADR (WebRTC only ADR-2 trigger). |
 
@@ -78,9 +122,13 @@
 | PF-P0-02 | `dhat` blocked (outside the offline cache) | dhat as dev-dep when the owning lane allows + network. |
 | §12-6 (gaps) | Triggers 1/2/3 without complete evidence; CEF runtime spike executed (2026-12-16) but no production engine and AX unsupported; operator decision/amendment on "CEF evaluated and passed over" pending; >100/host not demonstrated | Controlled egress to attribute 40.1%; host with no pid cap; operator amendment decision on CEF; staffing evidence ≥2 quarters. |
 | Infra low-cost V1 | Recommendation `[P]` in [`research/RESEARCH-INFRA-HOSTING.md`](research/RESEARCH-INFRA-HOSTING.md) §14 + [`research/LOW-COST-V1.md`](research/LOW-COST-V1.md): one scoped x86 host 4/8 GB (≤8/16) with the relay co-located, admission 4–8 + bounded queue, BYO external agent via MCP/CLI, encrypted backup €0–3.20 → **≈ €6–20/month excl. VAT** (typical €8–15) vs the old CPX42+CAX11 €65.98–76.48 baseline; **no purchase/provisioning/DNS/provider account/deploy was done** | Operator approves the plan, provider/plan and monthly ceiling; purchase/provisioning/DNS/relay switch = operator gate. |
-| OpenCode decoupling (next directive) | Inventory read-only at `78754c5` (`research/OPENCODE-DECOUPLING.md`): MCP **remains the OpenCode browse fork** (`browse-*`, protocol v3, extension, `browser-mcp`); decoupling targets are direct OpenCode product assumptions (`opencode.json`, OpenCode client/session surface, npm/update/install/extension naming, dev-env paths); agent-first MCP with optional future CLI; no breaking rename done | Operator directive next session (consolidation + OpenCode decoupling) + operator answers to the open questions in the note §8; protocol v3/extension compatibility to keep per clarification |
-| Swarm symbol vector | Only JPEG presentation raster (crop+scale derivatives) | Brand owner to provide vector/high-resolution standalone for print/large. |
+| OpenCode decoupling | Inventory read-only at `78754c5` (`research/OPENCODE-DECOUPLING.md`): MCP **remains the OpenCode browse fork** (`browse-*`, protocol v3, extension, `browser-mcp`); decoupling targets are direct OpenCode product assumptions (`opencode.json`, OpenCode client/session surface, npm/update/install/extension naming, dev-env paths); agent-first MCP with optional future CLI. F11 research adds adapter/session-seam design (`research/HARNESS-PLUG-AND-PLAY-FEFO.md`); F12 removed `@opencode/ui` from extension status pages; no breaking rename/protocol change done | Operator answers to the open questions in the note §8 + HARNESS operator decisions (A1–A10, B11–B18, C19–C25, D26–D32); protocol v3/extension compatibility to keep per clarification |
+| Swarm symbol vector | Only JPEG presentation raster (crop+scale derivatives; official byte copies used in `/ui/` and extension) | Brand owner to provide vector/high-resolution standalone for print/large (OP-4). |
 | Installer Q1–Q8 | Version/channel/pinned runtime/signing/`doctor`/Native Messaging/Raptor browsers | Approve minimum P0 scope (Q1/Q2/Q6) before P1. |
+| UI v1 stack/budget/brand/copy (OP-3/OP-4/OP-10) | P0 static preview shell exists at `/ui/` (18,400 B raw; index 8,163 B with 29 B headroom); product/data UI not implemented | Sign off OP-3 stack/budget (proposed ≤256 KiB raw), OP-4 vector brand asset, OP-10 copy/nav/i18n/anti-fatigue/screenshot policy + C11–C15. |
+| UI data access/token/protocol (Q2/OP-5, OP-6, OP-13) | P0 shell has no live data, wired actions or bearer/token; data-bearing UI blocked | Decide data access without Bearer in page, out-of-band token delivery, protocol gaps P-1..P-13. |
+| Release/CI (A2/B5/OP-12) | Workflows fixed in tree (incl. F12 `build:ui` order) but unpublished; GitHub `workflow` scope missing; binary-size baseline empty until real CI run | Refresh token scope, publish workflows, seed real `linux-x64` baseline; decide release gate. |
+| Frontend residual checks | Automated axe unavailable offline (manual static a11y smoke checklist passed); TS pre-existing 8 failures (`jq` missing; `file-size` Rust ceilings) untouched; local binary-size baseline empty (`zig`/`cargo-zigbuild` absent) | Optional offline axe/operator Chrome smoke; decide whether to fix pre-existing TS/tooling thresholds; CI seeds real `linux-x64`. |
 
 Links: [`V1-CONSOLIDATION.md`](history/V1-CONSOLIDATION.md) · [`LIMITATIONS.md`](LIMITATIONS.md) ·
 [`LAUNCH-CHECKLIST.md`](LAUNCH-CHECKLIST.md) · [`ROADMAP.md`](ROADMAP.md) ·

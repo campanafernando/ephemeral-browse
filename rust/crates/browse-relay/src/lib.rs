@@ -37,6 +37,7 @@ mod relay;
 mod serve;
 mod tabs;
 mod tools;
+mod ui;
 mod watchdog;
 
 pub use browser::RelayBrowser;

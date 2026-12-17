@@ -1,21 +1,17 @@
-/* The onboarding guide, after Console's Connect OpenCode card (opencode-console features/onboarding). */
+/* The onboarding guide: one card, steps that check themselves, flat Rowser surfaces. */
 .page {
-  --hair: 0.5px;
-  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
   max-width: 720px;
   margin: 0 auto;
   padding: 32px 24px 64px;
-  font-size: 13px;
-  line-height: 20px;
-  letter-spacing: -0.04px;
+  font-size: 14px;
+  line-height: 1.5;
 }
 
 .guide {
   margin-top: 24px;
-  border: 0.5px solid var(--v2-border-border-muted);
-  border-radius: 6px;
-  background: var(--v2-background-bg-layer-01);
+  border: 1px solid var(--rs-border);
+  border-radius: var(--rs-radius-card);
+  background: var(--rs-surface);
   overflow: hidden;
 }
 
@@ -36,13 +32,13 @@
   gap: 6px;
   font-size: 15px;
   line-height: 20px;
-  font-weight: var(--font-weight-medium);
+  font-weight: 600;
   letter-spacing: 0;
 }
 
 .guide-sub,
 .muted {
-  color: var(--v2-text-text-muted);
+  color: var(--rs-fg-secondary);
 }
 
 /* The outdated CLI line sits directly under the connection, before the steps. */
@@ -59,8 +55,8 @@
   display: inline-flex;
   gap: 6px;
   transition:
-    opacity 250ms var(--ease-out),
-    transform 250ms var(--ease-out);
+    opacity var(--rs-motion-base) var(--rs-ease),
+    transform var(--rs-motion-base) var(--rs-ease);
   @starting-style {
     opacity: 0;
     transform: translateX(-4px);
@@ -68,7 +64,7 @@
 }
 
 .guide-connected .ok {
-  color: var(--v2-state-fg-success);
+  color: var(--rs-ok);
 }
 
 .tabs {
@@ -87,10 +83,10 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--v2-text-text-faint);
-  font-weight: var(--font-weight-medium);
+  color: var(--rs-fg-subtle);
+  font-weight: 600;
   line-height: 13px;
-  transition: color 150ms ease;
+  transition: color var(--rs-motion-fast) var(--rs-ease);
 }
 
 .tab > span {
@@ -98,37 +94,23 @@
   align-items: center;
   height: 28px;
   padding: 0 11px;
-  border-radius: 6px;
-  transition: background-color 150ms ease;
+  border-radius: var(--rs-radius-sm);
+  transition: background-color var(--rs-motion-fast) var(--rs-ease);
 }
 
 .tab[data-selected] {
-  color: var(--v2-text-text-base);
-}
-
-.tab:focus-visible {
-  outline: none;
-}
-
-.tab:focus-visible > span {
-  outline: 2px solid var(--v2-border-border-focus);
+  color: var(--rs-fg);
 }
 
 .tab-indicator {
   position: absolute;
   left: 0;
   bottom: 0;
-  height: 1px;
-  background: linear-gradient(
-    to right,
-    transparent 11px,
-    var(--v2-border-border-inverse) 11px,
-    var(--v2-border-border-inverse) calc(100% - 11px),
-    transparent calc(100% - 11px)
-  );
+  height: 2px;
+  background: var(--rs-accent);
   transition:
-    transform 250ms var(--ease-in-out),
-    width 250ms var(--ease-in-out);
+    transform var(--rs-motion-base) var(--rs-ease),
+    width var(--rs-motion-base) var(--rs-ease);
 }
 
 .guide-body {
@@ -162,29 +144,30 @@
   place-items: center;
   width: 20px;
   height: 20px;
-  border-radius: 9999px;
-  background: var(--v2-background-bg-button-neutral);
-  box-shadow: var(--v2-elevation-button-neutral);
-  color: var(--v2-text-text-muted);
+  border: 1px solid var(--rs-border-strong);
+  border-radius: var(--rs-radius-pill);
+  background: var(--rs-surface);
+  color: var(--rs-fg-secondary);
   font-size: 11px;
   line-height: 12px;
-  font-weight: var(--font-weight-medium);
+  font-weight: 600;
   transition:
-    background-color 200ms ease,
-    color 200ms ease;
+    background-color var(--rs-motion-fast) var(--rs-ease),
+    border-color var(--rs-motion-fast) var(--rs-ease),
+    color var(--rs-motion-fast) var(--rs-ease);
 }
 
 .step[data-done] .num {
-  background: linear-gradient(rgb(255 255 255 / 0.06), rgb(255 255 255 / 0)), var(--v2-background-bg-inverse);
-  box-shadow: inset 0 0 0 0.5px var(--v2-border-border-base);
-  color: var(--v2-text-text-inverse);
+  border-color: transparent;
+  background: var(--rs-accent-text);
+  color: var(--rs-on-accent);
 }
 
 .line {
   flex: 1;
-  width: var(--hair);
+  width: 1px;
   min-height: 12px;
-  background: var(--v2-border-border-strong);
+  background: var(--rs-border-strong);
 }
 
 .step:last-child .line {
@@ -211,21 +194,21 @@
 }
 
 .step-title {
-  font-size: 13px;
+  font-size: 14px;
   line-height: 20px;
-  font-weight: var(--font-weight-medium);
+  font-weight: 600;
   letter-spacing: 0;
 }
 
 .step-desc {
-  color: var(--v2-text-text-muted);
+  color: var(--rs-fg-secondary);
 }
 
 .step-desc .kbd {
   margin: 0 2px;
 }
 
-.num [data-component="icon"] {
+.num .rs-icon {
   width: 16px;
   height: 16px;
 }
@@ -233,13 +216,13 @@
 .kbd {
   display: inline-flex;
   align-items: center;
-  height: 18px;
-  padding: 0 3px;
-  border-radius: 2px;
-  background: linear-gradient(rgb(255 255 255 / 0.06), rgb(255 255 255 / 0)), var(--v2-background-bg-layer-02);
-  box-shadow: inset 0 0 0 0.5px var(--v2-border-border-base);
-  color: var(--v2-text-text-base);
-  font-family: var(--font-family-mono);
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid var(--rs-border);
+  border-radius: 4px;
+  background: var(--rs-surface-sunken);
+  color: var(--rs-fg);
+  font-family: var(--rs-font-mono);
   font-size: 13px;
   line-height: 16px;
   font-weight: 500;
@@ -253,14 +236,14 @@
   align-self: flex-start;
   align-items: stretch;
   max-width: 100%;
-  height: 32px;
-  border-radius: 6px;
-  background: var(--v2-background-bg-button-neutral);
-  box-shadow: var(--v2-elevation-button-neutral);
+  min-height: var(--rs-target-min);
+  border: 1px solid var(--rs-border);
+  border-radius: var(--rs-radius-control);
+  background: var(--rs-surface);
   overflow: hidden;
 }
 
-.cmd-menu [data-component="icon"] {
+.cmd-menu .rs-icon {
   width: 16px;
   height: 16px;
 }
@@ -270,28 +253,29 @@
   flex: none;
   align-items: center;
   gap: 4px;
+  min-height: var(--rs-target-min);
   padding: 0 8px 0 12px;
   border: 0;
   background: transparent;
-  color: var(--v2-text-text-muted);
-  font-weight: var(--font-weight-medium);
+  color: var(--rs-fg-secondary);
+  font-weight: 600;
   white-space: nowrap;
-  transition: background-color 150ms ease;
+  transition: background-color var(--rs-motion-fast) var(--rs-ease);
 }
 
 .cmd-menu[aria-expanded="true"] {
-  background: var(--v2-overlay-simple-overlay-hover);
+  background: var(--rs-hover);
 }
 
 .cmd-menu:focus-visible {
-  outline: 2px solid var(--v2-border-border-focus);
+  outline: 3px solid var(--rs-focus-color);
   outline-offset: -3px;
 }
 
 .cmd-sep {
   flex: none;
-  width: var(--hair);
-  background: var(--v2-border-border-strong);
+  width: 1px;
+  background: var(--rs-border);
 }
 
 .cmd-text {
@@ -315,7 +299,7 @@
   scrollbar-width: none;
 }
 
-/* A prompt to paste, as Console's code snippets: it wraps over as many lines as it needs, the copy button in its corner. */
+/* A prompt to paste: it wraps over as many lines as it needs, the copy button in its corner. */
 .prompt {
   position: relative;
   min-width: 0;
@@ -323,12 +307,12 @@
 
 .prompt pre {
   margin: 0;
-  padding: 12px 44px 12px 16px;
-  border-radius: 6px;
-  background: var(--v2-background-bg-layer-02);
-  box-shadow: inset 0 0 0 0.5px var(--v2-border-border-muted);
-  color: var(--v2-text-text-base);
-  font-family: var(--font-family-mono);
+  padding: 12px 56px 12px 16px;
+  border: 1px solid var(--rs-border);
+  border-radius: var(--rs-radius-control);
+  background: var(--rs-surface-sunken);
+  color: var(--rs-fg);
+  font-family: var(--rs-font-mono);
   font-size: 13px;
   line-height: 20px;
   letter-spacing: 0;
@@ -336,42 +320,42 @@
   overflow-wrap: anywhere;
 }
 
-.prompt > [data-component="icon-button-v2"] {
+.prompt > .rs-icon-button {
   position: absolute;
-  top: 8px;
-  inset-inline-end: 8px;
+  top: 6px;
+  inset-inline-end: 6px;
 }
 
 @media (hover: hover) and (pointer: fine) {
   .tab:hover {
-    color: var(--v2-text-text-base);
+    color: var(--rs-fg);
   }
   .tab:hover > span,
   .cmd-menu:hover {
-    background: var(--v2-overlay-simple-overlay-hover);
+    background: var(--rs-hover);
   }
 }
 
-/* Links in the guide read as Console's: the text's own colour, underlined with a hairline that darkens on hover. */
+/* Links in the guide read inline with a hairline that darkens on hover. */
 .guide .link {
   border: 0;
   background: none;
-  padding: 0;
+  padding: 2px 0;
   font: inherit;
-  font-weight: var(--font-weight-medium);
+  font-weight: 600;
   color: inherit;
   text-decoration: underline;
   text-decoration-thickness: 1px;
   text-underline-offset: 3px;
-  text-decoration-color: var(--v2-border-border-strong);
+  text-decoration-color: var(--rs-border-strong);
   white-space: nowrap;
   cursor: pointer;
 }
 
 @media (hover: hover) and (pointer: fine) {
   .guide .link:hover {
-    color: var(--v2-text-text-base);
-    text-decoration-color: var(--v2-text-text-base);
+    color: var(--rs-fg);
+    text-decoration-color: var(--rs-fg);
   }
 }
 
@@ -379,7 +363,7 @@
   display: flex;
   align-items: baseline;
   gap: 10px;
-  color: var(--v2-text-text-muted);
+  color: var(--rs-fg-secondary);
 }
 
 .pulse {
@@ -388,7 +372,7 @@
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--v2-state-fg-warning);
+  background: var(--rs-warn);
   transform: translateY(-1px);
   animation: pulse 1.6s ease-in-out infinite;
 }
@@ -423,7 +407,7 @@
   flex: none;
   width: 1px;
   height: 12px;
-  background: var(--v2-border-border-strong);
+  background: var(--rs-border-strong);
 }
 
 .onboarding-command-hint {
@@ -432,19 +416,19 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-family: var(--font-family-mono);
+  font-family: var(--rs-font-mono);
   font-size: 11px;
   font-weight: 400;
   line-height: 11px;
   letter-spacing: 0;
 }
 
-.onboarding-command-menu [data-component="menu-v2-item"][data-checked] [data-slot="menu-v2-item-content"] {
-  color: var(--v2-text-text-base);
-  font-weight: var(--font-weight-regular);
+.onboarding-command-menu [data-checked] .rs-menu-item-content {
+  color: var(--rs-fg);
+  font-weight: 600;
 }
 
-.onboarding-command-menu [data-component="menu-v2-item"] [data-slot="menu-v2-item-indicator"] {
+.onboarding-command-menu .rs-menu-item-indicator {
   display: none;
 }
 

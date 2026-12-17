@@ -1,0 +1,166 @@
+/* Rowser design tokens for the extension status pages.
+ * Derived from docs/rowser/assets/v1/tokens.css and docs/rowser/BRAND.md.
+ * Official palette: core #0F172A, burnt rust #D9531E, tactical slate #475569, cool steel #94A3B8.
+ * Light is the primary surface; dark follows prefers-color-scheme and data-color-scheme with the same semantics.
+ * Contrast rule: normal text/button labels on light use rust-strong #B23A0F (5.99:1 on white) with white text;
+ * dark accent text/buttons use #F08A5D with #0F172A text. #D9531E is for large text, graphics and dark surfaces;
+ * #94A3B8 is never body text on light; #64748B is never meaningful text on dark.
+ * System fonts only; flat surfaces (one soft card shadow max); motion 120-180ms; targets 44px.
+ */
+:root {
+  color-scheme: light dark;
+
+  /* Brand (official BRAND.md) */
+  --rs-core: #0F172A;
+  --rs-rust: #D9531E;
+  --rs-slate: #475569;
+  --rs-steel: #94A3B8;
+
+  /* UI extensions (documented, not brand changes) */
+  --rs-canvas: #F5F6F8;
+  --rs-white: #FFFFFF;
+  --rs-border-light: #E2E8F0;
+  --rs-rust-strong: #B23A0F;
+  --rs-rust-on-dark: #F08A5D;
+
+  /* Semantic surfaces and ink */
+  --rs-bg: var(--rs-canvas);
+  --rs-surface: var(--rs-white);
+  --rs-surface-sunken: var(--rs-canvas);
+  --rs-border: var(--rs-border-light);
+  --rs-border-strong: #CBD5E1;
+  --rs-fg: var(--rs-core);
+  --rs-fg-secondary: var(--rs-slate);
+  --rs-fg-subtle: #5F6F86;
+  --rs-fg-muted: var(--rs-steel);
+  --rs-accent: var(--rs-rust);
+  --rs-accent-text: var(--rs-rust-strong);
+  --rs-accent-hover: #9A300B;
+  --rs-on-accent: #FFFFFF;
+  --rs-inverse-bg: var(--rs-core);
+  --rs-inverse-fg: #FFFFFF;
+  --rs-hover: rgba(15, 23, 42, 0.05);
+  --rs-active: rgba(15, 23, 42, 0.09);
+  --rs-danger: #B42318;
+  --rs-warn: #B54708;
+  --rs-ok: #067647;
+  --rs-warn-bg: #FFFAEB;
+  --rs-warn-border: #FEC84B;
+
+  /* Typography (system stacks only) */
+  --rs-font-sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --rs-font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --rs-text-display: 700 28px/1.2 var(--rs-font-sans);
+  --rs-text-title: 650 20px/1.3 var(--rs-font-sans);
+  --rs-text-card: 600 15px/1.35 var(--rs-font-sans);
+  --rs-text-body: 400 14px/1.5 var(--rs-font-sans);
+  --rs-text-meta: 400 12px/1.4 var(--rs-font-sans);
+  --rs-text-label: 600 11px/1.3 var(--rs-font-sans);
+
+  /* Spacing (4/8 grid) */
+  --rs-space-1: 4px;
+  --rs-space-2: 8px;
+  --rs-space-3: 12px;
+  --rs-space-4: 16px;
+  --rs-space-5: 20px;
+  --rs-space-6: 24px;
+  --rs-space-8: 32px;
+  --rs-space-10: 40px;
+  --rs-space-12: 48px;
+
+  /* Radius */
+  --rs-radius-sm: 6px;
+  --rs-radius-control: 10px;
+  --rs-radius-card: 14px;
+  --rs-radius-pill: 999px;
+
+  /* Elevation: flat by design, one soft card shadow max */
+  --rs-shadow-card: 0 1px 2px rgba(15, 23, 42, 0.06), 0 8px 24px rgba(15, 23, 42, 0.06);
+
+  /* Motion: state changes only, no decorative animation */
+  --rs-motion-fast: 120ms;
+  --rs-motion-base: 180ms;
+  --rs-ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Targets and focus */
+  --rs-target-min: 44px;
+  --rs-focus-color: var(--rs-rust-strong);
+}
+
+/* Explicit light attribute and default light theme share the :root values above. */
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-color-scheme="light"]) {
+    --rs-bg: #0B1220;
+    --rs-surface: #111C30;
+    --rs-surface-sunken: #0E1729;
+    --rs-border: #22314A;
+    --rs-border-strong: #3B4D6B;
+    --rs-fg: #E2E8F0;
+    --rs-fg-secondary: #94A3B8;
+    --rs-fg-subtle: #94A3B8;
+    --rs-accent: var(--rs-rust-on-dark);
+    --rs-accent-text: var(--rs-rust-on-dark);
+    --rs-accent-hover: #F5A27C;
+    --rs-on-accent: #0F172A;
+    --rs-inverse-bg: #E2E8F0;
+    --rs-inverse-fg: #0B1220;
+    --rs-hover: rgba(226, 232, 240, 0.08);
+    --rs-active: rgba(226, 232, 240, 0.14);
+    --rs-ok: #75E0A7;
+    --rs-warn: #FEC84B;
+    --rs-danger: #FDA29B;
+    --rs-warn-bg: rgba(254, 200, 75, 0.08);
+    --rs-warn-border: rgba(254, 200, 75, 0.35);
+    --rs-focus-color: var(--rs-rust-on-dark);
+  }
+}
+
+:root[data-color-scheme="dark"] {
+  --rs-bg: #0B1220;
+  --rs-surface: #111C30;
+  --rs-surface-sunken: #0E1729;
+  --rs-border: #22314A;
+  --rs-border-strong: #3B4D6B;
+  --rs-fg: #E2E8F0;
+  --rs-fg-secondary: #94A3B8;
+  --rs-fg-subtle: #94A3B8;
+  --rs-accent: var(--rs-rust-on-dark);
+  --rs-accent-text: var(--rs-rust-on-dark);
+  --rs-accent-hover: #F5A27C;
+  --rs-on-accent: #0F172A;
+  --rs-inverse-bg: #E2E8F0;
+  --rs-inverse-fg: #0B1220;
+  --rs-hover: rgba(226, 232, 240, 0.08);
+  --rs-active: rgba(226, 232, 240, 0.14);
+  --rs-ok: #75E0A7;
+  --rs-warn: #FEC84B;
+  --rs-danger: #FDA29B;
+  --rs-warn-bg: rgba(254, 200, 75, 0.08);
+  --rs-warn-border: rgba(254, 200, 75, 0.35);
+  --rs-focus-color: var(--rs-rust-on-dark);
+}
+
+:root[data-color-scheme="light"] {
+  --rs-focus-color: var(--rs-rust-strong);
+}
+
+/* One visible keyboard focus ring everywhere: 3px rust, 2px offset. */
+:focus-visible {
+  outline: 3px solid var(--rs-focus-color);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --rs-motion-fast: 0ms;
+    --rs-motion-base: 0ms;
+  }
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+  }
+}

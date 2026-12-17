@@ -1,8 +1,6 @@
 // The relay address and pairing code form, on both pages: saves them, reconnects, and says how it went.
 import { createEffect, createSignal, Show } from "solid-js"
-import { Button } from "@opencode/ui/button"
-import { Field } from "@opencode/ui/field"
-import { TextInput } from "@opencode/ui/text-input"
+import { Button, Field, TextInput } from "./components"
 import { relayResultText, relayResultTone, type RelayResult } from "./describe"
 import { Note, Rich, type Relay } from "./ui"
 
@@ -87,7 +85,7 @@ export function RelayForm(props: { relay: Relay; help?: boolean; remote?: boolea
       </div>
       <Show when={result()}>
         {(shown) => (
-          <Note tone={relayResultTone(shown().status)}>
+          <Note tone={relayResultTone(shown().status)} live>
             <Rich text={relayResultText(shown().status, shown().address ?? "", props.relay.state()?.pairing === "code")} />
           </Note>
         )}

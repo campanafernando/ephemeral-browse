@@ -28,10 +28,18 @@
   `_MAX_INFLIGHT` / `_MAX_QUEUE`, clamped 1–8 / 1–8 / 0–8; typed refusal before any spawn) —
   [`research/CAPACITY-ADMISSION.md`](research/CAPACITY-ADMISSION.md). No idle-slots endpoint
   (C12: "64 slots" is illustrative).
-- **No UI:** [`V1-UI-UX.md`](V1-UI-UX.md)/prototype are spec/wireframe over real primitives;
-  hostname/auth/tenancy (C13), Vault/Metrics on desktop, C3 banner and UX-03 policy are open
-  operator decisions. C11/C12/C15 counters (Flares, slots, progress/time) have **no**
-  telemetry today — do not draw them as real metrics.
+- **UI:** a **P0 static preview shell** exists at `/ui/` (served by the relay):
+  Handoff/Hunts/Vault/Settings hash routes with disabled `Example only — static, not live`
+  previews, fictional `vault://browser/example/*` refs, `[hidden: N characters]`
+  placeholder, no live data, no wired actions, no bearer/token in page, no cookies/storage/
+  service worker, no fake metrics, no remote/mobile UI. The **product/data UI is not
+  implemented**; [`V1-UI-UX.md`](V1-UI-UX.md)/prototype remain spec/wireframe over real
+  primitives, and hostname/auth/tenancy (C13), data access without Bearer in page
+  (Q2/OP-5), out-of-band token delivery (OP-6), Vault/Metrics on desktop, C3 banner, UX-03
+  high-impact policy, OP-3 stack/budget sign-off, OP-4 brand vector and OP-10 copy/nav/
+  i18n/screenshot policy are open operator decisions. C11/C12/C15 counters (Flares, slots,
+  progress/time) have **no** telemetry today — do not draw them as real metrics. Evidence:
+  [`research/FRONTEND-P0-STATIC-SHELL.md`](research/FRONTEND-P0-STATIC-SHELL.md).
 - **Profile:** the `rowser` binary selects the Rowser profile by default (46/47 tools); the
   legacy `browse`/`ephemeral-browse` aliases select the legacy profile (35/36). The profile can
   be overridden with `--profile rowser|legacy`, `ROWSER_PROFILE` (fallback
@@ -91,26 +99,34 @@
 ## 4. Release, CI and operation
 
 - **CI/release:** A2 is fixed (workflows `-p rowser`, `release.yml` dispatch dry run,
-  `@ephemeral/rowser`, per-target size script) and locally validated; the workflows are **not
+  `@ephemeral/rowser`, per-target size script) and locally validated; F12 also added
+  `build:ui` in order to `ci.yml`/`release.yml`/`perf.yml` in tree. The workflows are **not
   published to GitHub** because the current `gh` token lacks the `workflow` scope
   (`gist, read:org, repo`), so no GitHub Actions run was executed and the binary-size baseline
-  is empty until a real CI run seeds it (B5). The last measured full gate is @ `9f14af6`
-  (2026-12-16): F 0 / G1 0 / G2 EXIT 0 1439 passed / 0 failed / 2 ignored (136 result lines
-  incl. 15 doc-tests); DOC 0 (14 real warnings, 0 fatal).
+  is empty until a real CI run seeds it (B5). F12 `release:check` asserts the UI shell budget
+  (18,400 B raw measured vs proposed ≤256 KiB ceiling, OP-3 unsigned; index 8,163 B with 29 B
+  headroom), version, no source maps/pairing and referenced assets. The last measured full
+  gate is **@ `a0ed51e` (2026-12-17)**: F 0 / G1 0 / G2 EXIT 0 **1449 passed / 0 failed /
+  2 ignored** (137 result lines; +10 vs 1439); DOC 0 (14 pre-existing real warnings, 0 new);
+  counts 35/36 OFF and 46/47 ON; protocol v3. Previous gate @ `9f14af6` (2026-12-16):
+  1439 passed / 0 failed / 2 ignored, DOC 0 (14 real warnings). `bun test ./test` has 8
+  pre-existing failures (7 `publish-cws` tests need missing `jq`; 1 `file-size` ceiling test
+  reflects 10 existing Rust errors); `scripts/folder-shape.sh` reports 0 errors.
 - **Daemon/doctor:** `rowser doctor [--json]` is implemented read-only (it never starts,
   stops or switches the relay) and the deploy artifacts exist under `deploy/`. Switching the
   live relay `:19988` to Rowser, installing the unit and pairing/2FA remain operator gates.
   Pinned managed runtime and signing are still plan.
-- **Operation of this host (measured 2026-12-16, may change):** `/root` was relieved from 95%
-  (271 MB free) to 55% (2.1 GB free) by moving preserved caches/artifacts to
-  `/tmp/opencode/root-moved/` (sha256 manifests + symlinks; nothing deleted); 36 backup
-  tarballs are preserved under `/tmp/opencode/backups-moved/`. Railway read-only:
-  `opencode-data` volume 4689.3/5000 MB = 93.8%, `opencode` service 1 h memory max ~88% of
-  8 GB, cost **$15.91 current / $39.85 estimated > hard 30** (soft 15 exceeded) = operator
-  financial decision. OpenCode DB has ~167 MB recoverable by `VACUUM` (operator window with a
-  backup+restore round first); receiver backup retention not converged. Detail and plan in
-  backlog §4 — these are operational risks of the development environment, **not** claims
-  about the product on another host.
+- **Operation of this host (measured 2026-12-16/17, may change):** `/root` was relieved from
+  95% (271 MB free) to 55–56% (~2.0–2.1 GB free) by moving preserved caches/artifacts off
+  `/root` (sha256 manifests + symlinks; nothing deleted); 40 backup tarballs (36 hourly + 4
+  predeploy) are preserved outside the repo. Railway read-only: `opencode-data` volume API
+  4689.3/5000 MB = **93.8%** vs local `df /root` **56%** (platform metric lagging/high-water;
+  local df is current truth), `opencode` service 1 h memory max **8.00/8 GB**, cost
+  **$16.38 current / $40.43 estimated > hard 30** (soft 15 exceeded) = operator financial
+  decision; Railway is kept for now. OpenCode DB has ~165–167 MB recoverable by `VACUUM`
+  (operator window with a backup+restore round first); receiver backup retention not
+  converged. Detail and plan in backlog §4 — these are operational risks of the development
+  environment, **not** claims about the product on another host.
 - **Supply chain:** prebuilt CEF without verified signature; `Cargo.lock` without `cxx`
   (standalone bridge outside the workspace); new dependencies require trigger+bench/ADR.
 
@@ -118,7 +134,8 @@
 
 `//content` at runtime · a CEF production engine or browser parity of `ContentEngine` (the
 2026-12-16 CEF runtime spike is a spike; AX unsupported) ·
->100 Raptors/host · 64 slots / 0 Flares / 65% as metrics · existing mobile/web UI ·
+>100 Raptors/host · 64 slots / 0 Flares / 65% as metrics · product/data UI (only a static
+preview shell at `/ui/` exists: no live data, wired actions or token) ·
 browser-context pool via extension · WebRTC in Flare · single-use across restarts without the
 replay envs · binary size from another target · shared-host perf numbers as a production
-promise · the green final gate as formal acceptance or GA (it is measured @ `9f14af6`; acceptance is the operator's).
+promise · the green final gate as formal acceptance or GA (it is measured @ `a0ed51e`; acceptance is the operator's).

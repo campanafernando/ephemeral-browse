@@ -57,7 +57,7 @@ export async function sync(tabId: number, page: PageStatus | undefined, sessionN
   await chrome.notifications
     .create(PREFIX + tabId, {
       type: "basic",
-      iconUrl: chrome.runtime.getURL("icons/icon-128.png"),
+      iconUrl: chrome.runtime.getURL("icons/swarm-192.png"),
       title: "browse",
       message: `${sessionName(page?.sessionId)} needs you on ${origin}`,
       ...(page?.message ? { contextMessage: page.message } : {}),

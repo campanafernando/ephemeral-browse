@@ -5,11 +5,7 @@
 import { createEffect, createMemo, createSignal, For, Match, onCleanup, Show, Switch, type JSX } from "solid-js"
 import { render } from "solid-js/web"
 import { Tabs } from "@kobalte/core/tabs"
-import { Button } from "@opencode/ui/button"
-import { Icon } from "@opencode/ui/icon"
-import { IconButton } from "@opencode/ui/icon-button"
-import { Menu } from "@opencode/ui/menu"
-import { TextInput } from "@opencode/ui/text-input"
+import { Button, Icon, IconButton, Menu, TextInput } from "./components"
 import { relayPorts, unpackedExtensionId, unpackedReloadAdvice } from "../agent-relay/protocol"
 import { probeRelayPort, type RelayProbe } from "../agent-relay/probe"
 import { cliUpdateCommand, cliUpdateNotice } from "../shared/protocol"
@@ -203,7 +199,7 @@ function Onboarding() {
         <Show when={connected() ? cliUpdateNotice(relay.state()?.autoUpdate) : undefined}>
           {(notice) => (
             <div class="guide-notice">
-              <Note tone="warn">
+              <Note tone="warn" live>
                 <Rich text={cliUpdateText(notice())} />
               </Note>
             </div>
@@ -350,6 +346,9 @@ function Command(props: { text: string; label: string; picker?: JSX.Element }) {
           icon={<Icon name={copied() === "check" ? "check" : "copy"} size="small" />}
           onClick={() => void navigator.clipboard.writeText(props.text).then(flash)}
         />
+        <span class="sr-only" role="status" aria-live="polite">
+          {copied() === "check" ? "Copied" : ""}
+        </span>
       </div>
     </div>
   )
@@ -368,6 +367,9 @@ function Prompt(props: { text: string }) {
         icon={<Icon name={copied() === "check" ? "check" : "copy"} size="small" />}
         onClick={() => void navigator.clipboard.writeText(props.text).then(flash)}
       />
+      <span class="sr-only" role="status" aria-live="polite">
+        {copied() === "check" ? "Copied" : ""}
+      </span>
     </div>
   )
 }
@@ -472,7 +474,7 @@ function AgentStep(props: {
         <Match when={props.step.kind === "pair" && props.step}>
           {(pair) => (
             <>
-              <Note tone="warn">
+              <Note tone="warn" live>
                 {pair().reason === "code-rejected"
                   ? `${capitalized(here(pair().remote))} didn't accept the pairing code: it was mistyped, already used or expired.`
                   : pair().reason === "refused"
@@ -503,7 +505,7 @@ function AgentStep(props: {
           {(connecting) => <Waiting>{connecting().pairing ? "Pairing" : "Connecting"} with {here(connecting().remote)}…</Waiting>}
         </Match>
         <Match when={kind() === "update-cli"}>
-          <Note tone="warn">
+          <Note tone="warn" live>
             This extension is newer than the browse CLI on this computer. Run this, then restart your agent. (With automatic
             updates on, the CLI catches up by itself within a day.)
           </Note>
@@ -513,12 +515,12 @@ function AgentStep(props: {
           <Show
             when={!unpacked()}
             fallback={
-              <Note tone="warn">
+              <Note tone="warn" live>
                 <Rich text={unpackedReloadAdvice} />
               </Note>
             }
           >
-            <Note tone="warn">
+            <Note tone="warn" live>
               This extension is older than the browse CLI on this computer. Chrome updates it within a few hours; to update
               now, open the extensions page, turn on Developer mode and click Update.
             </Note>
@@ -530,7 +532,7 @@ function AgentStep(props: {
           </Show>
         </Match>
         <Match when={kind() === "mismatch"}>
-          <Note tone="warn">This extension and the browse CLI on this computer don't match. Run install again, then reconnect.</Note>
+          <Note tone="warn" live>This extension and the browse CLI on this computer don't match. Run install again, then reconnect.</Note>
           <div class="actions">
             <Button variant="neutral" icon="refresh" onClick={() => props.relay.send({ type: "agents.reconnect" })}>
               Reconnect
@@ -538,7 +540,7 @@ function AgentStep(props: {
           </div>
         </Match>
         <Match when={kind() === "conflict"}>
-          <Note tone="warn">
+          <Note tone="warn" live>
             browse in another browser or profile holds the relay's connection. Close it there (or quit that browser), then
             reconnect.
           </Note>
@@ -550,7 +552,7 @@ function AgentStep(props: {
         </Match>
       </Switch>
 
-      <Show when={props.linkNote}>{(text) => <Note>{text()}</Note>}</Show>
+      <Show when={props.linkNote}>{(text) => <Note live>{text()}</Note>}</Show>
     </>
   )
 }
@@ -600,7 +602,7 @@ function CodeForm(props: { relay: Relay; label: string; onPaired: () => void }) 
           {pending() ? "Pairing…" : "Pair"}
         </Button>
       </div>
-      <Show when={note()}>{(text) => <Note tone="warn"><Rich text={text()} /></Note>}</Show>
+      <Show when={note()}>{(text) => <Note tone="warn" live><Rich text={text()} /></Note>}</Show>
     </form>
   )
 }

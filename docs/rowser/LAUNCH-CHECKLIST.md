@@ -14,21 +14,36 @@
 ## 2. Technical gate
 
 - [x] Phase 7 final gate @ `7e2767c` (historical): F 0; G1 0; G2 1347 passed / 0 failed /
-      2 ignored; DOC 0 (13 real warnings). Superseded by the final gate below.
-- [x] **Final gate @ `9f14af6`** (2026-12-16, isolated, no other Chrome lane,
-      `chrome_processes=0`, `status_porcelain_lines=0`): F 0; G1 0; G2 EXIT 0 **1439 passed /
-      0 failed / 2 ignored** (136 result lines incl. 15 doc-tests; `--test-threads=1`, pinned
-      Chrome, no new skips; the only 2 ignored are pre-existing; +26 passed/+3 result lines vs
-      `240fabf` 1413/0/2); DOC 0 (14 real warnings, 0 fatal); MCP tools measured **35/36 OFF
-      and 46/47 ON**; protocol v3 intact. Logs: `/tmp/opencode/final-gate-f8/logs/`.
+      2 ignored; DOC 0 (13 real warnings). Superseded by the gates below.
+- [x] **F12 code gate @ `a0ed51e`** (2026-12-17, isolated, no other Chrome lane,
+      `chrome_processes=0`): F 0; G1 0 (`-D warnings`, 0 warnings); G2 EXIT 0 **1449 passed /
+      0 failed / 2 ignored** (137 result lines; +10 vs `9f14af6` 1439; ignored unchanged:
+      `screencast::tests::measure_base64_decode`, `tests::memory_after_big_results`); DOC 0
+      (14 pre-existing real warnings, 0 new from `ui.rs`/`build.rs`); fallback-only relay UI
+      tests (`browse-relay --test ui` with `ui-dist` absent) **10/10**; TS install/typecheck/
+      build/build:ui/UI+status tests **36 pass**/release:check (UI shell 18,400 B)/folder-shape
+      PASS; full `bun test ./test` 233 pass / 8 fail pre-existing (7 `publish-cws` need missing
+      `jq`; 1 `file-size` ceiling test for 10 existing Rust errors); MCP tools measured
+      **35/36 OFF and 46/47 ON**; protocol **v3** intact; no `//content`. Evidence:
+      [`CONSOLIDATION.md`](CONSOLIDATION.md) and
+      [`research/FRONTEND-P0-STATIC-SHELL.md`](research/FRONTEND-P0-STATIC-SHELL.md) §6.
+- [x] **Previous final gate @ `9f14af6`** (2026-12-16, historical; superseded by F12 above,
+      isolated, no other Chrome lane, `chrome_processes=0`, `status_porcelain_lines=0`):
+      F 0; G1 0; G2 EXIT 0 **1439 passed / 0 failed / 2 ignored** (136 result lines incl.
+      15 doc-tests; `--test-threads=1`, pinned Chrome, no new skips; the only 2 ignored are
+      pre-existing; +26 passed/+3 result lines vs `240fabf` 1413/0/2); DOC 0 (14 real
+      warnings, 0 fatal); MCP tools measured **35/36 OFF and 46/47 ON**; protocol v3 intact.
       M3 and the other open gates are recorded in [`V1-BACKLOG.md`](V1-BACKLOG.md) §1.
 
 ## 3. Security / release
 
-- [x] **A2 fixed and locally validated** (2026-12-16) — `-p rowser` workflows, `release.yml`
-      dispatch dry run, `@ephemeral/rowser`, per-target binary-size script. No GitHub Actions
-      run executed yet: the workflows are not published because the current `gh` token lacks
-      the `workflow` scope (operator gate).
+- [x] **A2 fixed and locally validated** (2026-12-16; workflows updated 2026-12-17 with F12
+      `build:ui` in order) — `-p rowser` workflows, `release.yml` dispatch dry run,
+      `@ephemeral/rowser`, per-target binary-size script. No GitHub Actions run executed yet:
+      the workflows are **not published** because the current `gh` token lacks the `workflow`
+      scope (operator gate). F12 `release:check` asserts the UI budget (18,400 B raw vs
+      proposed ≤256 KiB, OP-3 unsigned), version, no source maps/pairing and referenced
+      assets.
 - [x] A1 (imprint cap) fixed and tested (`p8-imprint-fixes`).
 - [x] M1/M2/B1/B2/B3/B4 fixed with their lane tests; B5 tooling fixed (baseline empty,
       seeded from a real CI run once workflows can be published).
@@ -49,7 +64,8 @@
       privacy/license/notices/support ([`SUPPORT-PRIVACY.md`](SUPPORT-PRIVACY.md)) + limits
       ([`LIMITATIONS.md`](LIMITATIONS.md)) + roadmap/backlog + this checklist.
 - [x] Canonical docs index ([`README.md`](README.md)): current truth at the root, research in
-      `research/`, dated snapshots in `history/`.
+      `research/`, dated snapshots in `history/`; consolidated phase 0–12 measured state in
+      [`CONSOLIDATION.md`](CONSOLIDATION.md).
 - [ ] Post-V1 priorities confirmed by the operator from [`V1-BACKLOG.md`](V1-BACKLOG.md)
       (UI, §12-6 gaps, installer, remaining findings).
 
@@ -59,9 +75,18 @@
       [`V1-UI-UX.md`](V1-UI-UX.md), [`V1-LAUNCH-VISUAL.md`](V1-LAUNCH-VISUAL.md), [`assets/v1/`](assets/v1)).
 - [x] Preferred brand = **multiple raptors (swarm)**, single raptor secondary (D-VD2-s);
       crop+scale derivatives, original `brand/BRAND.md` untouched.
-- [ ] **Operator/brand:** vector or high-resolution standalone of the swarm symbol (print/large).
-- [ ] **Operator:** final desktop nav (Vault/Metrics?), C3, UX-03, C11/C12/C15, hostname/auth/tenancy (C13).
-- [ ] Contrast/axe on the pinned Chrome over the rendered prototype; real screenshots only when the UI exists.
+- [ ] **Operator/brand:** vector or high-resolution standalone of the swarm symbol (print/large) (OP-4).
+- [ ] **Operator:** final desktop nav (Vault/Metrics?), C3, UX-03, C11/C12/C15, hostname/auth/tenancy (C13), OP-3 stack/budget sign-off, OP-10 copy/nav/i18n/screenshot policy, Q2/OP-5/OP-6/OP-13.
+- [x] **P0 static preview shell exists at `/ui/`** (F12, 2026-12-17): static-only (no live
+      data, no wired actions, no bearer/token, no cookies/storage/service worker), 18,400 B
+      raw measured vs proposed ≤256 KiB ceiling (OP-3 unsigned), 10 raw-TCP relay tests +
+      fallback-only 10/10. **Not a product/data UI.**
+- [ ] **Product/data UI not implemented:** data-bearing queue/Flare viewer, wired actions,
+      remote/mobile/PWA remain spec/gated (Q2/OP-5, C13, UI/UX-03, OP-6, OP-13; see
+      [`V1-UI-UX.md`](V1-UI-UX.md) and [`research/FRONTEND-P0-STATIC-SHELL.md`](research/FRONTEND-P0-STATIC-SHELL.md)).
+- [ ] Automated axe/contrast over the rendered P0 static preview shell: **axe unavailable
+      offline; manual static a11y smoke checklist passed** (F12 report); operator Chrome
+      smoke optional. Real screenshots only when data-bearing/product UI exists.
 
 ## 6. GitHub / repositories
 
@@ -73,6 +98,11 @@
       code+docs tree is published to the private `ephemeral-co/rowser`; the three
       `.github/workflows/*.yml` files remain unpublished until the `gh` token has the
       `workflow` scope (operator gate).
+- [x] **F12 commits published 2026-12-17 by operator-authorized deploy:** fast-forward to
+      `ephemeral-co/rowser` private `main` (mirror `personal/rowser`) and
+      `ephemeral-co/rowser-mcp` public fork `dev`, with backup bundles + G-scan; code gate
+      `a0ed51e` unchanged. `.github/workflows/{ci,release,perf}.yml` remain **unpublished**
+      (workflow scope operator gate); no live service/Railway deploy.
 - [ ] **Operator:** D2/D3/D5/D6/D7/D8 (visibility, open-core license, archive, destination
       of the private repos, branches/human review of fixtures, default branch) — documented assumptions today.
 - [ ] Before changing `rowser` visibility: final G-scan and a fresh remote check

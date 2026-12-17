@@ -1,9 +1,19 @@
 # Rowser V1 — UI/UX specification
 
-> **Status:** design spec (Phase 7, lane `p7-visual-discovery`, 2026-12-16). **No UI is implemented**
-> in the engine today. This document specifies the human surface for the product layer to come,
-> over the primitives that exist. Rowser pilot = **0.0.1** (initial version, in evolution, to be
-> tested); this is **not GA** and not an acceptance of phases 0–6.
+> **Status note (2026-12-17):** F12 implements a **P0 static preview shell** served by the
+> relay at `/ui/` — Handoff/Hunts/Vault/Settings hash routes, disabled `Example only — static,
+> not live` previews, no live data, no wired actions, no bearer/token in page, no
+> cookies/storage/service worker (see
+> [`research/FRONTEND-P0-STATIC-SHELL.md`](research/FRONTEND-P0-STATIC-SHELL.md) and
+> [`CONSOLIDATION.md`](CONSOLIDATION.md)). The **product/data UI remains specification**,
+> blocked on operator gates Q2/OP-5, C13, UI/UX-03, OP-6 and others; the spec body below is
+> preserved as the product design target.
+>
+> **Status (2026-12-16):** design spec (Phase 7, lane `p7-visual-discovery`). **No
+> product/data UI is implemented** in the engine today; a P0 static preview shell exists at
+> `/ui/` (see dated note above). This document specifies the human surface for the product
+> layer to come, over the primitives that exist. Rowser pilot = **0.0.1** (initial version, in
+> evolution, to be tested); this is **not GA** and not an acceptance of phases 0–6.
 >
 > Markers: **[E]** measured/read · **[C]** code/doc local · **[P]** proposal (not fact, not measured).
 > Base: `rowser-integration` @ `11028a5`. Companion: [`V1-VISUAL-DISCOVERY.md`](V1-VISUAL-DISCOVERY.md)
