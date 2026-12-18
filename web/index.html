@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>Rowser</title>
+<link rel="icon" type="image/png" sizes="16x16" href="/assets/swarm-icon-16.png">
+<link rel="icon" type="image/png" sizes="32x32" href="/assets/swarm-icon-32.png">
+<script type="module" src="./src/main.ts"></script>
+</head>
+<body>
+<a class="skip-link" href="#main">Pular para o conteúdo</a>
+<header class="app-header">
+  <a class="brand" href="#/" aria-label="Rowser, início">
+    <img class="mark mark-light" src="/assets/swarm-icon-32.png" width="24" height="24" alt="">
+    <img class="mark mark-dark" src="/assets/swarm-tile-dark-32.png" width="24" height="24" alt="">
+    <span>rowser</span>
+  </a>
+  <div class="header-actions">
+    <a class="running-indicator" id="running-indicator" href="#/" hidden><span class="dot dot-running" aria-hidden="true"></span><span class="running-label">Pesquisa em andamento</span></a>
+    <a class="handoff-link" href="#/handoff" id="handoff-link">Handoff<span class="badge" id="handoff-badge" hidden></span></a>
+    <button class="profile-pill" id="profile-button" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="profile-dialog">
+      <span class="dot" id="profile-dot" aria-hidden="true"></span><span class="pill-label" id="profile-label">Perfil</span>
+    </button>
+  </div>
+</header>
+<main id="main" tabindex="-1">
+  <div class="takeover-banner" id="takeover-banner" hidden></div>
+  <div class="banner" id="banner" hidden></div>
+  <section id="chat-view" aria-labelledby="chat-title">
+    <h1 id="chat-title" tabindex="-1">Pesquisar ou automatizar na web</h1>
+    <p id="chat-hint">Descreva um objetivo. O Rowser pesquisa em paralelo com vários agentes.</p>
+    <div class="banner banner-error" id="chat-error" role="alert" hidden></div>
+    <ol class="thread" id="thread" aria-label="Conversa"></ol>
+    <form class="composer" id="composer" novalidate>
+      <label class="sr-only" for="goal">Objetivo da pesquisa</label>
+      <textarea id="goal" name="goal" rows="1" maxlength="2000" placeholder="Pesquise, compare ou faça algo na web…" aria-describedby="chat-hint composer-error"></textarea>
+      <div class="composer-bar">
+        <label class="sr-only" for="parallelism">Número de agentes</label>
+        <select id="parallelism" name="parallelism">
+          <option value="auto">Agentes: Automático</option>
+          <option value="3">3 agentes</option>
+          <option value="5">5 agentes</option>
+          <option value="10">10 agentes</option>
+        </select>
+        <button class="btn btn-primary" id="send" type="submit">Pesquisar</button>
+      </div>
+      <p class="composer-meta" id="parallelism-hint" hidden></p>
+      <p class="inline-error" id="composer-error" role="alert" hidden></p>
+    </form>
+    <div class="suggestions" id="suggestions" role="group" aria-label="Sugestões"></div>
+    <section class="recents" id="recents" aria-labelledby="recents-title" hidden>
+      <h2 id="recents-title">Recentes</h2>
+      <ul class="recents-list" id="recents-list"></ul>
+    </section>
+  </section>
+  <section id="handoff-view" aria-labelledby="handoff-title" hidden>
+    <a class="back-link" id="back-to-chat" href="#/">← Pesquisa</a>
+    <h1 id="handoff-title" tabindex="-1">Handoff</h1>
+    <div id="handoff-list"></div>
+  </section>
+</main>
+<dialog id="profile-dialog" aria-labelledby="profile-title">
+  <div class="dialog-body">
+    <header class="dialog-head">
+      <h2 id="profile-title">Perfil</h2>
+      <button class="btn btn-secondary" type="button" data-close-dialog="profile-dialog">Fechar</button>
+    </header>
+    <section class="dialog-row" aria-labelledby="profile-key-label">
+      <h3 id="profile-key-label">Chave OpenCode</h3>
+      <p class="status-line" id="profile-key-status"><span class="dot" id="profile-key-dot" aria-hidden="true"></span><span id="profile-key-text">Verificando…</span></p>
+      <div class="dialog-actions" id="profile-key-actions"></div>
+    </section>
+    <section class="dialog-row" aria-labelledby="profile-theme-label">
+      <h3 id="profile-theme-label">Tema</h3>
+      <fieldset class="theme-options" aria-labelledby="profile-theme-label">
+        <legend class="sr-only">Tema</legend>
+        <input class="theme-input" id="theme-system" type="radio" name="theme" value="system">
+        <label class="theme-option" for="theme-system">Sistema</label>
+        <input class="theme-input" id="theme-light" type="radio" name="theme" value="light">
+        <label class="theme-option" for="theme-light">Claro</label>
+        <input class="theme-input" id="theme-dark" type="radio" name="theme" value="dark">
+        <label class="theme-option" for="theme-dark">Escuro</label>
+      </fieldset>
+    </section>
+    <section class="dialog-row" id="profile-vault-row" aria-labelledby="profile-vault-label">
+      <h3 id="profile-vault-label">Cofre</h3>
+      <div class="dialog-actions">
+        <button class="btn btn-secondary" id="open-vault" type="button">Ver referências</button>
+      </div>
+    </section>
+    <section class="dialog-row" aria-labelledby="profile-session-label">
+      <h3 id="profile-session-label">Sessão</h3>
+      <p class="meta" id="profile-session-text">Verificando…</p>
+      <div class="dialog-actions">
+        <button class="btn btn-secondary" id="logout-button" type="button">Sair</button>
+        <a class="btn btn-primary" id="login-link" href="/login?next=/ui/" hidden>Entrar</a>
+      </div>
+    </section>
+    <p class="inline-error" id="profile-error" role="alert" hidden></p>
+  </div>
+</dialog>
+<dialog id="key-dialog" aria-labelledby="key-title" aria-describedby="key-desc">
+  <form class="dialog-body" id="key-form" novalidate>
+    <header class="dialog-head">
+      <h2 id="key-title">Conectar chave OpenCode</h2>
+    </header>
+    <p class="dialog-desc" id="key-desc">A chave fica salva no servidor e nunca é exibida de novo.</p>
+    <label class="field-label" for="api-key">Chave da API</label>
+    <input class="field-input" id="api-key" name="api_key" type="password" autocomplete="off" spellcheck="false" maxlength="512" placeholder="Cole sua chave aqui" aria-describedby="key-desc key-error">
+    <p class="inline-error" id="key-error" role="alert" hidden></p>
+    <div class="dialog-actions">
+      <button class="btn btn-secondary" id="key-cancel" type="button" data-close-dialog="key-dialog">Cancelar</button>
+      <button class="btn btn-primary" id="key-submit" type="submit">Salvar e continuar</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="vault-dialog" aria-labelledby="vault-title" aria-describedby="vault-desc">
+  <div class="dialog-body">
+    <header class="dialog-head">
+      <h2 id="vault-title">Cofre</h2>
+      <button class="btn btn-secondary" type="button" data-close-dialog="vault-dialog">Fechar</button>
+    </header>
+    <p class="dialog-desc" id="vault-desc">Referências salvas. Valores nunca são exibidos.</p>
+    <div class="vault-content" id="vault-content"></div>
+  </div>
+</dialog>
+<div class="sr-only" id="live" role="status" aria-live="polite" aria-atomic="true"></div>
+<noscript>O Rowser precisa de JavaScript para funcionar.</noscript>
+</body>
+</html>

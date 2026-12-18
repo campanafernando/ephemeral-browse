@@ -8,6 +8,15 @@ No secret or PII.
 > open** (M3 also open; no GA; Railway kept for now; no `//content`). Product status: see
 > [`LIMITATIONS.md`](LIMITATIONS.md), [`ROADMAP.md`](ROADMAP.md) and
 > [`CONSOLIDATION.md`](CONSOLIDATION.md).
+> **F17 functional UI + live deploy (2026-12-18, not a new full Rust gate):** `/ui/` is now
+> the functional two-screen app (Chat Pesquisa `#/` first, Handoff `#/handoff` second; profile/
+> key/vault dialogs) built in `web/` and backed by `/api/rowser/*` with server-side write-only
+> OpenCode credential-store key management, real parallel Hunts/handoffs and the new
+> `stress/general/` battery. Deployed on existing `opencode-thin-api` (deployment `883e467b…`
+> SUCCESS). Bridge pytest 418 pass/1 skip; web tests 41 pass; headless QA PASS; functional live
+> smoke 49/49; live-ui soak 599 req 0 errors. **Open blocker:** remote Chromium CDP attach/
+> navigation fault blocked completed live Hunt navigation; see
+> [`F17-UI-HUNT-DEPLOY.md`](F17-UI-HUNT-DEPLOY.md) for evidence and the rowser-mcp error backlog.
 > **Last measured full gate: F16 @ `dc84157` (2026-12-18)** — F 0 / G1 0 / DOC 0 / G2
 > fallback 0 / `verify_docs` 0 / gscan 0; isolated `check_adapters_local.py` 0 and debug build 0;
 > G2 **1483 passed / 0 failed / 2 ignored** (139 result lines; the only 2 ignored are pre-existing
@@ -36,25 +45,20 @@ No secret or PII.
 > [`RELEASE-SECURITY-STATUS.md`](RELEASE-SECURITY-STATUS.md),
 > [`research/FRONTEND-P0-STATIC-SHELL.md`](research/FRONTEND-P0-STATIC-SHELL.md) §11.
 
-> **Human surface today:** a **P0 static preview shell** is served by the relay at `/ui/`
-> (Handoff/Hunts/Vault/Settings hash routes, static-only previews, no live data, no wired
-> actions, no bearer/token in the page). In the local **F15** tree the shell has a
-> product-style static overhaul (desktop tabs, mobile bottom nav, static intent tile,
-> progressive `<details>` disclosures) and builds to **23,138 B** raw / index **8,126 B**
-> (66 B headroom under 8,192 B; sha256 `9e0edbe9…3c412`); it is **not deployed**. Railway
-> still serves the previous P0 shell (F13 baseline **18,348 B** raw / index **8,051 B**;
-> deployment `54bac4f9-e7b1-484d-9669-3636c76dd783` SUCCESS, 0 new services/volumes), with
-> `Cache-Control: no-transform` at the Railway edge (documented deviation from local exact
-> strings); no new deploy/push. PWA manifest/SW not enabled; APK deferred to isolated
-> research. **Product/data UI is not implemented**; Q2/OP-5, C13, UI/UX-03, OP-6 and the
-> other operator gates remain open. See [`PRODUCT-UI-CONSOLIDATION.md`](PRODUCT-UI-CONSOLIDATION.md),
-> [`ACTIVE-BACKLOG.md`](ACTIVE-BACKLOG.md), [`RAILWAY-PREP.md`](RAILWAY-PREP.md) and
-> [`research/FRONTEND-P0-STATIC-SHELL.md`](research/FRONTEND-P0-STATIC-SHELL.md).
+> **Human surface today:** the **F17 functional app** is served live at `/ui/` on the existing
+> bridge (`opencode-thin-api`): Chat Pesquisa (`#/`, default) and Handoff (`#/handoff`) with
+> profile/API-key/Vault dialogs, pt-BR, strict CSP, write-only key management in the OpenCode
+> credential store and real Hunt/handoff APIs. F15/F16 static-shell artifacts and byte numbers
+> below are historical (the static shell was retired from live `/ui/`). PWA manifest/SW not
+> enabled; APK deferred to isolated research. Remote Chromium CDP attach/navigation fault is an
+> open operational blocker for completed live Hunts (see [`F17-UI-HUNT-DEPLOY.md`](F17-UI-HUNT-DEPLOY.md));
+> operator gates for any wider product/data surfaces remain open.
 
 ## Start here
 
 | Doc | What it answers |
 |---|---|
+| [`F17-UI-HUNT-DEPLOY.md`](F17-UI-HUNT-DEPLOY.md) | F17 functional Chat Pesquisa/Handoff UI, `/api/rowser/*` bridge API, write-only OpenCode key flow, live deploy `883e467b…`, tests/smoke/soak evidence, remote Chromium blocker, stress battery and SLM/browser limits. |
 | [`CONSOLIDATION.md`](CONSOLIDATION.md) | Consolidated measured state of phases 0–12 plus F13/F14, F15 and F16 addenda: latest full gate @ `dc84157` (F16, 1483/0/2; §2.3), F13 @ `83fea04` (1460/0/2) and F15 verification @ `0ed147d` (§2.2) historical, per-phase deliveries, P0 static preview shell (local F15 23,138 B / index 8,126 B; Railway still serves old 8,051 B shell), open gates. |
 | [`ACTIVE-BACKLOG.md`](ACTIVE-BACKLOG.md) | Active workstreams from the research corpus + F14 dossiers (UI/product, harness/adapters, perf/stress/engine, release/security, Railway/ops, mobile/APK, puzzle/human): source `file:line`, local-now vs operator-gated/blocked, proposed owner/acceptance/check, honest status incl. F16 delivered items. |
 | [`PRODUCT-UI-CONSOLIDATION.md`](PRODUCT-UI-CONSOLIDATION.md) | F15 local static UI overhaul implementation note (product-style static shell, bytes/checks, kept P0 contract, non-claims; F16 integrated/gate status; not deployed). |

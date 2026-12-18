@@ -10,6 +10,15 @@ addendum, §2.3 the F16 integrated/gate addendum), [`LIMITATIONS.md`](LIMITATION
 
 ## Status snapshot (measured)
 
+- **F17 functional UI/Hunt deploy (2026-12-18, not a new full Rust gate):** `web/` vanilla
+  TS/Vite Chat Pesquisa + Handoff app, `/api/rowser/*` bridge API, write-only OpenCode
+  credential-store key flow (label `rowser-ui`), in-memory HuntManager (cap 4, real queue,
+  child-session guard), handoff ledger/takeover, strict CSP; live on existing
+  `opencode-thin-api` deployment `883e467b…` SUCCESS. Bridge pytest 418 pass/1 skip; web tests
+  41 pass; QA PASS (no WCAG claim); functional live smoke 49/49; live-ui 60 s 599 req 0 errors;
+  real Hunt navigation blocked by remote Chromium CDP `Page.enable`/ERR_ABORTED fault (open
+  backlog in [`F17-UI-HUNT-DEPLOY.md`](F17-UI-HUNT-DEPLOY.md) and handoff rowser-mcp error
+  research). F17 docs/publish tree only; F16 remains last full gate.
 - **Latest full gate:** **F16 @ `dc84157` (2026-12-18)** — F/G1/G2/DOC/G2_fallback/
   `verify_docs`/gscan 0; G2 **1483 passed / 0 failed / 2 ignored** (139 result lines);
   fallback relay UI tests 13/13; debug build 0; isolated `check_adapters_local.py` 0;
@@ -49,6 +58,7 @@ external decision; **delivered** = already in tree with measured evidence (do no
 
 | Item | Source `file:line` | Type | Proposed owner / acceptance / check | Honest status |
 |---|---|---|---|---|
+| F17 functional Chat Pesquisa + Handoff UI, `/api/rowser/*`, key flow, live deploy | `F17-UI-HUNT-DEPLOY.md:1-161`; `web/src/**`; `bridge/app/rowser_*.py` (separate ephemeral-opencode repo) | delivered live + open browser blocker | Bridge/UI/test lane — preserve write-only key contract (never GET `/api/credential`), CSP/no-inline, no page/secrets, cap 4 real queue, handoff states; check bridge pytest 418/1, web tests 41, QA PASS, functional smoke 49/49, live-ui soak; then fix rowser-mcp browser P0s and rerun completed live Hunt | **Delivered live** on existing `opencode-thin-api` (`883e467b…`); key applied/verified; API login/me/Hunt create/handoff take-return-decline/stop verified; **live Hunt page navigation blocked by remote Chromium CDP fault**; legacy static smoke expected fail 71/525; no new services/volumes; secret rotation of earlier exposure still recommended |
 | F15 local static UI overhaul (product-style tabs, mobile bottom nav, static intent tile, `<details>` disclosure, tokens) | `docs/rowser/PRODUCT-UI-CONSOLIDATION.md:35-67,83-110`; `docs/rowser/CONSOLIDATION.md:117-165`; `docs/rowser/research/FRONTEND-P0-STATIC-SHELL.md:238-277` | local-now (delivered UI/docs; not deployed) | `exec-ui-visual-qa`/docs — keep P0 contract, budget (index 8,126/8,192; total 23,138/262,144), 44/44 UI tests, no forms/network/storage/token; check `bun run typecheck`, `bun run build:ui`, `bun run release:check`, `bun test test/ui-shell.test.ts test/ui-web-readiness.test.ts`, `bash scripts/folder-shape.sh` | Delivered locally @ `0ed147d`, integrated F16 @ `dc84157`; **not deployed**; Railway still old 8,051 B shell; no new deploy/push |
 | Rendered visual/CSP/a11y QA (CSP console/zero-request, viewports 320/360/390/768 + desktop, keyboard/dark/reduced-motion, contrast/axe, screenshots) | `docs/rowser/UI-VISUAL-QA-F15.md:1-165`; `docs/rowser/PRODUCT-UI-CONSOLIDATION.md:123-125`; `docs/rowser/UI-WEB-READINESS.md:108-126` | local-now (delivered local headless evidence) + operator-gated staging smoke | Delivered F16 locally (`002ed1a`): zero CSP/console/network errors, layout/focus/reduced-motion/JS-off/storage/forms checks; check `node scripts/ui-visual-qa.mjs --bin <bin> --chrome <chrome> --out <dir>` | **Delivered locally F16 (`002ed1a`)**: `scripts/ui-visual-qa.mjs` + [`UI-VISUAL-QA-F15.md`](UI-VISUAL-QA-F15.md) PASS 0 failures; sampled contrast min 6.62 light / 6.64 dark; zero external network/storage/forms; axe/pa11y absent (no WCAG claim); 320 px layout/full Tab walk/real-device safe-area/closed-details contrast/zoom/non-Chrome unproven; public staging smoke and operator gates remain open |
 | Data-bearing product UI (live Handoff queue/Flare viewer, wired actions, bearer/token in page) | `docs/rowser/PRODUCT-UI-CONSOLIDATION.md:112-125`; `docs/rowser/UI-EXT-HANDOFF-NEXT.md:213-221`; `docs/rowser/CONSOLIDATION.md:213-227` | operator-gated (Q2/OP-5, C13, UI/UX-03, OP-6, OP-13, OP-3/4/10) | Future UI lane — read-only projection over existing `LeaseView` fields + visible-only ≥5 s polling `no-store` + scoped short-lived read-only session; no bearer in page; check contract/no-network/no-token tests | Not implemented; blocked on gates |

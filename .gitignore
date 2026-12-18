@@ -7,3 +7,5 @@ rust/crates/browse-relay/ui-dist/
 relay-pairing.json
 cli/LICENSE
 release-notes.md
+# Functional web app build output (bun run build:web); synced to the bridge
+web-dist/
