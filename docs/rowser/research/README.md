@@ -2,7 +2,9 @@
 
 Dated research and evidence records for Rowser, kept as written at their commits. Each note
 carries a banner with its date; statements about product state may be outdated. **Canonical
-current documentation: [`../README.md`](../README.md).**
+current documentation: [`../README.md`](../README.md).** Active workstreams map:
+[`../ACTIVE-BACKLOG.md`](../ACTIVE-BACKLOG.md); F15 local UI note:
+[`../PRODUCT-UI-CONSOLIDATION.md`](../PRODUCT-UI-CONSOLIDATION.md).
 
 Markers used across these notes: `[E]` external/measured source, `[C]` local repo/doc at the
 commit named in the note, `[P]` proposal, `[M]` measured locally.
@@ -48,7 +50,8 @@ commit named in the note, `[P]` proposal, `[M]` measured locally.
 | [`RESEARCH-WORKFLOW-LEARNER-UX.md`](RESEARCH-WORKFLOW-LEARNER-UX.md) | Rust × automation × UI/UX for non-experts: state translation, anti-fatigue queue, handoff. |
 | [`FRONTEND-MINIMAL-TOUCH.md`](FRONTEND-MINIMAL-TOUCH.md) | Front 1 synthesis (2026-12-17): minimal-touch frontend spec — stack, relay delivery, exception queue, secret-safe surfaces, Flare WS/auth/recovery, Railway containment, operator decisions. |
 | [`EXTENSION-HANDOFF-RESOURCES.md`](EXTENSION-HANDOFF-RESOURCES.md) | Front 2 synthesis (2026-12-17): browser-family integration (Chromium/Firefox BiDi), extension bridge/protocol v3, selective handoff/isolation/security, resource alerts/guardrails, profile-copy limits. |
-| [`FRONTEND-P0-STATIC-SHELL.md`](FRONTEND-P0-STATIC-SHELL.md) | Implementation note (2026-12-17): F12 P0 static preview shell served at `/ui/` (headers/CSP, fallback, Handoff/Hunts/Vault/Settings IA, disabled static previews), measured budget, `@opencode/ui` removal and extension decoupling, gate evidence and open operator gates; no live data. |
+| [`FRONTEND-P0-STATIC-SHELL.md`](FRONTEND-P0-STATIC-SHELL.md) | Implementation note (2026-12-17): F12 P0 static preview shell served at `/ui/` (headers/CSP, fallback, Handoff/Hunts/Vault/Settings IA, disabled static previews), measured budget, `@opencode/ui` removal and extension decoupling, gate evidence and open operator gates; no live data. §10–§11 add F13/F14 baseline and F15 local UI addendum (not deployed). |
+| [`../PRODUCT-UI-CONSOLIDATION.md`](../PRODUCT-UI-CONSOLIDATION.md) | F15 local product-style static UI overhaul (2026-12-18): desktop tabs, mobile bottom nav, static intent tile, progressive disclosure, tokens; measured UI 23,138 B / index 8,126 B; kept P0 contract and open gates; not deployed. |
 
 ## Hosting and the modern browser landscape
 

@@ -10,8 +10,8 @@
 </head>
 <body>
 <a href=#main>Skip to content</a>
-<div class=side>
-<header><a href=#handoff><img src=./assets/swarm-icon-32.png alt="">rowser</a></header>
+<header>
+<a href=#handoff><img src=./assets/swarm-icon-32.png alt="">rowser</a>
 <nav aria-label=Primary>
 <a href=#handoff aria-current=page>Handoff</a>
 <a href=#hunts>Hunts</a>
@@ -19,46 +19,66 @@
 <a href=#settings>Settings</a>
 </nav>
 <p>Pilot 0.0.1 · in evolution · not a general release</p>
-</div>
+</header>
 <main id=main tabindex=-1 aria-label="Rowser static preview">
 <p>Static preview shell — no live data, no actions, and no bearer token in this page. Data access is an open operator gate (Q2/OP-5).</p>
 <section id=handoff aria-labelledby=handoff-title>
 <h1 id=handoff-title tabindex=-1>Handoff</h1>
-<p><img src=./assets/swarm-icon-32.png alt="">Nothing waiting for you.</p>
+<div>
+<img src=./assets/swarm-icon-32.png alt="">
+<p>Nothing waiting for you.</p>
 <small>Live handoff data is not connected in this static shell.</small>
-<section data-preview=static aria-labelledby=preview-handoff-title>
+</div>
+<section data-preview aria-labelledby=preview-handoff-title>
 <p>Example only — static, not live</p>
 <h2 id=preview-handoff-title>Preview — 2FA approval card (static example)</h2>
-<p>Layout validation only; controls are disabled.</p>
 <article>
 <h3>2FA approval</h3>
-<p>Two-step confirmation<br>origin: https://example.com<br>This Raptor is paused at a sign-in checkpoint. Only this process is paused. Only this Raptor tab is paused; sibling Raptors continue. Expiry comes from server metadata when live; not shown in this static shell.</p>
-<p><span>Parked — human handoff</span><br>OTP auto-fill is parked; the real mailbox is a human handoff. TOTP fill via vault_totp is separate. Blind fill result: [hidden: N characters] Only the character count is shown; never a value, seed, code or token.</p>
-<p><strong>capture paused — password visible</strong> B10 pauses capture while a password is visible (and for up to 30 seconds after a TOTP code fill); it is not pixel redaction. Re-mask the password field to resume capture.</p>
+<p>Two-step confirmation · origin: https://example.com</p>
+<p>This Raptor is paused at sign-in; sibling Raptors continue.</p>
+<p><span>Parked — human handoff</span></p>
+<details>
+<summary>Technical notes</summary>
+<p>Expiry: server metadata when live; absent here.</p>
+<p>OTP auto-fill parked; real mailbox is human handoff. TOTP fill via vault_totp is separate.</p>
+<p>Blind fill result: [hidden: N characters] Only the count is shown; never a value, seed, code or token.</p>
+<p><strong>capture paused — password visible</strong> B10 pauses capture while a password is visible (and 30 seconds after TOTP fill); it is not pixel redaction. Re-mask to resume capture.</p>
+</details>
 <p><button type=button disabled aria-disabled=true aria-describedby=handoff-action-note>Approve one-time code fill</button> <button type=button disabled aria-disabled=true aria-describedby=handoff-action-note>Decline</button></p>
 <p id=handoff-action-note>Actions are disabled in the pilot 0.0.1 static shell. Approving authorizes one single-use server-side fill; it never reveals a value.</p>
 </article>
 </section>
 </section>
 <section id=hunts aria-labelledby=hunts-title hidden>
-<h1 id=hunts-title tabindex=-1>Hunts</h1>
-<p>Parallel Raptor packs at a glance.<br>No live Hunts are shown in this static shell.</p>
-<section data-preview=static aria-labelledby=preview-hunts-title>
+<div>
+<p>Hunts · intent preview</p>
+<h1 id=hunts-title tabindex=-1>What are we running after today?</h1>
+<div>
+<p>Describe an outcome; Rowser would plan a Hunt of parallel Raptors.</p>
+<button type=button disabled aria-disabled=true aria-describedby=hunt-action-note>→ Hunt</button>
+</div>
+<p id=hunt-action-note>Static preview — no intent field, planner, or launch in pilot 0.0.1; controls disabled.</p>
+</div>
+<section data-preview aria-labelledby=preview-hunts-title>
 <p>Example only — static, not live</p>
 <h2 id=preview-hunts-title>Preview — Hunt rows (static example)</h2>
+<p>No live Hunts are shown in this static shell.</p>
 <ul>
-<li><span class=w aria-hidden=true></span><strong>Example Hunt · pricing sweep</strong><small>One Raptor needs you; the others continue.</small><span>Paused — needs you</span></li>
-<li><span class=o aria-hidden=true></span><strong>Example Hunt · account setup</strong><small>Metadata only; no page content.</small><span>Running</span></li>
+<li><span class=w aria-hidden=true></span><strong>Example Hunt · pricing sweep</strong><span>Paused — needs you</span><small>One Raptor needs you; others continue.</small></li>
+<li><span class=o aria-hidden=true></span><strong>Example Hunt · account setup</strong><span>Running</span><small>Metadata only.</small></li>
 </ul>
-<small>Keep packs small on shared hosts. Resolve a paused Raptor via Handoff instead of opening many tabs.</small>
+<details>
+<summary>Technical notes</summary>
+<p>Keep packs small on shared hosts. Resolve a paused Raptor in Handoff.</p>
+</details>
 <p><button type=button disabled aria-disabled=true aria-describedby=hunts-action-note>+ New Hunt</button></p>
-<small id=hunts-action-note>New Hunt is not available in pilot 0.0.1 static shell.</small>
+<p id=hunts-action-note>New Hunt is not available in pilot 0.0.1 static shell.</p>
 </section>
 </section>
 <section id=vault aria-labelledby=vault-title hidden>
 <h1 id=vault-title tabindex=-1>Vault</h1>
-<p>References only. Values stay inside the relay and are never shown here.<br>No live Vault data is shown in this static shell.</p>
-<section data-preview=static aria-labelledby=preview-vault-title>
+<p>References only; values stay in the relay and are never shown here. No live Vault data in this static shell.</p>
+<section data-preview aria-labelledby=preview-vault-title>
 <p>Example only — static, not live</p>
 <h2 id=preview-vault-title>Preview — masked references (static example)</h2>
 <ul>
@@ -67,35 +87,50 @@
 <li><strong>Example card</strong><code>vault://browser/example/card</code><span>Parked — human handoff</span></li>
 <li><strong>Example OTP</strong><code>vault://browser/example/otp</code><span>hidden</span></li>
 </ul>
-<small>Only fictional vault://browser/example/* refs are shown. The only secret-fill result is [hidden: N characters] (count only); no reveal or copy control. "Needs replacement" is a proposed label (OP-8); no live detection, no real ref.</small>
+<details>
+<summary>Technical notes</summary>
+<p>Only fictional vault://browser/example/* refs are shown. The only secret-fill result is [hidden: N characters] (count only); no reveal or copy control. "Needs replacement" is a proposed label (OP-8); no live detection.</p>
+</details>
 <p><button type=button disabled aria-disabled=true aria-describedby=vault-action-note>+ Add reference</button> <button type=button disabled aria-disabled=true aria-describedby=vault-action-note>Verify</button> <button type=button disabled aria-disabled=true aria-describedby=vault-action-note>Replace reference</button></p>
-<small id=vault-action-note>Vault actions are not wired in pilot 0.0.1 static shell. References are metadata only; planned approval is in Handoff. In pilot 0.0.1 the relay fills on tool call and this shell shows no live refs and grants nothing. Never paste or display a secret value.</small>
+<p id=vault-action-note>Vault actions are not wired in pilot 0.0.1 static shell. References are metadata only; planned approval is in Handoff. The relay fills on tool call; this shell shows no live refs and grants nothing. Never paste or display a secret value.</p>
 </section>
 </section>
 <section id=settings aria-labelledby=settings-title hidden>
 <h1 id=settings-title tabindex=-1>Settings</h1>
+<section>
 <h2>Pilot</h2>
 <p>Rowser pilot 0.0.1 — in evolution, under operator validation. Not a general release.</p>
+</section>
+<section>
 <h2>This shell</h2>
-<p>Static preview shell on loopback /ui/. No live data, actions, bearer token, storage, cookies or service worker.</p>
-<h2>Known limits</h2>
+<p>Static shell on loopback /ui/. No live data, actions, bearer token, storage, cookies or service worker.</p>
+</section>
+<details>
+<summary>Known limits</summary>
 <ul>
 <li>OTP auto-fill: parked (no relay wiring, no toggle); real mailbox = human handoff.</li>
 <li>Profile copy: not wired in pilot 0.0.1.</li>
 <li>Capability enforcement: default OFF.</li>
 <li>Replay: in memory by default, resets on restart; the durable store is an opt-in crate library, not wired here.</li>
-<li>Lease fencing (OPENCODE_BROWSER_LEASE_ENFORCE): opt-in, advisory; the leased Raptor tab's pause is enforced at dispatch.</li>
+<li>Lease fencing (OPENCODE_BROWSER_LEASE_ENFORCE): opt-in, advisory; leased Raptor pause is enforced at dispatch.</li>
 <li>No live counters, bars or timers; absent telemetry stays unknown.</li>
 <li>This UI shell is loopback-only; remote UI access and mobile install are not shipped (C13 open).</li>
-<li>No embedded content engine is included; that phase remains open and is not promised.</li>
+<li>No embedded content engine; that phase remains open, not promised.</li>
 <li>No CAPTCHA solver; a human resolves challenges.</li>
 </ul>
-<h2>Open operator decisions</h2>
-<p>Open and not implemented here: UI/UX-03 (high-impact policy), C13 (remote/mobile), Q2/OP-5 (data access without a bearer token in the page), OP-6 (out-of-band token delivery). Also open: OP-7 OTP wiring, OP-8 vault hygiene, OP-9 replay/registry defaults, OP-10 copy/nav/i18n/screenshot policy, OP-11 Railway, OP-12 release gate, OP-13 protocol gaps; §12-6 and M3 remain open.</p>
-<h2>Setup — planned scope</h2>
-<p>Current setup: existing CLI (rowser install) + MV3 extension over a loopback relay; no Mode 1/2 installer or managed runtime in pilot 0.0.1. Managed runtimes and Native Messaging are brainstorm ideas only, not adopted (Native Messaging is trigger-gated, protocol v4 if ever approved). rowser install/uninstall configure agents and the extension; doctor is read-only. These notes are not a shipped installer.</p>
-<h2>Doctor</h2>
-<p>Run rowser doctor for a read-only diagnosis, or rowser doctor --json for machines. It reports version, profile, paths and permissions, Chrome, relay probe, extension and protocol, and update config; it writes nothing, never starts or stops the relay and never launches Chrome. Exit status is 1 when a check fails; 0 when all checks pass.</p>
+</details>
+<details>
+<summary>Open operator decisions</summary>
+<p>Open and not implemented here: UI/UX-03 (high-impact policy), C13 (remote/mobile), Q2/OP-5 (no bearer token in page), OP-6 (out-of-band token), OP-7 OTP, OP-8 vault, OP-9 replay, OP-10 copy/nav, OP-11 Railway, OP-12 release, OP-13 protocol; §12-6 and M3 remain open.</p>
+</details>
+<details>
+<summary>Setup — planned scope</summary>
+<p>Current setup: existing CLI (rowser install) + MV3 extension over a loopback relay; no Mode 1/2 installer or managed runtime in pilot 0.0.1. Managed runtimes and Native Messaging are brainstorm ideas only, not adopted (trigger-gated; protocol v4 if approved). rowser install/uninstall configure agents and the extension; doctor is read-only. Not a shipped installer.</p>
+</details>
+<details>
+<summary>Doctor</summary>
+<p>Run rowser doctor for a read-only diagnosis, or rowser doctor --json for machines. It reports version, profile, paths/permissions, Chrome, relay probe, extension/protocol and update config; it writes nothing, never starts or stops the relay and never launches Chrome. Exit 1 when a check fails; 0 when all pass.</p>
+</details>
 </section>
 </main>
 <footer>Rowser pilot 0.0.1 · static preview shell · no live data</footer>

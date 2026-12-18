@@ -13,12 +13,18 @@
 | Surface | Who receives it | Tools |
 |---|---|---|
 | `all` | CLI/health check; client asking for `--tools all` | all (legacy: 35 MCP with Labs off, 36 with `pdf` Labs enabled; Rowser: 46/47) |
-| `plain` | OpenCode (default) | all except `execute` (legacy: 34 with Labs off; Rowser count not measured) |
-| `execute` | other MCP clients | `execute`, `status`, `tabs`, `lease`, `job_status`, `job_cancel` |
+| `plain` | F16 installed adapters `opencode`/`codex`/`claude`/`gemini` declare `--tools plain`; exact client map `opencode`/`opencode-desktop` (default) | all except `execute` (legacy: 34 with Labs off documented; Rowser: **45 measured** with Labs off, derived 46−1) |
+| `execute` | other MCP clients (unknown names) | `execute`, `status`, `tabs`, `lease`, `job_status`, `job_cancel` |
 
-`OPENCODE_BROWSER_TOOLS=plain|execute|all` in the relay overrides; `browse mcp --tools <...>` (and
-`rowser mcp serve --tools <...>`) requests the surface per connection. The server key and the
-`tools.browse.*` namespace remain unchanged in Phase 0 (renaming is a coordinated cut after the swap).
+`OPENCODE_BROWSER_TOOLS=plain|execute|all` in the relay overrides; `browse mcp --tools <...>`
+(and `rowser mcp serve --tools <...>`) requests the surface per connection; precedence is
+relay env > per-connection `--tools` > exact client-name map (`opencode`,
+`opencode-desktop` → `plain`; unknown → `execute`; no client → `all`). **F16 status
+(2026-12-18):** adapters write explicit `--tools plain` for opencode/codex/claude/gemini
+(user `--tools` preserved); the substring heuristic was replaced by the exact map; generic
+`io.rowser/sessionID` is accepted before legacy `ai.opencode/sessionID` (first valid wins;
+lease enforcement stays off; the TS MCP registry still reads legacy only). The server key and
+the `tools.browse.*` namespace remain unchanged in Phase 0 (renaming is a coordinated cut after the swap).
 
 ## 2. The current 35 tools (Labs off) — Swarm authorship
 
@@ -113,7 +119,8 @@ legacy) and can be overridden, highest first, by `--profile rowser|legacy`, `ROW
 46 with Labs off). **Counts measured via real `tools/list`** (LA-P0-04, `c00ac0f`;
 profile lane `p9-rowser-profile`): MCP stdio `--tools all` + fake extension: legacy
 35/36, Rowser 46/47 Labs off/on — matches the derivation; OpenCode's `plain` surface has
-fewer (`execute` out), not measured. **Legacy profile: surface intact — 6 relay tools,
+fewer (`execute` out): Rowser **plain = 45 measured** with Labs off (derived 46−1; legacy 34
+documented), per F16 status above. **Legacy profile: surface intact — 6 relay tools,
 35 MCP with Labs off / 36 registered.** An auto-started relay inherits the effective
 profile (flag and env).
 

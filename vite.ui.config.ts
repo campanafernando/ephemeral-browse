@@ -36,11 +36,13 @@ function uiBuildEvidence(): Plugin {
   }
 }
 
-/** Collapses whitespace between tags; the index budget is raw bytes and block layout needs none. */
+/** Collapses whitespace between tags; the index budget is raw bytes and block layout needs none.
+ * Runs as a post plugin: vite:build-html emits the final HTML asset during its own generateBundle. */
 function uiHtmlMinify(): Plugin {
   return {
     name: "rowser-ui-html-minify",
     apply: "build",
+    enforce: "post",
     generateBundle(_options, bundle) {
       for (const file of Object.values(bundle)) {
         if (file.type === "asset" && file.fileName.endsWith(".html")) {

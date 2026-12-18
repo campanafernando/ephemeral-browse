@@ -24,6 +24,9 @@ async fn the_client_name_decides_tools_and_instructions() {
     // This registry has no execute tool; the execute surface keeps status, tabs and lease.
     assert_eq!(names(get("/tools", "claude-code").await), ["status", "tabs", "lease"]);
     assert!(names(get("/tools", "opencode").await).contains(&"handoff".to_string()));
+    assert!(names(get("/tools", "OpenCode-desktop").await).contains(&"handoff".to_string()));
+    // The client map matches whole names: a name that merely contains "opencode" gets the execute surface.
+    assert_eq!(names(get("/tools", "my-opencode-fork").await), ["status", "tabs", "lease"]);
     let plain = get("/instructions", "opencode").await;
     assert!(plain["instructions"].as_str().unwrap().contains("Pass that `tab` to every other tool"), "{plain}");
     let scripted = get("/instructions", "cursor").await;

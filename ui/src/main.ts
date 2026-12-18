@@ -1,6 +1,7 @@
 // Rowser P0 static shell router. Hash routes only: it toggles `hidden` and `aria-current` and moves
-// focus to the active view heading. No storage, no network, no timers, no rendered text: the copy is
-// static HTML.
+// focus to the active view heading. `#main` is the skip link: it keeps the current view and focuses
+// the main landmark instead of routing to Handoff. No storage, no network, no timers, no rendered
+// text: the copy is static HTML.
 import "./tokens.css"
 import "./shell.css"
 
@@ -9,13 +10,13 @@ type View = (typeof VIEWS)[number]
 
 const isView = (id: string): id is View => (VIEWS as readonly string[]).includes(id)
 
-function activeView(): View {
-  const id = location.hash.slice(1)
-  return isView(id) ? id : "handoff"
-}
-
 function render(moveFocus: boolean): void {
-  const active = activeView()
+  const id = location.hash.slice(1)
+  if (id === "main") {
+    if (moveFocus) document.getElementById("main")?.focus({ preventScroll: true })
+    return
+  }
+  const active: View = isView(id) ? id : "handoff"
   for (const view of VIEWS) {
     const section = document.getElementById(view)
     if (section) section.hidden = view !== active

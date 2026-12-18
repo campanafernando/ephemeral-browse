@@ -341,6 +341,8 @@ impl Relay {
             }
             removed
         };
+        // A removed tab's AX refs would otherwise stay in the process-global cache until relay restart.
+        crate::rowse::clear_ax_refs(tab);
         if options.update_extension {
             self.ext_best_effort(tab, "pageStatus.clear", json!({}));
             let relay_owned = removed.as_ref().is_some_and(|t| t.owner == Owner::Relay);
@@ -1262,5 +1264,49 @@ mod place_tests {
         assert_eq!(placed(true, None, vec![3], None), json!({ "newWindow": true }));
         assert_eq!(placed(false, Some(9), vec![3], None), json!({ "beside": 9 }));
         assert_eq!(placed(false, Some(9), Vec::new(), Some("separate")), json!({ "beside": 9, "window": "separate" }));
+    }
+}
+
+#[cfg(test)]
+mod ax_cache_tests {
+    use super::*;
+    use crate::paths::Paths;
+    use crate::relay::RelayConfig;
+    use crate::rowse::{AxNode, AxResult};
+
+    #[test]
+    fn removing_a_tab_clears_its_ax_ref_cache() {
+        let paths = Paths::rooted(std::env::temp_dir().join(format!("browse-relay-ax-cache-{}", browse_core::rand::random_hex(6))));
+        let relay = Relay::new(RelayConfig {
+            paths: paths.clone(),
+            configured_port: 0,
+            port: 0,
+            host: "127.0.0.1".into(),
+            version: "0".into(),
+            build_id: String::new(),
+            auto_update: None,
+            firefox: None,
+            installed: None,
+            profile_names: None,
+        })
+        .unwrap();
+        let result = AxResult {
+            nodes: vec![AxNode {
+                reference: "e1".into(),
+                backend_node_id: Some(42),
+                role: "button".into(),
+                name: "Save".into(),
+                state: Vec::new(),
+                bounds: None,
+            }],
+            truncated: false,
+            total: 1,
+        };
+        let tab = 9_000_001;
+        crate::rowse::store_ax_refs(tab, &result, Some(11));
+        assert!(crate::rowse::lookup_ax_ref(tab, "e1").is_ok());
+        relay.remove_tab(tab, Release::default(), "test");
+        assert!(crate::rowse::lookup_ax_ref(tab, "e1").is_err(), "removed tab must not retain AX refs");
+        let _ = std::fs::remove_dir_all(&paths.data);
     }
 }

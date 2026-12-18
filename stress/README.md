@@ -4,6 +4,14 @@ Scripts that stress browse end to end on a real, headed Chrome: a scenario suite
 smoke test. They run on a disposable Linux box (we use the exe.dev VM `browse-stress.exe.xyz`), never on a machine
 whose browser or relay someone uses.
 
+## Local isolated harness (`stress/local/`)
+
+For local Frente 2 prep without a browser, live relay, or new dependencies, see
+[`local/README.md`](local/README.md) and [`../docs/rowser/STRESS-PLAN.md`](../docs/rowser/STRESS-PLAN.md):
+stdlib-only smoke/ramp/ws-burst/soak of the static `/ui/` shell against an isolated ephemeral-port relay
+(refuses `:19988`/pid 558, temp `OPENCODE_BROWSER_HOME`, Chrome 0, clean SIGTERM). The box suite below is
+unchanged and still needs `wssh` + headed Chrome.
+
 ## The box
 
 `exe/provision.sh` sets up an Ubuntu 24.04 box and is safe to re-run:

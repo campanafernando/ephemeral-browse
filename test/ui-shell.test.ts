@@ -44,6 +44,7 @@ describe("ui shell markup", () => {
     expect(html).toContain("<title>Rowser — static preview shell (pilot 0.0.1)</title>")
     expect(html).not.toContain("<base")
     expect(html).toMatch(/<header>/)
+    expect(html).toMatch(/<header>[\s\S]*<a href=#handoff><img src=\.\/assets\/swarm-icon-32\.png alt="">rowser<\/a>/)
     expect(html).toMatch(/<nav aria-label=Primary>/)
     expect(html).toMatch(/<main id=main tabindex=-1 aria-label="Rowser static preview">/)
     expect(html).not.toMatch(/<main[^>]*aria-labelledby/)
@@ -144,35 +145,32 @@ describe("ui shell copy", () => {
     "2FA approval",
     "Two-step confirmation",
     "origin: https://example.com",
-    "This Raptor is paused at a sign-in checkpoint. Only this process is paused.",
-    "Only this Raptor tab is paused; sibling Raptors continue.",
-    "Expiry comes from server metadata when live; not shown in this static shell.",
+    "This Raptor is paused at sign-in; sibling Raptors continue.",
+    "Expiry: server metadata when live; absent here.",
     "Parked — human handoff",
-    "OTP auto-fill is parked; the real mailbox is a human handoff.",
+    "OTP auto-fill parked; real mailbox is human handoff.",
     "TOTP fill via vault_totp is separate.",
     "Blind fill result: [hidden: N characters]",
-    "Only the character count is shown; never a value, seed, code or token.",
+    "Only the count is shown; never a value, seed, code or token.",
     "capture paused — password visible",
+    "B10 pauses capture while a password is visible",
     "it is not pixel redaction",
-    "Re-mask the password field to resume capture.",
+    "Re-mask to resume capture.",
     "Approve one-time code fill",
     "Decline",
-    "Actions are disabled in the pilot 0.0.1 static shell.",
-    "Approving authorizes one single-use server-side fill; it never reveals a value.",
-    "Parallel Raptor packs at a glance.",
+    "Actions are disabled in the pilot 0.0.1 static shell. Approving authorizes one single-use server-side fill; it never reveals a value.",
     "No live Hunts are shown in this static shell.",
     "Preview — Hunt rows (static example)",
     "Example Hunt · pricing sweep",
-    "One Raptor needs you; the others continue.",
+    "One Raptor needs you; others continue.",
     "Paused — needs you",
     "Example Hunt · account setup",
-    "Metadata only; no page content.",
+    "Metadata only.",
     "Running",
-    "Keep packs small on shared hosts. Resolve a paused Raptor via Handoff instead of opening many tabs.",
+    "Keep packs small on shared hosts. Resolve a paused Raptor in Handoff.",
     "+ New Hunt",
     "New Hunt is not available in pilot 0.0.1 static shell.",
-    "References only. Values stay inside the relay and are never shown here.",
-    "No live Vault data is shown in this static shell.",
+    "References only; values stay in the relay and are never shown here. No live Vault data in this static shell.",
     "Preview — masked references (static example)",
     "vault://browser/example/totp",
     "vault://browser/example/login",
@@ -194,7 +192,7 @@ describe("ui shell copy", () => {
     "OPENCODE_BROWSER_LEASE_ENFORCE",
     "absent telemetry stays unknown.",
     "This UI shell is loopback-only; remote UI access and mobile install are not shipped (C13 open).",
-    "No embedded content engine is included; that phase remains open and is not promised.",
+    "No embedded content engine; that phase remains open, not promised.",
     "No CAPTCHA solver; a human resolves challenges.",
     "UI/UX-03",
     "C13",
@@ -207,7 +205,7 @@ describe("ui shell copy", () => {
     "Native Messaging",
     "rowser doctor --json",
     "never launches Chrome",
-    "Exit status is 1 when a check fails; 0 when all checks pass.",
+    "Exit 1 when a check fails; 0 when all pass.",
     "Rowser pilot 0.0.1 · static preview shell · no live data",
   ]
 
@@ -230,6 +228,64 @@ describe("ui shell copy", () => {
   test("general release and bearer token are only negated", () => {
     for (const match of text.matchAll(/general release/g)) expect(text.slice(Math.max(0, match.index - 10), match.index)).toMatch(/not an?\s+$/i)
     for (const match of text.matchAll(/bearer/gi)) expect(text.slice(Math.max(0, match.index - 60), match.index)).toMatch(/(?:\bno\b|\bwithout\b|\bnot\b)[^.]*$/i)
+  })
+})
+
+describe("ui shell product surface", () => {
+  test("desktop top tab strip carries only the four destinations", () => {
+    const header = /<header>([\s\S]*?)<\/header>/.exec(html)?.[1] ?? ""
+    const nav = /<nav[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? ""
+    expect(header).toContain("<nav aria-label=Primary>")
+    expect([...nav.matchAll(/<a /g)]).toHaveLength(4)
+    expect(nav).not.toContain("<button")
+    expect(nav).not.toContain("+")
+    expect(css).toMatch(/header nav a\s*\{[^}]*border-radius:\s*10px 10px 0 0/)
+    expect(css).toMatch(/header nav a\[aria-current="page"\]\s*\{[^}]*background:\s*var\(--rs-surface\)[^}]*box-shadow:\s*inset 0 3px 0 var\(--rs-accent\)/)
+  })
+
+  test("mobile bottom nav keeps four targets, safe area and no overflow", () => {
+    expect(css).toMatch(/header nav\s*\{[^}]*position:\s*fixed;[^}]*inset:\s*auto 0 0;/)
+    expect(css).toMatch(/grid-template-columns:\s*repeat\(4, minmax\(0, 1fr\)\)/)
+    expect(css).toContain("padding-bottom: env(safe-area-inset-bottom)")
+    expect(css).toContain("padding-bottom: calc(72px + env(safe-area-inset-bottom))")
+    expect(css).toMatch(/header nav a\s*\{[^}]*min-width:\s*0/)
+    expect(css).toMatch(/header nav a\s*\{[^}]*min-height:\s*56px/)
+    expect(css).toMatch(/header nav a\[aria-current="page"\]\s*\{[^}]*background:\s*var\(--rs-accent-soft\)/)
+    expect(css).not.toMatch(/header nav a\s*\{[^}]*min-width:\s*[4-9]\d\dpx/)
+    expect(css).toMatch(/code\s*\{[^}]*overflow-wrap:\s*anywhere/)
+  })
+
+  test("intent launch tile is static, non-interactive and honestly disabled", () => {
+    const hunts = /<section id=hunts[\s\S]*?<\/section>\s*<\/section>/.exec(html)?.[0] ?? ""
+    expect(hunts).toContain("<h1 id=hunts-title tabindex=-1>What are we running after today?</h1>")
+    expect(hunts).toMatch(/<button type=button disabled aria-disabled=true aria-describedby=hunt-action-note>→ Hunt<\/button>/)
+    expect(hunts).toContain("<p id=hunt-action-note>Static preview — no intent field, planner, or launch in pilot 0.0.1; controls disabled.</p>")
+    expect(hunts.toLowerCase()).not.toMatch(/<(form|input|textarea|select)\b/)
+    expect(hunts).not.toMatch(/vault:\/\/airline|HUNT-\d|SP-RJ/)
+  })
+
+  test("progressive disclosure uses native details/summary without open state", () => {
+    const details = html.match(/<details\b/g) ?? []
+    expect(details.length).toBeGreaterThanOrEqual(5)
+    expect(html.match(/<summary>/g) ?? []).toHaveLength(details.length)
+    expect(html).not.toMatch(/<details[^>]*\sopen/)
+    const summaries = [...html.matchAll(/<summary>([^<]+)<\/summary>/g)].map((match) => match[1])
+    expect(summaries).toContain("Known limits")
+    expect(summaries).toContain("Open operator decisions")
+    expect(summaries).toContain("Setup — planned scope")
+    expect(summaries).toContain("Doctor")
+    expect(summaries).toContain("Technical notes")
+    expect(css).toMatch(/summary\s*\{[^}]*min-height:\s*var\(--rs-target-min\)/)
+    expect(css).toMatch(/details\[open\] > summary/)
+  })
+
+  test("one consistent English UI with calm product copy", () => {
+    expect(html).toMatch(/<html lang=en>/)
+    for (const pt of ["próximo", "configurações", "nenhum", "referências", "automações", "relatórios", "salvo"])
+      expect(text.toLowerCase()).not.toContain(pt)
+    expect(html).not.toMatch(/[ãõçáéíóúâêô]/i)
+    expect(text).toContain("What are we running after today?")
+    expect(text).not.toMatch(/HUNT-\d|SP-RJ|airline\/|Pack ready|Flank:/)
   })
 })
 
@@ -347,6 +403,12 @@ describe("ui-budget validator", () => {
     const pairing = [entry("index.html", goodIndex.length), entry("relay-pairing.json", 2)]
     problems = uiProblems({ files: pairing, build: goodBuild(pairing), indexHtml: goodIndex, expectedVersion: "9.9.9" }).join("\n")
     expect(problems).toContain("relay-pairing.json")
+    const upperPairing = [entry("index.html", goodIndex.length), entry("assets/Relay-Pairing.JSON", 2)]
+    problems = uiProblems({ files: upperPairing, build: goodBuild(upperPairing), indexHtml: goodIndex, expectedVersion: "9.9.9" }).join("\n")
+    expect(problems.toLowerCase()).toContain("relay-pairing.json")
+    const hidden = [entry("index.html", goodIndex.length), entry("assets/.hidden.js", 1)]
+    problems = uiProblems({ files: hidden, build: goodBuild(hidden), indexHtml: goodIndex, expectedVersion: "9.9.9" }).join("\n")
+    expect(problems).toContain("hidden path")
   })
 
   test("the fallback placeholder never ships", () => {
@@ -382,6 +444,9 @@ if (existsSync(path.join(uiDist, "index.html"))) {
 
     test("passes the shared budget validator", () => {
       expect(uiDirProblems(uiDist, version)).toEqual([])
+      expect(distIndex).not.toMatch(/>\s+</)
+      expect(distIndex.trim()).toBe(distIndex)
+      expect(build.files.find((file) => file.path === "index.html")?.bytes).toBe(Buffer.byteLength(distIndex, "utf8"))
     })
 
     test("stays inside every measured budget", () => {
@@ -415,6 +480,11 @@ if (existsSync(path.join(uiDist, "index.html"))) {
         expect(distJs).not.toContain(forbidden)
       expect(distCss).not.toContain("url(http")
       expect(distIndex).not.toMatch(/data-ui-fallback="1"/)
+      expect(distIndex).toContain("What are we running after today?")
+      expect(distIndex).toContain("→ Hunt")
+      expect(distIndex).toMatch(/<details>/)
+      expect(distIndex).toContain("<summary>Doctor</summary>")
+      expect(distIndex).not.toMatch(/\sstyle\s*=|\son[a-z]+\s*=/i)
     })
   })
 }

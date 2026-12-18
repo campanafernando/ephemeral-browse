@@ -99,6 +99,7 @@ fn secure_headers(headers: &mut HeaderMap) {
     headers.insert("content-security-policy", HeaderValue::from_static(CSP));
     headers.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
     headers.insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    headers.insert("x-frame-options", HeaderValue::from_static("DENY"));
 }
 
 /// `If-None-Match` uses the weak comparison: `W/"tag"` matches `"tag"`, `*` matches anything, and

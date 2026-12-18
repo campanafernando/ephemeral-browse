@@ -16,6 +16,7 @@
     "package": "bun scripts/package.ts",
     "release": "bun scripts/release.ts",
     "release:check": "bun scripts/release-check.ts",
+    "release:manifest": "bun scripts/release/manifest.ts",
     "binary-size": "bun scripts/binary-size.ts"
   },
   "devDependencies": {

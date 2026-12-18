@@ -74,6 +74,7 @@ fn doctor(home: &Path, port: u16, args: &[&str]) -> Command {
         .env_remove("OPENCODE_BROWSER_PROFILE")
         .env_remove("OPENCODE_BROWSER_CHROME")
         .env_remove("OPENCODE_BROWSER_ROWSER_TOOLS")
+        .env_remove("OPENCODE_BROWSER_TOOLS")
         .env_remove("OPENCODE_BROWSER_RELEASE_SERVICE")
         .arg("doctor")
         .args(args);
@@ -209,6 +210,83 @@ fn doctor_finds_chrome_only_where_the_operator_pointed_it() {
     let value = json(&output);
     assert_eq!(value["chrome"]["found"], false);
     assert!(value["checks"].as_array().unwrap().iter().any(|check| check["id"] == "chrome" && check["status"] == "fail"));
+    let _ = std::fs::remove_dir_all(home);
+}
+
+#[test]
+fn doctor_reports_the_effective_adapter_surface() {
+    let home = scratch("surface");
+    let config = home.join("config");
+    std::fs::create_dir_all(config.join("opencode")).unwrap();
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::fs::create_dir_all(home.join(".gemini")).unwrap();
+
+    // OpenCode: an install wrote the declared plain surface.
+    std::fs::write(
+        config.join("opencode/opencode.json"),
+        r#"{"theme":"canary-theme","mcp":{"servers":{"browse":{"type":"local","command":["/bin/rowser","mcp","--tools","plain"],"cwd":"/home/u","pool":true,"environment":{"OPENCODE_BROWSER_RUNTIME":"auto-update"}}}}}"#,
+    )
+    .unwrap();
+    // Codex: the same, in TOML.
+    std::fs::write(home.join(".codex/config.toml"), "[mcp_servers.browse]\ncommand = \"/bin/rowser\"\nargs = [\"mcp\", \"--tools\", \"plain\"]\n").unwrap();
+    // Claude: the user's own explicit surface stays as the user asked; the file's other values are never printed.
+    std::fs::write(
+        home.join(".claude.json"),
+        r#"{"mcpServers":{"browse":{"type":"stdio","command":"/bin/rowser","args":["mcp","--tools","execute"]}},"oauthAccount":"canary-do-not-print"}"#,
+    )
+    .unwrap();
+
+    let output = doctor(&home, free_port(), &["--json"]).output().unwrap();
+    assert_eq!(code(&output), 0, "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(!stdout.contains("canary-do-not-print"), "doctor must not print the rest of an agent config");
+    let value = json(&output);
+    assert_eq!(value["schema"], 1);
+    assert_eq!(value["adapters"]["relayEnv"], Value::Null);
+    let rows = value["adapters"]["entries"].as_array().unwrap();
+    let row = |name: &str| rows.iter().find(|row| row["name"] == name).unwrap();
+    assert_eq!(row("opencode")["configured"], true);
+    assert_eq!(row("opencode")["surface"], "plain");
+    assert_eq!(row("opencode")["source"], "entry");
+    assert_eq!(row("codex")["configured"], true);
+    assert_eq!(row("codex")["surface"], "plain");
+    assert_eq!(row("codex")["source"], "entry");
+    assert_eq!(row("claude")["configured"], true);
+    assert_eq!(row("claude")["requested"], "execute");
+    assert_eq!(row("claude")["surface"], "execute", "an explicit user choice is reported as it is");
+    assert_eq!(row("claude")["source"], "entry");
+    assert_eq!(row("gemini")["configured"], false);
+    assert_eq!(row("gemini")["requested"], Value::Null);
+    assert_eq!(row("gemini")["surface"], "execute");
+    assert_eq!(row("gemini")["source"], "client-name");
+    assert_eq!(row("gemini")["installSurface"], "plain");
+    let surface_check = value["checks"].as_array().unwrap().iter().find(|check| check["id"] == "adapter-surface").unwrap();
+    assert_eq!(surface_check["status"], "ok", "{value}");
+    assert!(value["ok"] == true, "a user's explicit surface never fails doctor");
+
+    // OPENCODE_BROWSER_TOOLS overrides every entry on the relay.
+    let overridden = doctor(&home, free_port(), &["--json"]).env("OPENCODE_BROWSER_TOOLS", "all").output().unwrap();
+    let value = json(&overridden);
+    assert_eq!(value["adapters"]["relayEnv"], "all");
+    for row in value["adapters"]["entries"].as_array().unwrap() {
+        assert_eq!(row["surface"], "all", "{row}");
+        assert_eq!(row["source"], "relay-env", "{row}");
+        assert_eq!(row["installSurface"], "plain", "{row}");
+    }
+    assert!(value["checks"].as_array().unwrap().iter().any(|check| check["id"] == "adapter-surface" && check["status"] == "info"));
+
+    // An owned entry with no --tools gets the 6-tool execute surface today: doctor warns and points at install.
+    std::fs::write(home.join(".gemini/settings.json"), r#"{"mcpServers":{"browse":{"command":"/bin/rowser","args":["mcp"]}}}"#).unwrap();
+    let stale = doctor(&home, free_port(), &["--json"]).output().unwrap();
+    let value = json(&stale);
+    let gemini = value["adapters"]["entries"].as_array().unwrap().iter().find(|row| row["name"] == "gemini").unwrap().clone();
+    assert_eq!(gemini["configured"], true);
+    assert_eq!(gemini["surface"], "execute");
+    assert_eq!(gemini["source"], "client-name");
+    assert_eq!(gemini["installSurface"], "plain");
+    let surface_check = value["checks"].as_array().unwrap().iter().find(|check| check["id"] == "adapter-surface").unwrap();
+    assert_eq!(surface_check["status"], "warn", "{value}");
+    assert_eq!(value["ok"], true, "the warning never changes doctor's exit");
     let _ = std::fs::remove_dir_all(home);
 }
 

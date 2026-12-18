@@ -1286,7 +1286,7 @@ fn ax_ref_cache() -> &'static Mutex<HashMap<i64, AxRefCache>> {
 
 /// Replaces tab `tab`'s ref cache with `result`'s refs (nodes without a backend id cannot be acted on and are
 /// not cached), stamped with the snapshot's main document when the driver could name one.
-fn store_ax_refs(tab: i64, result: &AxResult, document: Option<u64>) {
+pub(crate) fn store_ax_refs(tab: i64, result: &AxResult, document: Option<u64>) {
     let refs: HashMap<String, (i64, String)> =
         result.nodes.iter().filter_map(|node| node.backend_node_id.map(|backend| (node.reference.clone(), (backend, node.role.clone())))).collect();
     let mut cache = ax_ref_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -1295,7 +1295,7 @@ fn store_ax_refs(tab: i64, result: &AxResult, document: Option<u64>) {
 }
 
 /// The backend id (and role) `reference` stood for in tab `tab`'s last ax_snapshot, or why it cannot be used.
-fn lookup_ax_ref(tab: i64, reference: &str) -> anyhow::Result<(i64, String, Option<u64>)> {
+pub(crate) fn lookup_ax_ref(tab: i64, reference: &str) -> anyhow::Result<(i64, String, Option<u64>)> {
     let cache = ax_ref_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let entry = cache.get(&tab).ok_or_else(|| {
         anyhow!("Unknown ax ref {reference} for tab {tab}: no ax_snapshot has run for this tab in this relay; call ax_snapshot first, then act on one of its refs or backend_node_id values")
@@ -1307,8 +1307,8 @@ fn lookup_ax_ref(tab: i64, reference: &str) -> anyhow::Result<(i64, String, Opti
         .ok_or_else(|| anyhow!("Unknown ax ref {reference} for tab {tab}: the last ax_snapshot for this tab has no such ref (it may have been truncated or replaced by a newer snapshot); call ax_snapshot again"))
 }
 
-/// Drops tab `tab`'s ref cache (its refs are stale after a page change).
-fn clear_ax_refs(tab: i64) {
+/// Drops tab `tab`'s ref cache (its refs are stale after a page change or the tab is removed).
+pub(crate) fn clear_ax_refs(tab: i64) {
     ax_ref_cache().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&tab);
 }
 
@@ -2488,6 +2488,24 @@ fn imprint_store() -> &'static Mutex<HashMap<String, String>> {
     IMPRINTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Refuses a new in-memory imprint once the cache holds as many entries as the file store allows
+/// (`MAX_STORED_IMPRINTS`); nothing is evicted silently. An existing id may still be replaced.
+fn insert_memory_imprint(store: &mut HashMap<String, String>, imprint_id: &str, serialized: String) -> anyhow::Result<()> {
+    if !store.contains_key(imprint_id) && store.len() >= MAX_STORED_IMPRINTS {
+        bail!("ResourceExhausted: the in-memory imprint store already holds {MAX_STORED_IMPRINTS} imprints ({MAX_STORED_IMPRINTS} max); refusing another");
+    }
+    store.insert(imprint_id.to_string(), serialized);
+    Ok(())
+}
+
+/// Early capacity check before capture/encryption; [`insert_memory_imprint`] re-checks atomically on insert.
+fn ensure_memory_imprint_capacity(store: &HashMap<String, String>) -> anyhow::Result<()> {
+    if store.len() >= MAX_STORED_IMPRINTS {
+        bail!("ResourceExhausted: the in-memory imprint store already holds {MAX_STORED_IMPRINTS} imprints ({MAX_STORED_IMPRINTS} max); refusing another");
+    }
+    Ok(())
+}
+
 fn now_unix() -> i64 {
     (browse_core::time::now_ms() / 1000) as i64
 }
@@ -2697,6 +2715,10 @@ impl Tool for ImprintSaveTool {
         relay.usable_tab(tab)?;
         let (_entry, raw) = raptor_for_tab(&relay, tab)?;
         relay.note_call_tab(tab);
+        {
+            let memory = imprint_store().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            ensure_memory_imprint_capacity(&memory)?;
+        }
         let snapshot = capture_imprint(&*raw, &origins).await?;
         snapshot.capture.validate()?;
         let capture = snapshot.capture.clone();
@@ -2746,7 +2768,10 @@ impl Tool for ImprintSaveTool {
         if let Some(store) = &store {
             store.save(&envelope)?;
         }
-        imprint_store().lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(imprint_id.clone(), serde_json::to_string(&envelope)?);
+        {
+            let mut memory = imprint_store().lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            insert_memory_imprint(&mut memory, &imprint_id, serde_json::to_string(&envelope)?)?;
+        }
         let mut out = json!({
             "imprint_id": imprint_id,
             "sha256": sha256,
@@ -4036,5 +4061,36 @@ mod profile_tests {
         assert_eq!(BrowserProfile::Legacy.name(), "legacy");
         assert!(BrowserProfile::Rower.enabled());
         assert!(!BrowserProfile::Legacy.enabled());
+    }
+}
+
+#[cfg(test)]
+mod hardening_tests {
+    use super::*;
+
+    #[test]
+    fn memory_imprint_map_enforces_the_store_cap_without_eviction() {
+        let mut store = HashMap::new();
+        insert_memory_imprint(&mut store, "imp-existing", "envelope-existing".into()).expect("insert below cap");
+        assert_eq!(store.get("imp-existing").map(String::as_str), Some("envelope-existing"));
+        ensure_memory_imprint_capacity(&store).expect("room below cap");
+        for i in 0..(MAX_STORED_IMPRINTS - 1) {
+            insert_memory_imprint(&mut store, &format!("imp-{i}"), format!("envelope-{i}")).expect("below cap");
+        }
+        assert_eq!(store.len(), MAX_STORED_IMPRINTS);
+
+        let error = insert_memory_imprint(&mut store, "imp-overflow", "envelope-overflow".into()).unwrap_err().to_string();
+        assert!(error.contains("ResourceExhausted"), "{error}");
+        assert!(error.contains(&MAX_STORED_IMPRINTS.to_string()), "{error}");
+        assert_eq!(store.len(), MAX_STORED_IMPRINTS, "the cap is not overshot");
+        assert!(!store.contains_key("imp-overflow"), "the refused imprint is not stored");
+        assert_eq!(store.get("imp-existing").map(String::as_str), Some("envelope-existing"), "nothing is silently evicted");
+        let error = ensure_memory_imprint_capacity(&store).unwrap_err().to_string();
+        assert!(error.contains("ResourceExhausted"), "{error}");
+
+        // Overwriting an existing key at capacity still works (mirrors the file store's path.exists check).
+        insert_memory_imprint(&mut store, "imp-existing", "envelope-updated".into()).expect("existing key may be replaced");
+        assert_eq!(store.get("imp-existing").map(String::as_str), Some("envelope-updated"));
+        assert_eq!(store.len(), MAX_STORED_IMPRINTS);
     }
 }

@@ -1,8 +1,8 @@
-//! What an MCP client sees, decided here so the MCP proxy only forwards the client's name (CLIENT_HEADER): OpenCode
-//! composes plain tools in its own code mode; other clients get `execute` plus `status` and `tabs`.
-//! A client can ask for a surface itself (`browse mcp --tools`, sent as TOOLS_HEADER), and
-//! OPENCODE_BROWSER_TOOLS=plain|execute|all on the relay overrides both. A caller that names no client (the CLI) gets
-//! every tool.
+//! What an MCP client sees, decided here so the MCP proxy only forwards the client's name (CLIENT_HEADER): a known
+//! client from `CLIENT_SURFACES` gets its mapped surface (OpenCode composes plain tools in its own code mode), an
+//! unknown one gets `execute` plus `status` and `tabs`. A client can ask for a surface itself (`browse mcp --tools`,
+//! sent as TOOLS_HEADER), and OPENCODE_BROWSER_TOOLS=plain|execute|all on the relay overrides both. A caller that
+//! names no client (the CLI) gets every tool.
 
 use browse_core::ToolSpec;
 
@@ -31,6 +31,16 @@ impl Surface {
     }
 }
 
+/// The surface a client gets from its `clientInfo.name` alone, as an explicit map. Names match whole and ASCII
+/// case-insensitively: a name that merely contains a known one is unknown. OpenCode composes plain tools in its own
+/// code mode (`opencode`; `OpenCode-desktop` is the desktop app); every client not listed here gets `execute`.
+const CLIENT_SURFACES: &[(&str, Surface)] = &[("opencode", Surface::Plain), ("opencode-desktop", Surface::Plain)];
+
+/// The mapped surface of `client`, or `execute` for a client the map does not know.
+fn by_name(client: &str) -> Surface {
+    CLIENT_SURFACES.iter().find_map(|(name, surface)| name.eq_ignore_ascii_case(client).then_some(*surface)).unwrap_or(Surface::Execute)
+}
+
 /// The surface for a client by its `clientInfo.name` and the surface it asked for (`requested`, from
 /// `browse mcp --tools`), honoring OPENCODE_BROWSER_TOOLS.
 pub fn for_client(client: &str, requested: Option<&str>) -> Surface {
@@ -43,8 +53,7 @@ fn choose(global: Option<&str>, requested: Option<&str>, client: &str) -> Surfac
     if let Some(surface) = global.and_then(Surface::parse).or_else(|| requested.and_then(Surface::parse)) {
         return surface;
     }
-    // OpenCode sends clientInfo { name: "opencode" }.
-    if client.to_ascii_lowercase().contains("opencode") { Surface::Plain } else { Surface::Execute }
+    by_name(client)
 }
 
 /// The tools a client sees; `client` None (the CLI, a health check) sees them all.
@@ -105,6 +114,23 @@ mod tests {
             assert!(instructions("cursor", Some("plain")).contains("navigate"));
         }
         assert_eq!(names(tools(None, None, all())).len(), 7, "the CLI sees every tool");
+    }
+
+    #[test]
+    fn the_client_map_matches_whole_names_case_insensitively() {
+        assert_eq!(choose(None, None, "opencode"), Surface::Plain);
+        assert_eq!(choose(None, None, "OPENCODE"), Surface::Plain);
+        assert_eq!(choose(None, None, "OpenCode-desktop"), Surface::Plain);
+        assert_eq!(choose(None, None, "opencode-desktop"), Surface::Plain);
+        // No substring matching: only a whole mapped name is known, everything else is execute.
+        assert_eq!(choose(None, None, "my-opencode-fork"), Surface::Execute);
+        assert_eq!(choose(None, None, "opencodex"), Surface::Execute);
+        assert_eq!(choose(None, None, "not-opencode"), Surface::Execute);
+        assert_eq!(choose(None, None, "opencode desktop"), Surface::Execute);
+        // The map is only the last step: an explicit request or the relay setting still wins.
+        assert_eq!(choose(Some("all"), None, "my-opencode-fork"), Surface::All);
+        assert_eq!(choose(None, Some("plain"), "claude-code"), Surface::Plain);
+        assert_eq!(choose(None, Some("bogus"), "my-opencode-fork"), Surface::Execute);
     }
 
     #[test]

@@ -176,6 +176,13 @@ fn session_meta(session: &str) -> Value {
     meta
 }
 
+/// `modern_meta` plus a session under the generic Rowser key (`io.rowser/sessionID`), the recommended one.
+fn generic_session_meta(session: &str) -> Value {
+    let mut meta = modern_meta();
+    meta[browse_core::GENERIC_SESSION_META_KEY] = json!(session);
+    meta
+}
+
 /// Answers the relay's extension commands like the browser extension does, so tabs can be opened and used. `lends`
 /// names tabs the user lends with the toolbar button; every command the relay sends is kept in `seen`. `labs`, when
 /// given, is sent as the extension's settings right after it connects (e.g. `{"pdf":"on"}`).
@@ -647,6 +654,22 @@ fn lease_binds_to_the_mcp_session_id_per_request() {
     let a2 = text(&call(&mut alpha, session_meta("ses_A2"), "lease", json!({ "action": "acquire", "tab": tab4 })));
     assert_eq!(a2["owner"], json!("ses_A2"), "{a2}");
 
+    // Generic session key (io.rowser/sessionID): same validation and lease semantics, accepted additively.
+    // With both keys valid the generic one wins; an invalid generic value falls back to the legacy key.
+    let tab_generic = opened(&mut alpha, modern_meta());
+    let generic = text(&call(&mut alpha, generic_session_meta("ses_GENERIC"), "lease", json!({ "action": "acquire", "tab": tab_generic })));
+    assert_eq!(generic["owner"], json!("ses_GENERIC"), "{generic}");
+    let mut both = generic_session_meta("ses_GENERIC_2");
+    both[browse_core::SESSION_META_KEY] = json!("ses_LEGACY_LOSES");
+    let tab_both = opened(&mut alpha, modern_meta());
+    let both_lease = text(&call(&mut alpha, both, "lease", json!({ "action": "acquire", "tab": tab_both })));
+    assert_eq!(both_lease["owner"], json!("ses_GENERIC_2"), "both keys valid: the generic key wins: {both_lease}");
+    let mut invalid_generic = generic_session_meta("bad session");
+    invalid_generic[browse_core::SESSION_META_KEY] = json!("ses_LEGACY_WINS");
+    let tab_fallback = opened(&mut alpha, modern_meta());
+    let fallback = text(&call(&mut alpha, invalid_generic, "lease", json!({ "action": "acquire", "tab": tab_fallback })));
+    assert_eq!(fallback["owner"], json!("ses_LEGACY_WINS"), "an invalid generic value is ignored: {fallback}");
+
     // Row 12: a legacy initialize connection still forwards its tools/call session (no era gating).
     let mut legacy = Mcp::start(&home, port);
     let init =
@@ -801,11 +824,14 @@ fn lease_binds_to_the_mcp_session_id_per_request() {
     assert!(!status.to_string().contains(ALPHA) && !status.to_string().contains(BETA), "{status}");
     let tabs = call(&mut beta, session_meta(BETA), "tabs", json!({ "action": "list" }));
     assert!(!tabs.to_string().contains(ALPHA) && !tabs.to_string().contains(BETA), "{tabs}");
+    for canary in ["ses_GENERIC", "ses_GENERIC_2", "ses_LEGACY_LOSES", "ses_LEGACY_WINS"] {
+        assert!(!status.to_string().contains(canary) && !tabs.to_string().contains(canary), "{canary} leaked: {status} {tabs}");
+    }
     let holder = text(&call(&mut beta, session_meta(BETA), "lease", json!({ "action": "status", "tab": tab1 })));
     assert_eq!(holder["owner"], json!(ALPHA), "lease status shows the holder by design: {holder}");
     let log = std::fs::read_to_string(&relay_log).unwrap_or_default();
     assert!(log.contains("lease refused"), "lease refusals log generically: {log}");
-    for canary in [ALPHA, BETA, "ses_victim"] {
+    for canary in [ALPHA, BETA, "ses_victim", "ses_GENERIC", "ses_GENERIC_2", "ses_LEGACY_LOSES", "ses_LEGACY_WINS"] {
         assert!(!log.contains(canary), "relay log must not contain {canary}: {log}");
     }
 
@@ -1058,6 +1084,16 @@ fn mcp_wire_spy_shows_no_smuggled_or_sticky_session_headers() {
     assert_eq!(session_lines(calls.last().unwrap()), vec!["OpenCode-Browser-Session: ses_spy_good"], "{calls:?}");
     assert!(calls.last().unwrap().contains("OpenCode-Browser-Client: opencode"), "{calls:?}");
 
+    // The generic session key goes out under the same header exactly once; with both keys the generic one wins.
+    let _ = client.request("tools/call", json!({ "name": "status", "arguments": {}, "_meta": generic_session_meta("ses_spy_generic") }));
+    let calls = heads("POST /tools/call ");
+    assert_eq!(session_lines(calls.last().unwrap()), vec!["OpenCode-Browser-Session: ses_spy_generic"], "{calls:?}");
+    let mut both = generic_session_meta("ses_spy_generic2");
+    both[browse_core::SESSION_META_KEY] = json!("ses_spy_legacy");
+    let _ = client.request("tools/call", json!({ "name": "status", "arguments": {}, "_meta": both }));
+    let calls = heads("POST /tools/call ");
+    assert_eq!(session_lines(calls.last().unwrap()), vec!["OpenCode-Browser-Session: ses_spy_generic2"], "{calls:?}");
+
     // T-SESS-01: the CRLF session is dropped by the proxy, so nothing smuggled reaches the wire at all --
     // no injected header, no victim session, no duplicate session line; every head still parses as
     // a request line plus `name: value` lines.
@@ -1072,6 +1108,16 @@ fn mcp_wire_spy_shows_no_smuggled_or_sticky_session_headers() {
     for (index, line) in last.lines().enumerate() {
         assert!(index == 0 || line.contains(": "), "unparseable header line {index}: {line:?} in {last:?}");
     }
+
+    // The generic key is validated the same way: a CRLF-bearing generic value smuggles nothing either.
+    let _ = client.request(
+        "tools/call",
+        json!({ "name": "status", "arguments": {}, "_meta": generic_session_meta("a\r\nX-Injected: 1\r\nOpenCode-Browser-Session: ses_victim") }),
+    );
+    let calls = heads("POST /tools/call ");
+    let last = calls.last().unwrap();
+    assert!(!last.contains("X-Injected") && !last.contains("ses_victim"), "smuggled header reached the wire: {last:?}");
+    assert!(session_lines(last).is_empty(), "a dropped generic session must send no session header: {last:?}");
 
     // The next call is unaffected: a good session still goes out exactly once.
     let _ = client.request("tools/call", json!({ "name": "status", "arguments": {}, "_meta": session_meta("ses_spy_good") }));

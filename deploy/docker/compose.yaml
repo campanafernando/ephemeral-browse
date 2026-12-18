@@ -3,6 +3,18 @@
 # It runs an already built rowser binary (bind-mounted) inside a slim image;
 # see deploy/README.md for the caveats (glibc match, Linux host networking).
 # It pins port 19990, never the live relay's 19988.
+#
+# Prep caveats (this file was NOT run with Docker in this tree; `docker` is
+# absent on the prep host):
+# - `debian:bookworm-slim` is a mutable tag, not a digest pin. Pin a verified
+#   digest only in an operator-approved change; do not guess a digest.
+# - `network_mode: host` shares the host network. The relay binds loopback
+#   (127.0.0.1) by default, but a config with `"hostname": "0.0.0.0"` exposes
+#   19990 on every interface. Keep it loopback-only/firewalled; public exposure
+#   needs the C13 ingress/TLS/auth gate.
+# - Runs as root with default capabilities and no read-only root. Non-root,
+#   read_only, cap_drop and no-new-privileges are hardening candidates that need
+#   a Docker run to validate first.
 services:
   rowser:
     image: debian:bookworm-slim

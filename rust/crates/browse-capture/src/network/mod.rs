@@ -749,9 +749,10 @@ mod tests {
             finalizers: Semaphore::new(MAX_FINALIZERS),
             in_flight: tokio::sync::watch::channel(0).0,
         });
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut sub = Subscription::new(rx, None, None).with_flush(move || {
-            let _ = tx.send(NetworkEvent::Request(browse_core::NetworkRequest {
+        // Room for both events the flush below queues; `try_send` keeps the synchronous flush non-blocking.
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let mut sub = Subscription::bounded(rx, None, None).with_flush(move || {
+            let _ = tx.try_send(NetworkEvent::Request(browse_core::NetworkRequest {
                 id: RequestId::from("late"),
                 redirect_of: None,
                 frame: None,
@@ -762,7 +763,7 @@ mod tests {
                 post_data: None,
                 has_body: false,
             }));
-            let _ = tx.send(NetworkEvent::Lagged(1));
+            let _ = tx.try_send(NetworkEvent::Lagged(1));
         });
         drain_after_flush(&shared, &mut sub);
         let inner = shared.inner.lock().unwrap();

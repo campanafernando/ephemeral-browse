@@ -37,12 +37,25 @@ fn quiet() -> Duration {
     std::env::var("OPENCODE_BROWSER_AUTO_UPDATE_QUIET_MS").ok().and_then(|v| v.parse().ok()).map(Duration::from_millis).map_or(QUIET, |q| q.min(QUIET))
 }
 
-/// Worker threads for the relay's Tokio runtime (`OPENCODE_BROWSER_WORKER_THREADS`, else cores clamped to 4..=8).
+/// Most worker threads an explicit `OPENCODE_BROWSER_WORKER_THREADS` may ask for. The relay is IO-bound, the
+/// default already tops out at 8, and 32 still leaves headroom on a large host without letting a typo spawn
+/// hundreds of threads (each with its own stack).
+const MAX_WORKER_THREADS: usize = 32;
+
+/// Worker threads for the relay's Tokio runtime (`OPENCODE_BROWSER_WORKER_THREADS`, else cores clamped to 4..=8;
+/// an explicit value is clamped to 1..=32).
 fn worker_threads() -> usize {
-    if let Some(n) = std::env::var("OPENCODE_BROWSER_WORKER_THREADS").ok().and_then(|v| v.trim().parse::<usize>().ok()).filter(|&n| n > 0) {
-        return n;
+    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+    worker_threads_from(std::env::var("OPENCODE_BROWSER_WORKER_THREADS").ok().as_deref(), cores)
+}
+
+/// A positive explicit value, clamped to [`MAX_WORKER_THREADS`]; otherwise the default: `cores` clamped to 4..=8.
+/// Zero, negative, unparsable and overflowing values all take the default rather than failing the relay.
+fn worker_threads_from(raw: Option<&str>, cores: usize) -> usize {
+    match raw.and_then(|value| value.trim().parse::<usize>().ok()) {
+        Some(n) if n > 0 => n.min(MAX_WORKER_THREADS),
+        _ => cores.clamp(4, 8),
     }
-    std::thread::available_parallelism().map(|n| n.get().clamp(4, 8)).unwrap_or(4)
 }
 
 pub fn run() -> anyhow::Result<i32> {
@@ -114,4 +127,42 @@ pub fn run() -> anyhow::Result<i32> {
         relay::start_from(&next)?;
     }
     Ok(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worker_threads_default_stays_in_4_to_8() {
+        for (cores, expected) in [(0, 4), (1, 4), (2, 4), (4, 4), (6, 6), (8, 8), (48, 8)] {
+            assert_eq!(worker_threads_from(None, cores), expected, "cores {cores}");
+        }
+    }
+
+    #[test]
+    fn worker_threads_explicit_valid_values_are_kept() {
+        for value in ["1", "2", "4", "8", "16", "32", " 8 "] {
+            let expected = value.trim().parse::<usize>().expect("a test value");
+            assert_eq!(worker_threads_from(Some(value), 4), expected, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn worker_threads_clamp_at_the_upper_bound() {
+        let max = usize::MAX.to_string();
+        assert_eq!(worker_threads_from(Some("33"), 4), MAX_WORKER_THREADS);
+        assert_eq!(worker_threads_from(Some("1024"), 10), MAX_WORKER_THREADS);
+        assert_eq!(worker_threads_from(Some(&max), 8), MAX_WORKER_THREADS);
+    }
+
+    #[test]
+    fn worker_threads_invalid_or_overflowing_fall_back_to_default() {
+        // 2^128 does not fit any usize, so parsing overflows instead of clamping.
+        let overflow = "340282366920938463463374607431768211456";
+        for value in ["", " ", "0", "-1", "abc", "4.5", overflow] {
+            assert_eq!(worker_threads_from(Some(value), 4), 4, "{value:?}");
+            assert_eq!(worker_threads_from(Some(value), 48), 8, "{value:?}");
+        }
+    }
 }

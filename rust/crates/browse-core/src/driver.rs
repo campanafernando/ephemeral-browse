@@ -707,31 +707,20 @@ pub enum Emulation {
 type CleanupFn = Box<dyn FnOnce() -> Pin<Box<dyn Future<Output = ()> + Send>> + Send>;
 type FlushFn = Box<dyn Fn() + Send + Sync>;
 
-/// The receiving end behind a [`Subscription`]: unbounded for the streams that predate backpressure, bounded for
-/// streams whose producer must never outrun a slow consumer (a screencast at display rate). Additive: existing
-/// `Subscription::new` callers keep the unbounded channel they already had.
-enum SubscriptionRx<T> {
-    Unbounded(mpsc::UnboundedReceiver<T>),
-    Bounded(mpsc::Receiver<T>),
-}
-
 /// A live driver stream that cleanly stops the underlying browser subscription on `stop()` or `Drop`.
 pub struct Subscription<T> {
-    rx: SubscriptionRx<T>,
+    rx: mpsc::Receiver<T>,
     abort: Option<tokio::task::AbortHandle>,
     cleanup: Option<CleanupFn>,
     flush: Option<FlushFn>,
 }
 
 impl<T> Subscription<T> {
-    pub fn new(rx: mpsc::UnboundedReceiver<T>, abort: Option<tokio::task::AbortHandle>, cleanup: Option<CleanupFn>) -> Self {
-        Self { rx: SubscriptionRx::Unbounded(rx), abort, cleanup, flush: None }
-    }
-
     /// A subscription over a bounded channel: the producer feels backpressure (or drops/coalesces, by its own
-    /// policy) instead of growing memory behind a consumer that has stopped reading.
+    /// policy) instead of growing memory behind a consumer that has stopped reading. There is deliberately no
+    /// unbounded constructor: a stream without backpressure has to pick a bound and say why.
     pub fn bounded(rx: mpsc::Receiver<T>, abort: Option<tokio::task::AbortHandle>, cleanup: Option<CleanupFn>) -> Self {
-        Self { rx: SubscriptionRx::Bounded(rx), abort, cleanup, flush: None }
+        Self { rx, abort, cleanup, flush: None }
     }
 
     /// Reports anything the driver is holding for late protocol data before a stop drains the stream.
@@ -748,18 +737,12 @@ impl<T> Subscription<T> {
     }
 
     pub async fn recv(&mut self) -> Option<T> {
-        match &mut self.rx {
-            SubscriptionRx::Unbounded(rx) => rx.recv().await,
-            SubscriptionRx::Bounded(rx) => rx.recv().await,
-        }
+        self.rx.recv().await
     }
 
     /// Takes an event without waiting. `None` means none is queued now.
     pub fn try_recv(&mut self) -> Option<T> {
-        match &mut self.rx {
-            SubscriptionRx::Unbounded(rx) => rx.try_recv().ok(),
-            SubscriptionRx::Bounded(rx) => rx.try_recv().ok(),
-        }
+        self.rx.try_recv().ok()
     }
 
     /// Stops the subscription and awaits its cleanup hook.

@@ -459,13 +459,17 @@ impl WsConnection {
                         break;
                     }
                 };
-                let text = match message {
-                    Message::Text(text) => text.to_string(),
-                    Message::Binary(bytes) => String::from_utf8_lossy(&bytes).to_string(),
+                let value = match message {
+                    // tungstenite's `Utf8Bytes` borrows as `&str`: parse in place without copying the
+                    // whole message into a new `String`.
+                    Message::Text(text) => serde_json::from_str::<Value>(text.as_str()).ok(),
+                    // Bytes are valid UTF-8 JSON for CDP; parse the slice directly instead of
+                    // allocating a lossy `String` copy.
+                    Message::Binary(bytes) => serde_json::from_slice::<Value>(&bytes).ok(),
                     Message::Close(_) => break,
                     _ => continue,
                 };
-                let Ok(value) = serde_json::from_str::<Value>(&text) else { continue };
+                let Some(value) = value else { continue };
                 reader.dispatch(value);
             }
             reader.finish();
@@ -478,24 +482,30 @@ impl WsConnection {
         self.stats.clone()
     }
 
-    fn dispatch(&self, value: Value) {
+    fn dispatch(&self, mut value: Value) {
         if let Some(id) = value.get("id").and_then(Value::as_i64) {
             let Some(tx) = self.pending.lock().unwrap().remove(&id) else { return };
             let result = match value.get("error") {
                 Some(error) => Err(CdpError::Protocol(error.get("message").and_then(Value::as_str).unwrap_or("protocol error").to_string())),
-                None => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
+                // Consume the owned reply instead of cloning the (possibly huge) result tree.
+                None => Ok(value.get_mut("result").map(Value::take).unwrap_or(Value::Null)),
             };
             let _ = tx.send(result);
-        } else if let Some(method) = value.get("method").and_then(Value::as_str) {
-            let event = CdpEvent {
-                method: method.to_string(),
-                params: value.get("params").cloned().unwrap_or(Value::Null),
-                session_id: value.get("sessionId").and_then(Value::as_str).map(str::to_string),
-            };
-            if let Some(sender) = self.events.lock().unwrap().as_ref() {
-                self.stats.events_dispatched.fetch_add(1, Ordering::Relaxed);
-                let _ = sender.send(event);
-            }
+            return;
+        }
+        let method = match value.get_mut("method") {
+            Some(Value::String(method)) => std::mem::take(method),
+            _ => return,
+        };
+        let params = value.get_mut("params").map(Value::take).unwrap_or(Value::Null);
+        let session_id = match value.get_mut("sessionId") {
+            Some(Value::String(session)) => Some(std::mem::take(session)),
+            _ => None,
+        };
+        let event = CdpEvent { method, params, session_id };
+        if let Some(sender) = self.events.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).as_ref() {
+            self.stats.events_dispatched.fetch_add(1, Ordering::Relaxed);
+            let _ = sender.send(event);
         }
     }
 
@@ -1227,5 +1237,64 @@ mod tests {
         let marker = tokio::time::timeout(Duration::from_secs(5), events.recv()).await.unwrap();
         assert!(matches!(&marker, Ok(event) if event.params["i"] == 999), "events after a lag still flow: {marker:?}");
         connection.close();
+    }
+
+    fn test_connection() -> (Arc<WsConnection>, mpsc::Receiver<Message>) {
+        let (out, rx) = mpsc::channel::<Message>(4);
+        let (events, _) = broadcast::channel(8);
+        let connection = Arc::new(WsConnection {
+            out,
+            pending: Mutex::new(Pending::new()),
+            next: AtomicI64::new(1),
+            events: Mutex::new(Some(events)),
+            closed: AtomicBool::new(false),
+            reader: Mutex::new(None),
+            writer: Mutex::new(None),
+            stats: Arc::new(StreamStats::default()),
+        });
+        (connection, rx)
+    }
+
+    #[test]
+    fn dispatch_consumes_owned_results_and_event_fields() {
+        let (connection, _out) = test_connection();
+
+        let payload = json!({"nodes": [{"role": "button", "name": "Save"}], "bytes": 123});
+        let (tx, mut reply) = oneshot::channel();
+        connection.pending.lock().unwrap().insert(7, tx);
+        connection.dispatch(json!({ "id": 7, "result": payload }));
+        let result = reply.try_recv().expect("reply delivered").expect("no protocol error");
+        assert_eq!(result, payload);
+
+        let (tx, mut reply) = oneshot::channel();
+        connection.pending.lock().unwrap().insert(8, tx);
+        connection.dispatch(json!({ "id": 8, "error": { "message": "boom" } }));
+        assert!(matches!(reply.try_recv().expect("reply delivered"), Err(CdpError::Protocol(message)) if message == "boom"));
+
+        let (tx, mut reply) = oneshot::channel();
+        connection.pending.lock().unwrap().insert(9, tx);
+        connection.dispatch(json!({ "id": 9 }));
+        assert_eq!(reply.try_recv().expect("reply delivered").expect("no error"), Value::Null);
+
+        let mut events = connection.subscribe();
+        connection.dispatch(json!({
+            "method": "Page.screencastFrame",
+            "params": { "data": "abc", "session": 9 },
+            "sessionId": "sid-1",
+        }));
+        let event = events.try_recv().expect("event dispatched");
+        assert_eq!(event.method, "Page.screencastFrame");
+        assert_eq!(event.params, json!({ "data": "abc", "session": 9 }));
+        assert_eq!(event.session_id.as_deref(), Some("sid-1"));
+
+        connection.dispatch(json!({ "method": "Test.event" }));
+        let event = events.try_recv().expect("event without params");
+        assert_eq!(event.method, "Test.event");
+        assert_eq!(event.params, Value::Null);
+        assert!(event.session_id.is_none());
+
+        connection.dispatch(json!({ "method": 7 }));
+        assert!(events.try_recv().is_err(), "a non-string method is not an event");
+        assert_eq!(connection.stats().snapshot().events_dispatched, 2);
     }
 }

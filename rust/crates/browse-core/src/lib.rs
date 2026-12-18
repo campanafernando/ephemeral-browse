@@ -1053,11 +1053,15 @@ pub const CLIENT_HEADER: &str = "OpenCode-Browser-Client";
 /// The tools an MCP client asked for (`browse mcp --tools plain|execute|all`); OPENCODE_BROWSER_TOOLS on the relay wins.
 pub const TOOLS_HEADER: &str = "OpenCode-Browser-Tools";
 pub const CALL_HEADER: &str = "OpenCode-Browser-Call";
-/// The OpenCode session that made a tool call, from the MCP request's `_meta` (see [SESSION_META_KEY]). Sent only on
-/// tool calls, never on `tools/list`; the relay validates it again and never logs it.
+/// The session that made a tool call, from the MCP request's `_meta` (see [SESSION_META_KEYS]). Sent only on tool
+/// calls, never on `tools/list`; the relay validates it again and never logs it.
 pub const SESSION_HEADER: &str = "OpenCode-Browser-Session";
-/// The per-request `_meta` key carrying the OpenCode session id on MCP requests.
+/// The generic `_meta` key for a caller's session id, recommended for new MCP clients.
+pub const GENERIC_SESSION_META_KEY: &str = "io.rowser/sessionID";
+/// The legacy OpenCode `_meta` key for a caller's session id, still accepted.
 pub const SESSION_META_KEY: &str = "ai.opencode/sessionID";
+/// Every `_meta` key that may carry a caller's session id, most preferred first: generic, then legacy.
+pub const SESSION_META_KEYS: &[&str] = &[GENERIC_SESSION_META_KEY, SESSION_META_KEY];
 
 /// Whether `value` is a session id either side may trust: `[A-Za-z0-9._:-]{1,256}` and nothing else (no spaces,
 /// controls, slashes or non-ASCII). Absent or invalid ids are ignored, never an error.
@@ -1068,6 +1072,13 @@ pub fn valid_session_id(value: &str) -> bool {
 /// `value` as a session id, when it is one; None (absent/invalid) means the caller has no session.
 pub fn claimed_session_id(value: Option<&str>) -> Option<String> {
     value.filter(|value| valid_session_id(value)).map(str::to_string)
+}
+
+/// The session id a request's `_meta` claims: the first of [SESSION_META_KEYS] holding a valid string. A missing,
+/// non-string or invalid value under a key is ignored and the next key is read, so a client sending both keys is
+/// bound to the generic one when it is valid. Per request only (never connection state), and never logged.
+pub fn claimed_meta_session_id(meta: &Value) -> Option<String> {
+    SESSION_META_KEYS.iter().find_map(|key| meta.get(*key).and_then(Value::as_str).and_then(|value| claimed_session_id(Some(value))))
 }
 
 #[cfg(test)]
@@ -1103,6 +1114,35 @@ mod tests {
             assert_eq!(claimed_session_id(Some(bad)), None, "{bad:?}");
         }
         assert_eq!(claimed_session_id(None), None);
+    }
+
+    #[test]
+    fn the_generic_session_meta_key_is_preferred_and_the_legacy_one_stays_accepted() {
+        let meta = |pairs: &[(&str, serde_json::Value)]| {
+            let mut map = serde_json::Map::new();
+            for (key, value) in pairs {
+                map.insert((*key).to_string(), value.clone());
+            }
+            serde_json::Value::Object(map)
+        };
+        let generic = GENERIC_SESSION_META_KEY;
+        let legacy = SESSION_META_KEY;
+        assert_eq!(claimed_meta_session_id(&meta(&[(generic, json!("ses_generic"))])).as_deref(), Some("ses_generic"));
+        assert_eq!(claimed_meta_session_id(&meta(&[(legacy, json!("ses_legacy"))])).as_deref(), Some("ses_legacy"));
+        // Both keys valid and different: the generic one wins, deterministically.
+        assert_eq!(claimed_meta_session_id(&meta(&[(generic, json!("ses_generic")), (legacy, json!("ses_legacy"))])).as_deref(), Some("ses_generic"));
+        // An invalid or non-string value under a key is ignored, not fatal: the next key is read.
+        for ignored in [json!("bad session"), json!("a".repeat(257)), json!(42), json!(true), json!({}), json!([]), json!(null)] {
+            assert_eq!(
+                claimed_meta_session_id(&meta(&[(generic, ignored.clone()), (legacy, json!("ses_legacy"))])).as_deref(),
+                Some("ses_legacy"),
+                "{ignored}"
+            );
+            assert_eq!(claimed_meta_session_id(&meta(&[(generic, ignored.clone())])), None, "{ignored}");
+        }
+        for empty in [meta(&[]), meta(&[(generic, json!(""))]), meta(&[(legacy, json!(""))])] {
+            assert_eq!(claimed_meta_session_id(&empty), None, "{empty}");
+        }
     }
 
     #[test]

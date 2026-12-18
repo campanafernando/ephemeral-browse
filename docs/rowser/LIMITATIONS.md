@@ -29,17 +29,37 @@
   [`research/CAPACITY-ADMISSION.md`](research/CAPACITY-ADMISSION.md). No idle-slots endpoint
   (C12: "64 slots" is illustrative).
 - **UI:** a **P0 static preview shell** exists at `/ui/` (served by the relay):
-  Handoff/Hunts/Vault/Settings hash routes with disabled `Example only — static, not live`
-  previews, fictional `vault://browser/example/*` refs, `[hidden: N characters]`
-  placeholder, no live data, no wired actions, no bearer/token in page, no cookies/storage/
-  service worker, no fake metrics, no remote/mobile UI. The **product/data UI is not
-  implemented**; [`V1-UI-UX.md`](V1-UI-UX.md)/prototype remain spec/wireframe over real
-  primitives, and hostname/auth/tenancy (C13), data access without Bearer in page
-  (Q2/OP-5), out-of-band token delivery (OP-6), Vault/Metrics on desktop, C3 banner, UX-03
-  high-impact policy, OP-3 stack/budget sign-off, OP-4 brand vector and OP-10 copy/nav/
-  i18n/screenshot policy are open operator decisions. C11/C12/C15 counters (Flares, slots,
-  progress/time) have **no** telemetry today — do not draw them as real metrics. Evidence:
-  [`research/FRONTEND-P0-STATIC-SHELL.md`](research/FRONTEND-P0-STATIC-SHELL.md).
+  Handoff/Hunts/Vault/Settings hash routes with static-only previews, fictional
+  `vault://browser/example/*` refs, `[hidden: N characters]` placeholder, no live data, no
+  wired actions, no bearer/token in page, no cookies/storage/service worker, no fake
+  metrics, no remote/mobile UI. In the **local F15 tree** the shell has a product-style
+  static overhaul (desktop tabs, mobile bottom nav, static intent tile, progressive
+  `<details>` disclosures) and builds to **23,138 B** (index **8,126 B**, 66 B headroom
+  under 8,192 B; CSS 12,189; JS 533; icons 2,290); it is **not deployed**. Railway's
+  temporary operator-authorized **Mode B** web link (`opencode-thin-api` existing service,
+  deployment `54bac4f9-e7b1-484d-9669-3636c76dd783` SUCCESS, 0 new services/volumes) still
+  serves the previous P0 shell (F13 baseline **18,348 B** raw / index **8,051 B**, 141 B
+  headroom — historical), with `Cache-Control: no-transform` required at the Railway edge
+  (documented deviation from the local exact `no-cache`/`immutable` strings); no new
+  deploy/push. PWA manifest/SW are not enabled and the APK is deferred to an isolated
+  research session. The **product/data UI is not implemented**;
+  [`V1-UI-UX.md`](V1-UI-UX.md)/prototype remain spec/wireframe over real primitives, and
+  hostname/auth/tenancy (C13), data access without Bearer in page (Q2/OP-5), out-of-band
+  token delivery (OP-6), Vault/Metrics on desktop, C3 banner, UX-03 high-impact policy,
+  OP-3 stack/budget sign-off, OP-4 brand vector and OP-10 copy/nav/i18n/screenshot policy
+  are open operator decisions. C11/C12/C15 counters (Flares, slots, progress/time) have
+  **no** telemetry today — do not draw them as real metrics. Evidence:
+  [`PRODUCT-UI-CONSOLIDATION.md`](PRODUCT-UI-CONSOLIDATION.md),
+  [`research/FRONTEND-P0-STATIC-SHELL.md`](research/FRONTEND-P0-STATIC-SHELL.md),
+  [`RAILWAY-PREP.md`](RAILWAY-PREP.md). F15 local headless E2E is **24 PASS / 3 FAIL**,
+  where the 3 failures are solely pre-existing external zombie assertions (functional
+  Part 1 14/14 + Part 2 10/10 PASS; cleanup ok); historical `v-e2e-real` (2026-12-17) is
+  **PASS 27/27** (UI 15 + real automations 12) on container loopback; remote-browser access
+  to container loopback remains **BLOCKED** (the public Railway link loads remotely). F16
+  local headless visual QA ([`UI-VISUAL-QA-F15.md`](UI-VISUAL-QA-F15.md)) is **PASS 0
+  failures** (sampled contrast min 6.62 light / 6.64 dark, zero external network/storage/
+  forms, layout/focus/JS-off/console checks); axe/pa11y absent (no WCAG claim) and 320 px
+  layout/full Tab walk/real-device safe-area/closed-details contrast remain unproven.
 - **Profile:** the `rowser` binary selects the Rowser profile by default (46/47 tools); the
   legacy `browse`/`ephemeral-browse` aliases select the legacy profile (35/36). The profile can
   be overridden with `--profile rowser|legacy`, `ROWSER_PROFILE` (fallback
@@ -103,15 +123,40 @@
   `build:ui` in order to `ci.yml`/`release.yml`/`perf.yml` in tree. The workflows are **not
   published to GitHub** because the current `gh` token lacks the `workflow` scope
   (`gist, read:org, repo`), so no GitHub Actions run was executed and the binary-size baseline
-  is empty until a real CI run seeds it (B5). F12 `release:check` asserts the UI shell budget
-  (18,400 B raw measured vs proposed ≤256 KiB ceiling, OP-3 unsigned; index 8,163 B with 29 B
-  headroom), version, no source maps/pairing and referenced assets. The last measured full
-  gate is **@ `a0ed51e` (2026-12-17)**: F 0 / G1 0 / G2 EXIT 0 **1449 passed / 0 failed /
-  2 ignored** (137 result lines; +10 vs 1439); DOC 0 (14 pre-existing real warnings, 0 new);
-  counts 35/36 OFF and 46/47 ON; protocol v3. Previous gate @ `9f14af6` (2026-12-16):
-  1439 passed / 0 failed / 2 ignored, DOC 0 (14 real warnings). `bun test ./test` has 8
-  pre-existing failures (7 `publish-cws` tests need missing `jq`; 1 `file-size` ceiling test
-  reflects 10 existing Rust errors); `scripts/folder-shape.sh` reports 0 errors.
+  is empty until a real CI run seeds it (B5). `release:check` asserts the UI shell budget
+  (F15 local build **23,138 B** raw measured vs proposed ≤256 KiB ceiling, OP-3 unsigned;
+  index **8,126 B** with **66 B** headroom; F13 gate baseline **18,348 B** / index
+  **8,051 B** / 141 B headroom is historical; F12 was 18,400 B / 8,163 B / 29 B), version,
+  no source maps/pairing and referenced assets. The last measured full gate is **F16 @
+  `dc84157` (2026-12-18)**: F 0 / G1 0 / DOC 0 / G2 fallback 0 / `verify_docs` 0 / gscan 0;
+  G2 **1483 passed / 0 failed / 2 ignored** (139 result lines); debug build 0; isolated
+  `check_adapters_local.py` 0; fallback relay UI tests 13/13; counts 35/36 OFF and 46/47 ON;
+  protocol v3. F16 TS: typecheck/build/build:ui/release:check/release:prep/mobile-validate/
+  folder-shape/node/bash-n/python-syntax/smoke self-test (35/35)/security-docs 0; manifest
+  tests 13/13; full `bun test ./test` **262 pass / 8 fail** pre-existing (7 `publish-cws`
+  need missing `jq`; 1 `file-size` ceiling test reflects 10 existing Rust errors);
+  `file-size.sh` 10 pre-existing errors / 22 warnings; `bun install` not rerun (lock/deps
+  unchanged). Previous gates (historical): F13 @ `83fea04` (2026-12-17) 1460/0/2 (138
+  result lines); @ `a0ed51e` (2026-12-17) 1449/0/2; @ `9f14af6` (2026-12-16) 1439/0/2,
+  DOC 0 (14 real warnings). **F15 local verification (historical, 2026-12-18, @ `0ed147d`,
+  not a full isolated F/G1/DOC gate and not operator acceptance):** G2 full **1460 passed /
+  0 failed / 2 ignored** (138 result lines); `typecheck`/`build:ui`/`release:check`/
+  `folder-shape` ok and UI tests **44/44**; local stress PASS (smoke 344/344; ramp 303,380
+  req 0 errors; ws-burst 100/100; soak 3,000/3,000, 0 errors, p99 2.044 ms, RSS flat,
+  zombies_after 0); local E2E 24 PASS / 3 FAIL with only pre-existing external zombie
+  assertions failing (functional Part 1 14/14 + Part 2 10/10 PASS).
+- **Public Railway static link (2026-12-17, Mode B; still old shell):** temporary
+  operator-authorized `/ui/` link on the existing `opencode-thin-api` service (deployment
+  `54bac4f9-e7b1-484d-9669-3636c76dd783` SUCCESS, 0 new services/volumes); it still serves
+  the previous P0 shell (index 8,051 B) — the F15 local UI overhaul (index 8,126 B / total
+  23,138 B) is **not deployed** and no new deploy/push occurred; **not** PWA (no
+  manifest/SW/icons) and not data-bearing UI. The edge requires `Cache-Control:
+  no-transform` because Railway Hikari otherwise gzips, weakens the ETag and adds `Vary` —
+  a documented deviation from the local exact `no-cache`/`immutable` strings (public
+  `smoke_ui.py --url` reports 438/469 for that suffix plus the existing `/` panel route).
+  Controlled public stress (cap ≤16 workers): 7,548 req, 0 errors, RPS 142.8/467/652/625,
+  p99 25.92/28.62/58.30/94.63 ms, CPU ≤0.006, mem ~0.065 GB, `/health` 200, service
+  SUCCESS. APK deferred to an isolated research session.
 - **Daemon/doctor:** `rowser doctor [--json]` is implemented read-only (it never starts,
   stops or switches the relay) and the deploy artifacts exist under `deploy/`. Switching the
   live relay `:19988` to Rowser, installing the unit and pairing/2FA remain operator gates.
@@ -135,7 +180,8 @@
 `//content` at runtime · a CEF production engine or browser parity of `ContentEngine` (the
 2026-12-16 CEF runtime spike is a spike; AX unsupported) ·
 >100 Raptors/host · 64 slots / 0 Flares / 65% as metrics · product/data UI (only a static
-preview shell at `/ui/` exists: no live data, wired actions or token) ·
+preview shell at `/ui/` exists: no live data, wired actions or token; the F15 local visual
+overhaul is static-only and not deployed, and Railway still serves the old 8,051 B shell) ·
 browser-context pool via extension · WebRTC in Flare · single-use across restarts without the
 replay envs · binary size from another target · shared-host perf numbers as a production
-promise · the green final gate as formal acceptance or GA (it is measured @ `a0ed51e`; acceptance is the operator's).
+promise · the green final gate as formal acceptance or GA (it is measured @ `dc84157`, F16; F13 @ `83fea04` and F15 local @ `0ed147d` are historical; acceptance is the operator's) · public PWA/data UI or no-transform-free local cache-header parity on the Railway edge.

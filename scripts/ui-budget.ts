@@ -15,7 +15,7 @@ export const UI_BUDGET = {
 
 export type UiBudget = typeof UI_BUDGET
 export type UiCategory = "index" | "css" | "js" | "icons" | "other"
-export type UiFile = { path: string; bytes: number }
+export type UiFile = { path: string; bytes: number; symlink?: boolean }
 export type UiBuild = { build: string; version: string; files: UiFile[]; totalBytes: number }
 
 /** The evidence file release-check reads; never served by the relay. */
@@ -79,8 +79,10 @@ export function uiProblems(input: { files: UiFile[]; build: unknown; indexHtml: 
 
   for (const file of input.files) {
     if (!isSafeRelative(file.path)) problems.push(`ui-dist file path is not a safe relative path: ${JSON.stringify(file.path)}`)
+    if (file.path.split("/").some((part) => part.startsWith("."))) problems.push(`ui-dist contains a hidden path: ${file.path}`)
+    if (file.symlink) problems.push(`ui-dist contains a symlink: ${file.path}`)
     if (path.extname(file.path).toLowerCase() === ".map") problems.push(`ui-dist contains a source map: ${file.path}`)
-    if (path.basename(file.path) === "relay-pairing.json") problems.push(`ui-dist contains relay-pairing.json: ${file.path}`)
+    if ((file.path.toLowerCase().split("/").pop() ?? "") === "relay-pairing.json") problems.push(`ui-dist contains relay-pairing.json: ${file.path}`)
     const ext = path.extname(file.path).toLowerCase()
     if (!(UI_ALLOWED_EXTENSIONS as readonly string[]).includes(ext)) problems.push(`ui-dist file has a non-allowlisted extension: ${file.path}`)
   }
@@ -143,9 +145,11 @@ export function uiDirFiles(dir: string, base = dir): UiFile[] {
   return readdirSync(dir, { withFileTypes: true })
     .flatMap((entry): UiFile[] => {
       const full = path.join(dir, entry.name)
+      const rel = path.relative(base, full).split(path.sep).join("/")
+      if (entry.isSymbolicLink()) return [{ path: rel, bytes: 0, symlink: true }]
       if (entry.isDirectory()) return uiDirFiles(full, base)
       if (!entry.isFile()) return []
-      return [{ path: path.relative(base, full).split(path.sep).join("/"), bytes: readFileSync(full).length }]
+      return [{ path: rel, bytes: readFileSync(full).length }]
     })
     .sort((a, b) => a.path.localeCompare(b.path))
 }

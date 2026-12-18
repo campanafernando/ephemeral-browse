@@ -3,9 +3,10 @@
 //! 2026-07-28 client skips the handshake, probes with `server/discover` and then sends the per-request `_meta` envelope
 //! on every call. It passes the client's `clientInfo.name` along (browse_core::CLIENT_HEADER), and the tools it was
 //! started with `--tools plain|execute|all` for (browse_core::TOOLS_HEADER), and the relay decides the tools and
-//! instructions that client gets. A tool call also carries the request's OpenCode session id
-//! (`params._meta["ai.opencode/sessionID"]`, browse_core::SESSION_HEADER) when it is a valid one; absent or invalid
-//! means no session, and `tools/list` never carries it.
+//! instructions that client gets. A tool call also carries the request's session id from `params._meta`
+//! (`io.rowser/sessionID` recommended, `ai.opencode/sessionID` kept accepted; browse_core::SESSION_META_KEYS) via
+//! browse_core::SESSION_HEADER when it is a valid one; absent or invalid means no session, and `tools/list` never
+//! carries it.
 //!
 //! A pooled server can serve several agent sessions of a client at once. Tabs are addressed by the ids the relay hands
 //! out, so a call works with any tab id or group label it was given.
@@ -236,10 +237,11 @@ pub fn run(args: &[String]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The OpenCode session id a request claims in its `_meta`, when it is a valid one (browse_core::SESSION_META_KEY).
+/// The session id a request claims in its `_meta`, when it is a valid one: the generic Rowser key
+/// (browse_core::GENERIC_SESSION_META_KEY) first, then the legacy OpenCode key (browse_core::SESSION_META_KEY).
 /// Absent, non-string or invalid means no session: the relay then falls back to the call's own arguments (the CLI).
 fn session_id(params: &Value) -> Option<String> {
-    params.get("_meta")?.get(browse_core::SESSION_META_KEY)?.as_str().and_then(|value| browse_core::claimed_session_id(Some(value)))
+    browse_core::claimed_meta_session_id(params.get("_meta")?)
 }
 
 /// Whether a client's capabilities declare the Skills extension.
@@ -361,6 +363,37 @@ mod tests {
         ] {
             assert_eq!(session_id(&params), None, "{params}");
         }
+    }
+
+    #[test]
+    fn the_generic_session_key_is_accepted_and_wins_over_the_legacy_one() {
+        let meta = |pairs: &[(&str, Value)]| {
+            let mut map = serde_json::Map::new();
+            for (key, value) in pairs {
+                map.insert((*key).to_string(), value.clone());
+            }
+            json!({ "_meta": Value::Object(map) })
+        };
+        let generic = browse_core::GENERIC_SESSION_META_KEY;
+        let legacy = browse_core::SESSION_META_KEY;
+        assert_eq!(session_id(&meta(&[(generic, json!("ses_generic"))])).as_deref(), Some("ses_generic"));
+        assert_eq!(session_id(&meta(&[(legacy, json!("ses_legacy"))])).as_deref(), Some("ses_legacy"));
+        assert_eq!(
+            session_id(&meta(&[(generic, json!("ses_generic")), (legacy, json!("ses_legacy"))])).as_deref(),
+            Some("ses_generic"),
+            "both valid: the generic key is the deterministic owner"
+        );
+        for ignored in [json!("bad session"), json!(42), json!(true), json!({}), json!([]), json!(null)] {
+            assert_eq!(
+                session_id(&meta(&[(generic, ignored.clone()), (legacy, json!("ses_legacy"))])).as_deref(),
+                Some("ses_legacy"),
+                "an invalid generic value is ignored, not fatal: {ignored}"
+            );
+            assert_eq!(session_id(&meta(&[(generic, ignored.clone())])), None, "{ignored}");
+        }
+        assert_eq!(session_id(&json!({ "_meta": {} })), None);
+        assert_eq!(session_id(&json!({})), None);
+        assert_eq!(session_id(&json!(null)), None);
     }
 
     #[test]

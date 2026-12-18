@@ -5,7 +5,7 @@
 //! broadcast channel and as an append-only audit trail of metadata only (ids, timestamps, outcome —
 //! never a token, typed text, cookie, secret or frame).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -238,7 +238,7 @@ impl Lease {
 
 struct Inner {
     leases: HashMap<String, Lease>,
-    audit: Vec<AuditRecord>,
+    audit: VecDeque<AuditRecord>,
 }
 
 pub struct HumanControlConfig {
@@ -270,7 +270,7 @@ impl HumanControl {
             resume_ttl: config.resume_ttl,
             disconnect_grace: DEFAULT_DISCONNECT_GRACE,
             notifier: Mutex::new(None),
-            inner: Mutex::new(Inner { leases: HashMap::new(), audit: Vec::new() }),
+            inner: Mutex::new(Inner { leases: HashMap::new(), audit: VecDeque::new() }),
             events,
         }
     }
@@ -299,7 +299,7 @@ impl HumanControl {
     }
 
     pub fn audit(&self) -> Vec<AuditRecord> {
-        self.inner.lock().unwrap().audit.clone()
+        self.inner.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).audit.iter().cloned().collect()
     }
 
     /// Register a detected challenge: `running → challenge_detected`. Fails `busy` when the same
@@ -949,9 +949,9 @@ impl fmt::Debug for HumanControl {
 
 fn push_audit(inner: &mut Inner, scope: &LeaseScope, now: u64, event: &str, outcome: &str) {
     if inner.audit.len() >= MAX_AUDIT {
-        inner.audit.remove(0);
+        inner.audit.pop_front();
     }
-    inner.audit.push(AuditRecord {
+    inner.audit.push_back(AuditRecord {
         at_unix: now,
         challenge_id: scope.challenge_id.clone(),
         raptor_id: scope.raptor_id.clone(),
@@ -960,4 +960,27 @@ fn push_audit(inner: &mut Inner, scope: &LeaseScope, now: u64, event: &str, outc
         event: event.to_string(),
         outcome: outcome.to_string(),
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn audit_ring_evicts_oldest_at_cap_and_preserves_order() {
+        let control = HumanControl::new(Arc::new(TokenService::new(Arc::new(crate::token::StreamKey::from_bytes([11u8; 32])))));
+        let scope = LeaseScope::new("raptor-test", "tab-test", "https://example.test", "challenge-test");
+        {
+            let mut inner = control.inner.lock().unwrap();
+            for i in 0..(MAX_AUDIT as u64 + 2) {
+                push_audit(&mut inner, &scope, i, "step", "ok");
+            }
+        }
+        let audit = control.audit();
+        assert_eq!(audit.len(), MAX_AUDIT);
+        assert_eq!(audit.first().map(|record| record.at_unix), Some(2));
+        assert_eq!(audit.last().map(|record| record.at_unix), Some(MAX_AUDIT as u64 + 1));
+        assert_eq!(audit[0].event, "step");
+        assert_eq!(audit[0].outcome, "ok");
+    }
 }

@@ -1,0 +1,21 @@
+{
+  "packageId": "<PACKAGE_ID>",
+  "host": "<C13_OPERATOR_HOST>",
+  "name": "Rowser",
+  "launcherName": "rowser",
+  "display": "standalone",
+  "orientation": "default",
+  "themeColor": "#0F172A",
+  "backgroundColor": "#F5F6F8",
+  "startUrl": "/ui/",
+  "iconUrl": "https://<C13_OPERATOR_HOST>/ui/assets/swarm-icon-512.png",
+  "maskableIconUrl": "https://<C13_OPERATOR_HOST>/ui/assets/swarm-maskable-512.png",
+  "webManifestUrl": "https://<C13_OPERATOR_HOST>/ui/manifest.webmanifest",
+  "appVersionName": "0.0.1",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "enableNotifications": false,
+  "fallbackType": "customtabs",
+  "features": {},
+  "generatorApp": "bubblewrap-cli"
+}

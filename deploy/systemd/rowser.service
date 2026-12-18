@@ -24,6 +24,7 @@ ProtectHome=read-only
 ReadWritePaths=%h/.config/browse %h/.local/share/browse %h/.local/state/browse %h/.cache/browse
 ProtectKernelTunables=true
 ProtectKernelModules=true
+ProtectKernelLogs=true
 ProtectControlGroups=true
 ProtectClock=true
 ProtectHostname=true
@@ -32,6 +33,11 @@ RestrictRealtime=true
 LockPersonality=true
 RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
 SystemCallArchitectures=native
+CapabilityBoundingSet=
+# Stronger sandbox candidates (PrivateDevices=, SystemCallFilter=@system-service,
+# RestrictNamespaces=, MemoryDenyWriteExecute=) are intentionally NOT enabled:
+# the relay can launch a browser child, so validate them with a real systemd +
+# browser run before adding them. See docs/rowser/RAILWAY-PREP.md.
 
 [Install]
 WantedBy=default.target

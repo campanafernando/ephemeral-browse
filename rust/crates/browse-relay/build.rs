@@ -12,8 +12,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use sha2::{Digest, Sha256};
-
 /// Extensions the relay serves under `/ui/`, with their fixed MIME.
 const ALLOWED: &[(&str, &str)] = &[
     ("html", "text/html; charset=utf-8"),
@@ -27,9 +25,13 @@ const ALLOWED: &[(&str, &str)] = &[
 
 /// Proposed raw bundle ceiling (operator sign-off pending). Only a warning here: the hard gate
 /// lives in `release-check.ts`, so a developer build with a large UI still compiles.
+#[cfg(not(test))]
 const BUDGET: u64 = 262_144;
 
+#[cfg(not(test))]
 fn main() {
+    use sha2::{Digest, Sha256};
+
     let Some(manifest) = std::env::var_os("CARGO_MANIFEST_DIR").map(PathBuf::from) else {
         panic!("browse-relay/build.rs runs under cargo, which sets CARGO_MANIFEST_DIR");
     };
@@ -42,9 +44,16 @@ fn main() {
     println!("cargo:rerun-if-changed={}", dist.display());
     println!("cargo:rerun-if-changed={}", fallback_dir.display());
 
+    if let Ok(metadata) = fs::symlink_metadata(&dist)
+        && metadata.file_type().is_symlink()
+    {
+        panic!("ui-dist itself is a symlink ({}); it is not part of the UI", dist.display());
+    }
     let mut files: Vec<(String, PathBuf)> = Vec::new();
     if dist.join("index.html").is_file() {
-        collect(&dist, &dist, &mut files);
+        if let Err(error) = collect(&dist, &dist, &mut files) {
+            panic!("{error}");
+        }
         files.sort_by(|left, right| left.0.cmp(&right.0));
     } else {
         println!("cargo:warning=browse-relay: ui-dist/index.html is missing; embedding ui-fallback (run `bun run build:ui` for the real UI)");
@@ -83,56 +92,58 @@ fn main() {
 }
 
 /// Walks `directory` under `root`, checking every file and appending `(relative/posix/path, file)`.
-fn collect(root: &Path, directory: &Path, files: &mut Vec<(String, PathBuf)>) {
-    let entries = match fs::read_dir(directory) {
-        Ok(entries) => entries,
-        Err(error) => panic!("read {}: {error}", directory.display()),
-    };
+/// Fails closed on symlinks or unreadable entries before any file can be embedded.
+fn collect(root: &Path, directory: &Path, files: &mut Vec<(String, PathBuf)>) -> Result<(), String> {
+    let entries = fs::read_dir(directory).map_err(|error| format!("read {}: {error}", directory.display()))?;
     let mut paths: Vec<PathBuf> = Vec::new();
     for entry in entries {
-        match entry {
-            Ok(entry) => paths.push(entry.path()),
-            Err(error) => panic!("read {}: {error}", directory.display()),
-        }
+        paths.push(entry.map_err(|error| format!("read {}: {error}", directory.display()))?.path());
     }
     paths.sort();
     for path in paths {
         let Ok(relative) = path.strip_prefix(root) else {
-            panic!("{} is outside {}", path.display(), root.display());
+            return Err(format!("{} is outside {}", path.display(), root.display()));
         };
-        if path.is_dir() {
-            collect(root, &path, files);
-            continue;
-        }
-        if !path.is_file() {
-            continue;
-        }
         let name = relative.components().map(|component| component.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+        let metadata = fs::symlink_metadata(&path).map_err(|error| format!("stat {}: {error}", path.display()))?;
+        if metadata.file_type().is_symlink() {
+            return Err(format!("ui-dist contains a symlink ({name}); it is not part of the UI"));
+        }
         if name == "ui-build.json" {
             continue; // Build evidence, read by release-check, never served by the relay.
         }
-        check(&name);
+        if metadata.is_dir() {
+            collect(root, &path, files)?;
+            continue;
+        }
+        if !metadata.is_file() {
+            continue;
+        }
+        check(&name)?;
         files.push((name, path));
     }
+    Ok(())
 }
 
 /// Fails closed on anything the relay must not embed or serve.
-fn check(name: &str) {
+fn check(name: &str) -> Result<(), String> {
     if name.split('/').any(|component| component.starts_with('.')) {
-        panic!("ui-dist contains a hidden path ({name}); it is not part of the UI");
+        return Err(format!("ui-dist contains a hidden path ({name}); it is not part of the UI"));
     }
     let lower = name.to_ascii_lowercase();
     if lower.ends_with(".map") {
-        panic!("ui-dist contains a source map ({name}); the UI build must not emit sourcemaps");
+        return Err(format!("ui-dist contains a source map ({name}); the UI build must not emit sourcemaps"));
     }
     if lower == "relay-pairing.json" || lower.ends_with("/relay-pairing.json") {
-        panic!("ui-dist contains relay-pairing.json ({name}); a pairing secret must never be embedded");
+        return Err(format!("ui-dist contains relay-pairing.json ({name}); a pairing secret must never be embedded"));
     }
     if !ALLOWED.iter().any(|(extension, _)| lower.rsplit_once('.').map(|(_, found)| found) == Some(*extension)) {
-        panic!("ui-dist contains a non-allowlisted file ({name}); allowed: html js css png svg json webmanifest");
+        return Err(format!("ui-dist contains a non-allowlisted file ({name}); allowed: html js css png svg json webmanifest"));
     }
+    Ok(())
 }
 
+#[cfg(not(test))]
 fn content_type(path: &str) -> &'static str {
     let extension = path.rsplit_once('.').map(|(_, extension)| extension).unwrap_or("");
     match ALLOWED.iter().find(|(allowed, _)| *allowed == extension) {
@@ -141,6 +152,7 @@ fn content_type(path: &str) -> &'static str {
     }
 }
 
+#[cfg(not(test))]
 fn read(path: &Path) -> Vec<u8> {
     match fs::read(path) {
         Ok(bytes) => bytes,
@@ -148,6 +160,50 @@ fn read(path: &Path) -> Vec<u8> {
     }
 }
 
+#[cfg(not(test))]
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn scratch(label: &str) -> PathBuf {
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map(|elapsed| elapsed.as_nanos()).unwrap_or_default();
+        let dir = std::env::temp_dir().join(format!("browse-relay-build-{label}-{}-{nanos}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("scratch directory");
+        dir
+    }
+
+    #[test]
+    fn rejects_hidden_paths_and_pairing_case_insensitively() {
+        assert!(check(".hidden.js").is_err());
+        assert!(check("assets/.hidden.js").is_err());
+        assert!(check("relay-pairing.json").is_err());
+        assert!(check("assets/Relay-Pairing.JSON").is_err());
+        assert!(check("assets/a-1.js").is_ok());
+        assert!(check("assets/x.webmanifest").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinks_in_the_ui_walk() {
+        use std::os::unix::fs::symlink;
+        let root = scratch("symlink");
+        let outside = scratch("outside");
+        let target = outside.join("external.js");
+        fs::write(&target, "external bytes").expect("external file");
+        let assets = root.join("assets");
+        fs::create_dir_all(&assets).expect("assets directory");
+        symlink(&target, assets.join("link.js")).expect("the symlink");
+        let mut files = Vec::new();
+        let error = collect(&root, &root, &mut files).expect_err("a symlink fails closed");
+        assert!(error.contains("symlink"), "{error}");
+        assert!(files.is_empty());
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
 }

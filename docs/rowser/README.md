@@ -8,25 +8,58 @@ No secret or PII.
 > open** (M3 also open; no GA; Railway kept for now; no `//content`). Product status: see
 > [`LIMITATIONS.md`](LIMITATIONS.md), [`ROADMAP.md`](ROADMAP.md) and
 > [`CONSOLIDATION.md`](CONSOLIDATION.md).
-> **Last measured full gate: F12 @ `a0ed51e` (2026-12-17)** — F 0 / G1 0 / G2 EXIT 0
-> **1449 passed / 0 failed / 2 ignored** (137 result lines; +10 vs 1439; the only 2 ignored
-> are pre-existing and unchanged) / DOC 0 (14 pre-existing real warnings, 0 new from
-> `ui.rs`/`build.rs`) / fallback-only relay UI tests 10/10 / **35/36 OFF and 46/47 ON** intact /
-> protocol **v3**. Integration tree includes post-gate docs commits (code gate `a0ed51e`);
-> operator-authorized repo publish fast-forward 2026-12-17 (workflows unpublished). Evidence:
-> [`research/FRONTEND-P0-STATIC-SHELL.md`](research/FRONTEND-P0-STATIC-SHELL.md) §6.
+> **Last measured full gate: F16 @ `dc84157` (2026-12-18)** — F 0 / G1 0 / DOC 0 / G2
+> fallback 0 / `verify_docs` 0 / gscan 0; isolated `check_adapters_local.py` 0 and debug build 0;
+> G2 **1483 passed / 0 failed / 2 ignored** (139 result lines; the only 2 ignored are pre-existing
+> and unchanged; fallback relay UI tests 13/13). F16 TS checks: typecheck/build/build:ui/
+> release:check/release:prep/mobile-validate/folder-shape/bash-n/python-syntax/node-check/smoke
+> self-test (35/35)/security-docs 0; manifest tests 13/13; full `bun test ./test` **262 pass /
+> 8 fail** pre-existing (7 `publish-cws` need `jq`; 1 `file-size` ceiling test for 10 existing
+> Rust errors; `file-size.sh` 10 pre-existing errors / 22 warnings; `bun install` not rerun,
+> lock/deps unchanged). **35/36 OFF and 46/47 ON** intact; protocol **v3**. Integration tree
+> `rowser-integration` @ **`dc84157`** clean (5 local commits `a22369e` Rust/harness, `bb95108`
+> release manifest, `08f3813` Railway smoke, `002ed1a` UI QA, `dc84157` docs F15); no push/deploy.
+> F16 delivered locally: explicit adapter `--tools plain` + doctor additive `adapters`/
+> `adapter-surface` check, exact client-surface map and generic `io.rowser/sessionID`; R6-09 dead
+> unbounded constructor removed + R6-11 worker env clamp 32; local headless visual QA script/
+> evidence; combined local unsigned release manifest; explicit Railway smoke flags/addendum.
+> **Historical:** F13 @ `83fea04` (2026-12-17; 1460/0/2, 138 result lines) was the previous full
+> gate; F12 @ `a0ed51e` (1449/0/2); F15 local verification @ `0ed147d` (2026-12-18, not a full
+> F/G1/DOC gate): G2 1460/0/2, TS 44/44, local stress PASS, local E2E 24 PASS / 3 FAIL (only
+> pre-existing external zombie assertions; functional Part 1 14/14 + Part 2 10/10 PASS). Local
+> F15 release binary 10,324,272 B sha256
+> `9bb92dc988d7bd370a3f8aae8a3ddc7fa9ed5af85a6ae4e1053bc3a37d893a8b`. Evidence:
+> [`CONSOLIDATION.md`](CONSOLIDATION.md) §2.2–§2.3,
+> [`PRODUCT-UI-CONSOLIDATION.md`](PRODUCT-UI-CONSOLIDATION.md),
+> [`UI-VISUAL-QA-F15.md`](UI-VISUAL-QA-F15.md),
+> [`ACTIVE-BACKLOG.md`](ACTIVE-BACKLOG.md),
+> [`RELEASE-SECURITY-STATUS.md`](RELEASE-SECURITY-STATUS.md),
+> [`research/FRONTEND-P0-STATIC-SHELL.md`](research/FRONTEND-P0-STATIC-SHELL.md) §11.
 
 > **Human surface today:** a **P0 static preview shell** is served by the relay at `/ui/`
-> (Handoff/Hunts/Vault/Settings hash routes, disabled `Example only — static, not live`
-> previews, no live data, no wired actions, no bearer/token in the page, 18,400 B raw).
-> **Product/data UI is not implemented**; Q2/OP-5, C13, UI/UX-03 and OP-6 remain open
-> operator gates. See [`research/FRONTEND-P0-STATIC-SHELL.md`](research/FRONTEND-P0-STATIC-SHELL.md).
+> (Handoff/Hunts/Vault/Settings hash routes, static-only previews, no live data, no wired
+> actions, no bearer/token in the page). In the local **F15** tree the shell has a
+> product-style static overhaul (desktop tabs, mobile bottom nav, static intent tile,
+> progressive `<details>` disclosures) and builds to **23,138 B** raw / index **8,126 B**
+> (66 B headroom under 8,192 B; sha256 `9e0edbe9…3c412`); it is **not deployed**. Railway
+> still serves the previous P0 shell (F13 baseline **18,348 B** raw / index **8,051 B**;
+> deployment `54bac4f9-e7b1-484d-9669-3636c76dd783` SUCCESS, 0 new services/volumes), with
+> `Cache-Control: no-transform` at the Railway edge (documented deviation from local exact
+> strings); no new deploy/push. PWA manifest/SW not enabled; APK deferred to isolated
+> research. **Product/data UI is not implemented**; Q2/OP-5, C13, UI/UX-03, OP-6 and the
+> other operator gates remain open. See [`PRODUCT-UI-CONSOLIDATION.md`](PRODUCT-UI-CONSOLIDATION.md),
+> [`ACTIVE-BACKLOG.md`](ACTIVE-BACKLOG.md), [`RAILWAY-PREP.md`](RAILWAY-PREP.md) and
+> [`research/FRONTEND-P0-STATIC-SHELL.md`](research/FRONTEND-P0-STATIC-SHELL.md).
 
 ## Start here
 
 | Doc | What it answers |
 |---|---|
-| [`CONSOLIDATION.md`](CONSOLIDATION.md) | Consolidated measured state of phases 0–12 (2026-12-17): gate @ `a0ed51e`, per-phase deliveries, P0 static preview shell at `/ui/`, open gates. |
+| [`CONSOLIDATION.md`](CONSOLIDATION.md) | Consolidated measured state of phases 0–12 plus F13/F14, F15 and F16 addenda: latest full gate @ `dc84157` (F16, 1483/0/2; §2.3), F13 @ `83fea04` (1460/0/2) and F15 verification @ `0ed147d` (§2.2) historical, per-phase deliveries, P0 static preview shell (local F15 23,138 B / index 8,126 B; Railway still serves old 8,051 B shell), open gates. |
+| [`ACTIVE-BACKLOG.md`](ACTIVE-BACKLOG.md) | Active workstreams from the research corpus + F14 dossiers (UI/product, harness/adapters, perf/stress/engine, release/security, Railway/ops, mobile/APK, puzzle/human): source `file:line`, local-now vs operator-gated/blocked, proposed owner/acceptance/check, honest status incl. F16 delivered items. |
+| [`PRODUCT-UI-CONSOLIDATION.md`](PRODUCT-UI-CONSOLIDATION.md) | F15 local static UI overhaul implementation note (product-style static shell, bytes/checks, kept P0 contract, non-claims; F16 integrated/gate status; not deployed). |
+| [`UI-VISUAL-QA-F15.md`](UI-VISUAL-QA-F15.md) | Local headless Chrome visual/contract QA evidence for the F15 static shell (reusable `scripts/ui-visual-qa.mjs`; sampled contrast, focus/overflow/JS-off/CSP/network/storage/forms; axe absent/no WCAG claim; F16 integrated). |
+| [`SECURITY-2FA-STEPUP.md`](SECURITY-2FA-STEPUP.md) | F14 security/2FA/step-up boundaries and gap map (no new security capability; operator gates open). |
 | [`VISION.md`](VISION.md) | What Rowser is for: agent-native browser, parallel swarms, three layers (delivered / gated R&D / revolution). |
 | [`CAPACITY-AND-TRUST.md`](CAPACITY-AND-TRUST.md) | Measured capacity, detection numbers, trust model, sizing and honest limits. |
 | [`ARCHITECTURE.md`](ARCHITECTURE.md) | How the Rust control plane (relay/CLI/MCP), Raptors, engines and crates fit together. |

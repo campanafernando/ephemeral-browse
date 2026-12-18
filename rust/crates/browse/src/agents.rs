@@ -75,6 +75,27 @@ pub fn agent_name(id: &str) -> Option<&'static str> {
     AGENTS.iter().map(|(n, _)| *n).find(|n| *n == id).or_else(|| ALIASES.iter().find(|(a, _)| *a == id).map(|(_, n)| *n))
 }
 
+/// The surface install declares in an adapter's entry, when it knows the client well enough to stop guessing.
+///
+/// `plain` is every browser tool except `execute`: the smallest surface that still gives a direct tool-calling
+/// client the whole browser. The harness research recommends `plain` for Codex, Claude Code and Gemini CLI, with a
+/// real-client probe still pending (`docs/rowser/research/HARNESS-PLUG-AND-PLAY-FEFO.md` §11 and R1); `all` would
+/// add the `execute` meta-tool those clients don't need. OpenCode already gets `plain` from the relay's client-name
+/// heuristic, so declaring it records the same choice without changing behavior. Adapters not listed here keep the
+/// heuristic (and `--agent none` keeps printing a flag-free manual entry), so an unverified client doesn't regress.
+pub fn default_surface(name: &str) -> Option<&'static str> {
+    match name {
+        "opencode" | "codex" | "claude" | "gemini" => Some("plain"),
+        _ => None,
+    }
+}
+
+/// The `mcp` flags that declare an adapter's default surface (`--tools plain`), empty for an adapter that keeps the
+/// heuristic.
+pub fn surface_flags(name: &str) -> Vec<String> {
+    default_surface(name).map(|surface| vec!["--tools".to_owned(), surface.to_owned()]).unwrap_or_default()
+}
+
 /// The agent running this command, from the markers agents set in their shells (not installed binaries or folders: a
 /// plain VS Code terminal isn't its agent).
 pub fn calling_agent() -> Option<&'static str> {
@@ -319,6 +340,24 @@ pub fn mcp_flags(line: &[String]) -> Option<&[String]> {
     Some(&line[at + 1..])
 }
 
+/// The surface an entry asks for with `--tools`, when its `mcp` flags carry one (`--tools plain` or `--tools=plain`).
+/// Like `mcp::requested_tools`, the last `--tools` flag wins.
+pub fn requested_surface(line: &[String]) -> Option<String> {
+    let mut rest = mcp_flags(line)?;
+    let mut surface = None;
+    while let Some((flag, tail)) = rest.split_first() {
+        if flag == "--tools" {
+            if let Some(value) = tail.first() {
+                surface = Some(value.clone());
+            }
+        } else if let Some(value) = flag.strip_prefix("--tools=") {
+            surface = Some(value.to_owned());
+        }
+        rest = tail;
+    }
+    surface
+}
+
 /// Whether a server entry runs a browse MCP server some install wrote: `<browse> mcp`, `node <.../cli.mjs> mcp` or
 /// `npx @opencode/browse mcp`, maybe with `mcp`'s flags after it.
 pub fn owned(server: &Value) -> bool {
@@ -359,7 +398,8 @@ pub enum Edit {
 }
 
 /// Adds Rowser (running `command`) to the agent's config, updates an entry an earlier install wrote, or with `remove`
-/// takes it out again. Settings the user added to the entry stay; a pinned `port` is written to its environment.
+/// takes it out again. Settings the user added to the entry stay; a pinned `port` is written to its environment. An
+/// adapter with a declared default surface gets its `--tools` flag here, so the entry records what the client gets.
 pub fn edit(location: &Location, command: &[String], remove: bool, port: Option<u16>) -> anyhow::Result<Edit> {
     let file = &location.file;
     let exists = file.is_file();
@@ -368,7 +408,9 @@ pub fn edit(location: &Location, command: &[String], remove: bool, port: Option<
     }
     let before = if exists { std::fs::read_to_string(file).with_context(|| format!("can't read {}", file.display()))? } else { String::new() };
     let (program, args) = command.split_first().context("empty command")?;
-    let expected = definition(location.name, program, args, port);
+    let mut args = args.to_vec();
+    args.extend(surface_flags(location.name));
+    let expected = definition(location.name, program, &args, port);
     let invalid = || anyhow::anyhow!("{} isn't valid {}; left unchanged", file.display(), kind(location.name));
     let (after, outcome) = match format(location.name) {
         Format::Json(key) => edit_json(&before, key, &expected, remove).map_err(|_| invalid())?,
@@ -426,13 +468,17 @@ fn merged(current: Option<&Value>, expected: &Value) -> Value {
     server
 }
 
-/// `expected` with the flags the user gave `mcp` in `current` (`--tools plain`) after its `mcp`.
+/// `expected` with the flags the user gave `mcp` in `current` (`--tools plain`) after its `mcp`, replacing the
+/// adapter's default surface flags; an entry without its own flags keeps the default.
 fn with_flags(expected: &Value, current: &Value) -> Value {
     let line = command_line(current);
-    let flags = mcp_flags(&line).unwrap_or_default();
+    let Some(flags) = mcp_flags(&line).filter(|flags| !flags.is_empty()) else { return expected.clone() };
     let mut expected = expected.clone();
     let list = if expected.get("args").is_some() { expected.get_mut("args") } else { expected.get_mut("command") };
     if let Some(Value::Array(list)) = list {
+        if let Some(at) = list.iter().position(|value| value.as_str() == Some("mcp")) {
+            list.truncate(at + 1);
+        }
         list.extend(flags.iter().cloned().map(Value::String));
     }
     expected
@@ -830,7 +876,10 @@ mod tests {
         // A fresh file.
         let fresh = loc("codex", dir.join("fresh/config.toml"));
         edit(&fresh, &command("/bin/browse"), false, None).unwrap();
-        assert_eq!(std::fs::read_to_string(&fresh.file).unwrap(), "[mcp_servers.browse]\ncommand = \"/bin/browse\"\nargs = [\"mcp\"]\n");
+        assert_eq!(
+            std::fs::read_to_string(&fresh.file).unwrap(),
+            "[mcp_servers.browse]\ncommand = \"/bin/browse\"\nargs = [\"mcp\", \"--tools\", \"plain\"]\n"
+        );
         // Vibe's list of servers.
         let vibe = loc("vibe", dir.join("vibe.toml"));
         std::fs::write(&vibe.file, "[[mcp_servers]]\nname = \"other\"\ntransport = \"stdio\"\ncommand = \"x\"\n").unwrap();
@@ -909,7 +958,10 @@ mod tests {
         let codex = loc("codex", dir.join("codex/config.toml"));
         assert_eq!(edit(&codex, &command("/bin/browse"), false, Some(20000)).unwrap(), Edit::Added);
         let text = std::fs::read_to_string(&codex.file).unwrap();
-        assert_eq!(text, "[mcp_servers.browse]\ncommand = \"/bin/browse\"\nargs = [\"mcp\"]\n\n[mcp_servers.browse.env]\nOPENCODE_BROWSER_PORT = \"20000\"\n");
+        assert_eq!(
+            text,
+            "[mcp_servers.browse]\ncommand = \"/bin/browse\"\nargs = [\"mcp\", \"--tools\", \"plain\"]\n\n[mcp_servers.browse.env]\nOPENCODE_BROWSER_PORT = \"20000\"\n"
+        );
         // The same port again changes nothing; a different one updates it; no port leaves it.
         assert_eq!(edit(&codex, &command("/bin/browse"), false, Some(20000)).unwrap(), Edit::Unchanged);
         assert_eq!(edit(&codex, &command("/bin/browse"), false, Some(20001)).unwrap(), Edit::Updated);
@@ -946,10 +998,13 @@ mod tests {
         let codex = loc("codex", dir.join("codex/config.toml"));
         assert_eq!(edit(&codex, &command("/bin/browse"), false, None).unwrap(), Edit::Added);
         assert!(!std::fs::read_to_string(&codex.file).unwrap().contains(".env]"));
-        // An env the user wrote is left exactly as it was.
+        // An env the user wrote is left exactly as it was (an old flag-free entry also gains the adapter's surface).
         std::fs::write(&claude.file, r#"{"mcpServers":{"browse":{"type":"stdio","command":"/bin/browse","args":["mcp"],"env":{"MINE":"1"}}}}"#).unwrap();
+        assert_eq!(edit(&claude, &command("/bin/browse"), false, None).unwrap(), Edit::Updated);
+        let parsed = jsonc::parse(&std::fs::read_to_string(&claude.file).unwrap()).unwrap();
+        assert_eq!(parsed["mcpServers"]["browse"]["env"]["MINE"], "1");
+        assert_eq!(parsed["mcpServers"]["browse"]["args"], json!(["mcp", "--tools", "plain"]));
         assert_eq!(edit(&claude, &command("/bin/browse"), false, None).unwrap(), Edit::Unchanged);
-        assert_eq!(jsonc::parse(&std::fs::read_to_string(&claude.file).unwrap()).unwrap()["mcpServers"]["browse"]["env"]["MINE"], "1");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -988,16 +1043,70 @@ mod tests {
         assert_eq!(server["command"], "/bin/browse");
         assert_eq!(server["args"], json!(["mcp", "--tools", "plain"]));
         assert_eq!(edit(&claude, &command("/bin/browse"), false, None).unwrap(), Edit::Unchanged);
+        // A user's explicit surface replaces the adapter's default instead of stacking after it.
+        std::fs::write(&claude.file, r#"{"mcpServers":{"browse":{"type":"stdio","command":"/old/browse","args":["mcp","--tools","execute"]}}}"#).unwrap();
+        assert_eq!(edit(&claude, &command("/bin/browse"), false, None).unwrap(), Edit::Updated);
+        assert_eq!(current(&claude).unwrap()["args"], json!(["mcp", "--tools", "execute"]));
+        assert_eq!(edit(&claude, &command("/bin/browse"), false, None).unwrap(), Edit::Unchanged);
         assert_eq!(edit(&claude, &command("/bin/browse"), true, None).unwrap(), Edit::Removed);
         let codex = loc("codex", dir.join("codex/config.toml"));
         std::fs::create_dir_all(codex.file.parent().unwrap()).unwrap();
         std::fs::write(&codex.file, "[mcp_servers.browse]\ncommand = \"/old/browse\"\nargs = [\"mcp\", \"--tools=plain\"]\n").unwrap();
         assert_eq!(edit(&codex, &command("/bin/browse"), false, None).unwrap(), Edit::Updated);
         assert_eq!(current(&codex).unwrap()["args"], json!(["mcp", "--tools=plain"]));
+        assert_eq!(edit(&codex, &command("/bin/browse"), false, None).unwrap(), Edit::Unchanged);
         let kilo = loc("kilo", dir.join("kilo.json"));
         std::fs::write(&kilo.file, r#"{"mcp":{"browse":{"type":"local","command":["/old/browse","mcp","--tools","execute"]}}}"#).unwrap();
         assert_eq!(edit(&kilo, &command("/bin/browse"), false, None).unwrap(), Edit::Updated);
         assert_eq!(current(&kilo).unwrap()["command"], json!(["/bin/browse", "mcp", "--tools", "execute"]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn default_surfaces_are_declared_for_the_priority_adapters_only() {
+        assert_eq!(default_surface("opencode"), Some("plain"));
+        assert_eq!(default_surface("codex"), Some("plain"));
+        assert_eq!(default_surface("claude"), Some("plain"));
+        assert_eq!(default_surface("gemini"), Some("plain"));
+        assert_eq!(surface_flags("codex"), ["--tools", "plain"]);
+        for name in ["cursor", "vscode", "goose", "dsh", "vibe", "kilo", "amp", "workbuddy"] {
+            assert_eq!(default_surface(name), None, "{name}");
+            assert!(surface_flags(name).is_empty(), "{name}");
+        }
+        let flags = vec!["mcp".to_owned(), "--tools".to_owned(), "plain".to_owned()];
+        assert_eq!(requested_surface(&["/bin/browser".to_owned(), "mcp".to_owned()]), None);
+        assert_eq!(requested_surface(&flags).as_deref(), Some("plain"));
+        assert_eq!(requested_surface(&["x".to_owned(), "mcp".to_owned(), "--tools=execute".to_owned()]).as_deref(), Some("execute"));
+    }
+
+    #[test]
+    fn priority_adapters_write_the_surface_and_generic_keeps_the_heuristic() {
+        let dir = temp("surface-table");
+        let codex = loc("codex", dir.join("codex/config.toml"));
+        assert_eq!(edit(&codex, &command("/bin/browse"), false, None).unwrap(), Edit::Added);
+        assert_eq!(current(&codex).unwrap()["args"], json!(["mcp", "--tools", "plain"]));
+        assert_eq!(edit(&codex, &command("/bin/browse"), false, None).unwrap(), Edit::Unchanged);
+        let claude = loc("claude", dir.join("claude.json"));
+        assert_eq!(edit(&claude, &command("/bin/browse"), false, None).unwrap(), Edit::Added);
+        assert_eq!(current(&claude).unwrap()["args"], json!(["mcp", "--tools", "plain"]));
+        let gemini = loc("gemini", dir.join("gemini.json"));
+        assert_eq!(edit(&gemini, &command("/bin/browse"), false, None).unwrap(), Edit::Added);
+        assert_eq!(current(&gemini).unwrap()["args"], json!(["mcp", "--tools", "plain"]));
+        // Generic adapters keep the flag-free entry the heuristic reads.
+        for name in ["cursor", "amp", "kiro", "kilo"] {
+            let generic = loc(name, dir.join(format!("{name}.json")));
+            assert_eq!(edit(&generic, &command("/bin/browse"), false, None).unwrap(), Edit::Added, "{name}");
+            let entry = current(&generic).unwrap();
+            assert_eq!(command_line(&entry), ["/bin/browse", "mcp"], "{name}");
+            assert_eq!(requested_surface(&command_line(&entry)), None, "{name}");
+            assert_eq!(edit(&generic, &command("/bin/browse"), false, None).unwrap(), Edit::Unchanged, "{name}");
+        }
+        // An entry an older install wrote without flags gains the adapter's surface on the next install.
+        let old = loc("claude", dir.join("old.json"));
+        std::fs::write(&old.file, r#"{"mcpServers":{"browse":{"type":"stdio","command":"/old/browse","args":["mcp"]}}}"#).unwrap();
+        assert_eq!(edit(&old, &command("/bin/browse"), false, None).unwrap(), Edit::Updated);
+        assert_eq!(current(&old).unwrap()["args"], json!(["mcp", "--tools", "plain"]));
+        assert_eq!(edit(&old, &command("/bin/browse"), false, None).unwrap(), Edit::Unchanged);
         let _ = std::fs::remove_dir_all(dir);
     }
 

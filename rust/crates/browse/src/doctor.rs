@@ -4,13 +4,20 @@
 //! answers, the relay's open `GET /version` (nothing else). It never creates a file (not even the relay
 //! token), never starts or stops the relay, never touches the operator's browser profile and never launches
 //! Chrome. Anything that only the operator may change is listed as a gate.
+//!
+//! The additive `adapters` block reports the surface each priority harness entry declares (`--tools`) and what
+//! the relay will serve it from `OPENCODE_BROWSER_TOOLS` or the client-name heuristic. It reads only the
+//! browse entry's command line from those agent configs, never the rest of them, and it never reads the relay
+//! token; schema stays 1.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::bail;
+use browse_relay::surface::Surface;
 use serde_json::{Map, Value, json};
 
+use crate::agents;
 use crate::relay_api;
 use crate::{VERSION, browsers, http, relay, setup, update};
 
@@ -227,6 +234,94 @@ fn paths_report(paths: &relay_api::Paths) -> (Value, Vec<Check>) {
     (Value::Object(dirs), checks)
 }
 
+/// The harnesses install writes an explicit surface for (`agents::default_surface`): the priority adapters whose
+/// effective surface doctor reports. Only their config files are inspected, and only for the browse entry.
+const SURFACE_ADAPTERS: [&str; 4] = ["opencode", "codex", "claude", "gemini"];
+
+fn surface_name(surface: Surface) -> &'static str {
+    match surface {
+        Surface::Plain => "plain",
+        Surface::Execute => "execute",
+        Surface::All => "all",
+    }
+}
+
+/// The relay's client-name heuristic (`browse_relay::surface::for_client`): OpenCode composes `plain` in its own code
+/// mode, every other client gets `execute`. Doctor only reports it; it never decides a surface.
+fn heuristic_surface(adapter: &str) -> Surface {
+    if adapter.to_ascii_lowercase().contains("opencode") { Surface::Plain } else { Surface::Execute }
+}
+
+/// The surface each priority adapter's entry asks for and what the relay will serve it, from the entry's own
+/// `--tools` flag and `OPENCODE_BROWSER_TOOLS`. Entries that aren't an install's (`owned`) or don't exist get the
+/// heuristic, and `installSurface` says what a fresh install would declare. Read-only: no relay is started.
+fn adapter_surfaces(opencode_entry: Option<Value>, locations: &[agents::Location]) -> (Value, Check) {
+    let relay_env = std::env::var("OPENCODE_BROWSER_TOOLS").ok().and_then(|value| Surface::parse(&value));
+    let mut rows = Vec::new();
+    let mut parts = Vec::new();
+    let mut missing = 0;
+    let mut undeclared = Vec::new();
+    for name in SURFACE_ADAPTERS {
+        let entry = if name == "opencode" { opencode_entry.clone() } else { locations.iter().find(|location| location.name == name).and_then(agents::current) };
+        let owned = entry.as_ref().is_some_and(agents::owned);
+        let foreign = entry.is_some() && !owned;
+        let requested = entry.as_ref().filter(|_| owned).and_then(|entry| agents::requested_surface(&agents::command_line(entry)));
+        let (surface, source) = match relay_env {
+            Some(surface) => (surface, "relay-env"),
+            None => match requested.as_deref().and_then(Surface::parse) {
+                Some(surface) => (surface, "entry"),
+                None => (heuristic_surface(name), "client-name"),
+            },
+        };
+        if !owned {
+            missing += 1;
+        } else if relay_env.is_none() && requested.is_none() && surface == Surface::Execute {
+            undeclared.push(agents::label(name));
+        }
+        parts.push(if owned {
+            format!("{} {} ({source})", agents::label(name), surface_name(surface))
+        } else if foreign {
+            format!("{} has a foreign browse entry", agents::label(name))
+        } else {
+            format!("{} not configured", agents::label(name))
+        });
+        rows.push(json!({
+            "name": name,
+            "label": agents::label(name),
+            "configured": owned,
+            "foreign": foreign,
+            "requested": requested,
+            "surface": surface_name(surface),
+            "source": source,
+            "installSurface": agents::default_surface(name),
+        }));
+    }
+    let value = json!({ "relayEnv": relay_env.map(surface_name), "entries": rows });
+    let detail = if let Some(surface) = relay_env {
+        format!("OPENCODE_BROWSER_TOOLS={} overrides every entry; {}", surface_name(surface), parts.join(", "))
+    } else if missing == SURFACE_ADAPTERS.len() {
+        "no priority harness has a browse entry; install writes --tools plain for OpenCode, Codex, Claude Code and Gemini CLI".to_owned()
+    } else {
+        parts.join(", ")
+    };
+    let check = if !undeclared.is_empty() {
+        let verb = if undeclared.len() == 1 { "has" } else { "have" };
+        Check::new(
+            "adapter-surface",
+            Status::Warn,
+            format!(
+                "{} {verb} no explicit --tools, so the relay serves the 6-tool execute surface; rerun `rowser install` to record plain ({detail})",
+                undeclared.join(", ")
+            ),
+        )
+    } else if relay_env.is_some() || missing == SURFACE_ADAPTERS.len() {
+        Check::new("adapter-surface", Status::Info, detail)
+    } else {
+        Check::new("adapter-surface", Status::Ok, detail)
+    };
+    (value, check)
+}
+
 struct Report {
     checks: Vec<Check>,
     gates: Vec<(&'static str, String)>,
@@ -235,6 +330,7 @@ struct Report {
     chrome: Value,
     relay: Value,
     extension: Value,
+    adapters: Value,
     updates: Value,
 }
 
@@ -259,6 +355,12 @@ impl Report {
         if profile.name != "rowser" {
             gates.push(("profile-switch", "switching the profile is an operator action; doctor only reports it".into()));
         }
+
+        let opencode_config = setup::opencode_config();
+        let opencode_entry = setup::current_opencode(&opencode_config);
+        let locations = agents::locations(&opencode_config, None);
+        let (adapters, surface_check) = adapter_surfaces(opencode_entry, &locations);
+        checks.push(surface_check);
 
         let paths = relay_api::paths();
         let configured = browse_relay::port::configured_port();
@@ -405,6 +507,7 @@ impl Report {
             chrome: chrome_value,
             relay: relay_value,
             extension: extension_value,
+            adapters,
             updates: updates_value,
         }
     }
@@ -427,6 +530,7 @@ impl Report {
             "chrome": self.chrome,
             "relay": self.relay,
             "extension": self.extension,
+            "adapters": self.adapters,
             "updates": self.updates,
             "checks": checks,
             "gates": gates,
@@ -499,9 +603,20 @@ mod tests {
             chrome: Value::Null,
             relay: Value::Null,
             extension: Value::Null,
+            adapters: Value::Null,
             updates: Value::Null,
         };
         assert!(report(Status::Ok).ok() && report(Status::Warn).ok() && report(Status::Info).ok());
         assert!(!report(Status::Fail).ok());
+    }
+
+    #[test]
+    fn surfaces_are_named_like_the_relay_flags() {
+        assert_eq!(surface_name(Surface::Plain), "plain");
+        assert_eq!(surface_name(Surface::Execute), "execute");
+        assert_eq!(surface_name(Surface::All), "all");
+        assert_eq!(heuristic_surface("opencode"), Surface::Plain);
+        assert_eq!(heuristic_surface("OpenCode-desktop"), Surface::Plain);
+        assert_eq!(heuristic_surface("codex"), Surface::Execute);
     }
 }

@@ -20,9 +20,9 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::{AbortHandle, JoinSet};
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::protocol::CloseFrame;
 use tokio_tungstenite::tungstenite::protocol::frame::coding::CloseCode;
-use tokio_tungstenite::{WebSocketStream, accept_async};
+use tokio_tungstenite::tungstenite::protocol::{CloseFrame, WebSocketConfig};
+use tokio_tungstenite::{WebSocketStream, accept_async_with_config};
 
 use crate::coords::{AckWindow, Crop, ViewMapping, interpolate_points, step_point};
 use crate::crop::{CropSource, CropState, CropTracker, RectCss, capture_clip};
@@ -63,6 +63,16 @@ async fn gate_allows(gate: &Option<Arc<dyn FrameGate>>) -> bool {
 }
 
 const AUTH_TIMEOUT: Duration = Duration::from_secs(5);
+/// Largest inbound WebSocket message/frame accepted from a human-stream client, before and after
+/// auth. A `ClientMsg` is small JSON: an auth/resume token (~tens of bytes), ids, coordinates,
+/// pointer/key/modifier fields, touch points and optional typed `text` (a paste). 1 MiB leaves
+/// room for a large paste/touch list while staying far below tungstenite's 64 MiB message and
+/// 16 MiB frame defaults, so a local peer cannot force a multi-megabyte parse before auth.
+pub const MAX_CLIENT_MESSAGE_BYTES: usize = 1024 * 1024;
+
+fn client_ws_config() -> WebSocketConfig {
+    WebSocketConfig::default().max_message_size(Some(MAX_CLIENT_MESSAGE_BYTES)).max_frame_size(Some(MAX_CLIENT_MESSAGE_BYTES))
+}
 /// How long [`StreamServer::shutdown`] waits for connections to close themselves before it
 /// aborts whatever is left. Connections close cooperatively (close 1001) well inside this bound;
 /// the abort is only the last resort that guarantees shutdown never hangs.
@@ -1084,11 +1094,12 @@ impl MappingTracker {
 impl ServerHandle {
     async fn handle(&self, stream: TcpStream) {
         let mut shutdown = self.shutdown.clone();
+        let ws_config = client_ws_config();
         // A half-open handshake is bounded by the server's lifetime too, not only by the client.
         let socket: WebSocketStream<TcpStream> = tokio::select! {
             biased;
             () = shutdown_requested(&mut shutdown) => return,
-            socket = accept_async(stream) => match socket {
+            socket = accept_async_with_config(stream, Some(ws_config)) => match socket {
                 Ok(socket) => socket,
                 Err(_) => return,
             },
@@ -1136,10 +1147,21 @@ impl ServerHandle {
             }
             first = tokio::time::timeout(AUTH_TIMEOUT, ws_rx.next()) => first,
         };
-        let Ok(Some(Ok(first))) = first else {
-            drop(out_tx);
-            let _ = tokio::time::timeout(Duration::from_millis(200), writer).await;
-            return;
+        let first = match first {
+            Ok(Some(Ok(message))) => message,
+            Ok(Some(Err(_))) => {
+                // A read/WS error before auth (including an inbound frame over MAX_CLIENT_MESSAGE_BYTES):
+                // report the failure and close cleanly instead of parsing a partial/oversize frame.
+                let _ = out_tx.try_send(OutMsg::Text(error_json("auth_failed")));
+                drop(out_tx);
+                let _ = tokio::time::timeout(Duration::from_millis(500), writer).await;
+                return;
+            }
+            _ => {
+                drop(out_tx);
+                let _ = tokio::time::timeout(Duration::from_millis(200), writer).await;
+                return;
+            }
         };
         let Message::Text(text) = first else {
             let _ = out_tx.try_send(OutMsg::Text(error_json("auth_failed")));
@@ -1271,7 +1293,16 @@ impl ServerHandle {
                 next = ws_rx.next() => next,
             };
             let Some(next) = next else { break };
-            let Ok(message) = next else { break };
+            let message = match next {
+                Ok(message) => message,
+                Err(_) => {
+                    // Oversize inbound frame/message (over MAX_CLIENT_MESSAGE_BYTES) or another WS read
+                    // error: refuse it, count nothing as input, and close instead of continuing on a
+                    // desynchronized stream.
+                    let _ = out_tx.try_send(OutMsg::Text(error_json("bad_request")));
+                    break;
+                }
+            };
             match message {
                 Message::Text(text) => {
                     let Ok(msg) = serde_json::from_str::<ClientMsg>(&text) else {
@@ -1630,5 +1661,13 @@ mod tests {
         assert_eq!(value["dropped_frames"], 3);
         assert_eq!(value["coalesced_frames"], 5);
         assert_eq!(status_text_with_metrics("not json", &metrics), "not json");
+    }
+
+    #[test]
+    fn client_ws_inbound_cap_is_explicitly_bounded() {
+        let config = client_ws_config();
+        assert_eq!(MAX_CLIENT_MESSAGE_BYTES, 1024 * 1024);
+        assert_eq!(config.max_message_size, Some(MAX_CLIENT_MESSAGE_BYTES));
+        assert_eq!(config.max_frame_size, Some(MAX_CLIENT_MESSAGE_BYTES));
     }
 }

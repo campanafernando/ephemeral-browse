@@ -56,8 +56,8 @@ resolver is the real implementation) or `OtpCredential::Value(SecretValue)`.
 
 ## Relay wiring point (not done)
 
-`browse-relay/src/rowse.rs` registers the `request_flare` tool (~`:2747`) and
-opens the Flare without an OTP step. The correct wiring is to call
+`rust/crates/browse-relay/src/rowse.rs:2929-2995` registers the `request_flare` tool
+(`RequestFlareTool`/`run_flare`) and opens the Flare without an OTP step. The correct wiring is to call
 `OtpResolver::resolve_before_flare` before opening the Flare and only open when
 `OtpResolution::NeedsFlare`; `rowse.rs` is owned by another lane and was **not**
 edited. The Phase 5 consolidation (p5-residual/OpenBao) did not wire it either:

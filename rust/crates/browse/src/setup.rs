@@ -112,6 +112,12 @@ pub fn remove_opencode(file: &Path) -> anyhow::Result<bool> {
     Ok(removed)
 }
 
+/// The browse server in an OpenCode config, if it has one. Doctor reads it to report the surface the entry asks
+/// for; the rest of the file (which may hold provider keys) is never used or printed.
+pub fn current_opencode(file: &Path) -> Option<Value> {
+    mcp_servers(file).ok()?.1.get(MCP_NAME).cloned()
+}
+
 pub enum McpEdit {
     Added,
     Updated,
@@ -131,7 +137,8 @@ fn mcp_cwd() -> String {
 
 /// Writes (or updates) the browse MCP server so it runs `entry`, keeping settings the user added. One pooled server
 /// with a fixed cwd serves every OpenCode session; each agent works in the tabs it opens, by their ids. A pinned relay
-/// `port` goes in its environment, so the server dials the relay the extension is paired with.
+/// `port` goes in its environment, so the server dials the relay the extension is paired with. The entry declares the
+/// adapter's default surface (`--tools plain`) unless the user's own flags are there to keep.
 pub fn configure_opencode(file: &Path, entry: &Path, port: Option<u16>) -> anyhow::Result<McpEdit> {
     let (mut text, servers) = mcp_servers(file)?;
     let existing = servers.get(MCP_NAME);
@@ -144,8 +151,12 @@ pub fn configure_opencode(file: &Path, entry: &Path, port: Option<u16>) -> anyho
     let mut server = existing.cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
     let environment = server.get("environment").cloned().filter(Value::is_object).unwrap_or_else(|| json!({}));
     server["type"] = json!("local");
-    // The flags the user gave `mcp` (`--tools plain`) stay.
-    let flags = existing.map(crate::agents::command_line).and_then(|line| crate::agents::mcp_flags(&line).map(<[String]>::to_vec)).unwrap_or_default();
+    // The flags the user gave `mcp` (`--tools plain`) stay; otherwise the adapter's default surface is written.
+    let flags = existing
+        .map(crate::agents::command_line)
+        .and_then(|line| crate::agents::mcp_flags(&line).map(<[String]>::to_vec))
+        .filter(|flags| !flags.is_empty())
+        .unwrap_or_else(|| crate::agents::surface_flags("opencode"));
     server["command"] = json!([entry.to_string_lossy().into_owned(), "mcp".to_owned()].into_iter().chain(flags).collect::<Vec<_>>());
     server["cwd"] = json!(mcp_cwd());
     server["pool"] = json!(true);
@@ -693,7 +704,7 @@ mod tests {
         let config = jsonc::parse(&std::fs::read_to_string(&file).unwrap()).unwrap();
         let server = &config["mcp"]["servers"]["browse"];
         assert_eq!(server["type"], "local");
-        assert_eq!(server["command"], json!(["/usr/bin/browse", "mcp"]));
+        assert_eq!(server["command"], json!(["/usr/bin/browse", "mcp", "--tools", "plain"]));
         // One server serves every directory: OpenCode only pools an entry with a fixed cwd and `pool`. The cwd is the
         // absolute home directory, not `~`, because older OpenCode versions don't expand `~` (it fails on Windows).
         assert_eq!(server["cwd"], home().display().to_string());

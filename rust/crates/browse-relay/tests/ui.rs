@@ -61,6 +61,7 @@ impl Raw {
         assert_eq!(self.header("content-security-policy"), Some(CSP), "{context}");
         assert_eq!(self.header("x-content-type-options"), Some("nosniff"), "{context}");
         assert_eq!(self.header("referrer-policy"), Some("no-referrer"), "{context}");
+        assert_eq!(self.header("x-frame-options"), Some("DENY"), "{context}");
         assert!(self.header("set-cookie").is_none(), "{context}");
         assert!(self.header("content-encoding").is_none(), "{context}");
     }
@@ -141,8 +142,42 @@ async fn ui_redirects_to_the_trailing_slash() {
         assert_eq!(response.status, 308, "{verb}");
         assert_eq!(response.header("location"), Some("/ui/"), "{verb}");
         assert!(response.body.is_empty(), "{verb}");
+        assert!(response.header("cache-control").is_none(), "{verb}: 308 cache policy stays as-is");
+        assert!(response.header("etag").is_none(), "{verb}: 308 cache policy stays as-is");
         response.assert_security_headers(verb);
     }
+    relay.stop();
+}
+
+#[tokio::test]
+async fn ui_query_strings_keep_the_route_contract() {
+    let scratch = Scratch(scratch_dir());
+    let relay = start_relay(&scratch.0).await;
+    let index = get(&relay, "/ui/").await;
+    let etag = etag_of(&index, "/ui/");
+    let queried = get(&relay, "/ui/?view=handoff").await;
+    assert_eq!(queried.status, 200);
+    assert_eq!(queried.body, index.body);
+    assert_eq!(queried.header("etag"), Some(etag.as_str()));
+    assert_eq!(queried.header("cache-control"), Some("no-cache"));
+    queried.assert_security_headers("/ui/?view=handoff");
+
+    let named = get(&relay, "/ui/index.html?cache=bust").await;
+    assert_eq!(named.status, 200);
+    assert_eq!(named.body, index.body);
+    assert_eq!(named.header("etag"), Some(etag.as_str()));
+    named.assert_security_headers("/ui/index.html?cache=bust");
+
+    let redirect = get(&relay, "/ui?cache=bust").await;
+    assert_eq!(redirect.status, 308);
+    assert_eq!(redirect.header("location"), Some("/ui/"));
+    redirect.assert_security_headers("/ui?cache=bust");
+
+    let missing = get(&relay, "/ui/missing?cache=bust").await;
+    assert_eq!(missing.status, 404);
+    assert_eq!(missing.header("cache-control"), Some("no-store"));
+    assert_eq!(missing.json(), json!({ "error": "Not found", "code": "not-found" }));
+    missing.assert_security_headers("/ui/missing?cache=bust");
     relay.stop();
 }
 
@@ -181,9 +216,27 @@ async fn ui_head_matches_get() {
     assert_eq!(head.status, 200);
     assert!(head.body.is_empty());
     assert_eq!(head.header("content-length").and_then(|value| value.parse::<usize>().ok()), Some(get_response.body.len()));
-    for name in ["content-type", "cache-control", "etag", "content-security-policy", "x-content-type-options", "referrer-policy"] {
+    for name in ["content-type", "cache-control", "etag", "content-security-policy", "x-content-type-options", "referrer-policy", "x-frame-options"] {
         assert_eq!(head.header(name), get_response.header(name), "{name}");
     }
+
+    // HEAD with a matching If-None-Match is a header-only 304 like GET.
+    let etag = etag_of(&get_response, "/ui/");
+    let get_304 = get_with(&relay, "/ui/", &[("If-None-Match", &etag)]).await;
+    assert_eq!(get_304.status, 304);
+    assert!(get_304.body.is_empty());
+    assert!(get_304.header("content-type").is_none());
+    assert!(get_304.header("content-length").is_none());
+    get_304.assert_security_headers("GET /ui/ 304");
+    let head_304 = method(&relay, "HEAD", "/ui/", &[("If-None-Match", &etag)], None).await;
+    assert_eq!(head_304.status, 304);
+    assert!(head_304.body.is_empty());
+    for name in ["cache-control", "etag", "content-security-policy", "x-content-type-options", "referrer-policy", "x-frame-options"] {
+        assert_eq!(head_304.header(name), get_304.header(name), "{name}");
+    }
+    assert!(head_304.header("content-type").is_none());
+    assert!(head_304.header("content-length").is_none());
+    head_304.assert_security_headers("HEAD /ui/ 304");
     relay.stop();
 }
 
@@ -244,6 +297,27 @@ async fn ui_embed_matches_the_tree() {
         let cached = get_with(&relay, &path, &[("If-None-Match", &etag)]).await;
         assert_eq!(cached.status, 304, "{path}");
         assert!(cached.body.is_empty(), "{path}");
+        assert_eq!(cached.header("cache-control"), Some("public, max-age=31536000, immutable"), "{path}");
+        assert_eq!(cached.header("etag"), Some(etag.as_str()), "{path}");
+        assert!(cached.header("content-type").is_none(), "{path}");
+        assert!(cached.header("content-length").is_none(), "{path}");
+        cached.assert_security_headers(&path);
+        let queried = get(&relay, &format!("{path}?v=1")).await;
+        assert_eq!(queried.status, 200, "{path}?v=1");
+        assert_eq!(queried.body, asset.body, "{path}?v=1");
+        assert_eq!(queried.header("etag"), Some(etag.as_str()), "{path}?v=1");
+        let head_asset = method(&relay, "HEAD", &path, &[], None).await;
+        assert_eq!(head_asset.status, 200, "{path}");
+        assert!(head_asset.body.is_empty(), "{path}");
+        assert_eq!(head_asset.header("content-length").and_then(|value| value.parse::<usize>().ok()), Some(asset.body.len()), "{path}");
+        for name in ["content-type", "cache-control", "etag", "content-security-policy", "x-content-type-options", "referrer-policy", "x-frame-options"] {
+            assert_eq!(head_asset.header(name), asset.header(name), "{path} {name}");
+        }
+        let head_cached = method(&relay, "HEAD", &path, &[("If-None-Match", &etag)], None).await;
+        assert_eq!(head_cached.status, 304, "{path}");
+        assert!(head_cached.body.is_empty(), "{path}");
+        assert_eq!(head_cached.header("etag"), Some(etag.as_str()), "{path}");
+        head_cached.assert_security_headers(&path);
         asset.assert_security_headers(&path);
     }
     // An allowlisted extension that is not embedded still misses: the table is the allowlist.
@@ -307,6 +381,11 @@ async fn ui_misses_are_json_404() {
     let head = method(&relay, "HEAD", "/ui/missing", &[], None).await;
     assert_eq!(head.status, 404);
     assert!(head.body.is_empty());
+    let get_missing = get(&relay, "/ui/missing").await;
+    for name in ["content-type", "cache-control", "content-security-policy", "x-content-type-options", "referrer-policy", "x-frame-options"] {
+        assert_eq!(head.header(name), get_missing.header(name), "HEAD 404 {name}");
+    }
+    head.assert_security_headers("HEAD 404");
     relay.stop();
 }
 
@@ -315,13 +394,15 @@ async fn ui_other_methods_keep_the_bearer_gate() {
     let scratch = Scratch(scratch_dir());
     let relay = start_relay(&scratch.0).await;
     let token = format!("Bearer {}", relay.token());
-    for path in ["/ui", "/ui/", "/ui/assets/x.js"] {
-        let refused = method(&relay, "POST", path, &[], Some(b"")).await;
-        assert_eq!(refused.status, 401, "{path}");
-        assert_eq!(refused.json(), json!({ "error": "Missing or invalid browse relay token", "code": "unauthorized" }), "{path}");
-        let authorized = method(&relay, "POST", path, &[("Authorization", &token)], Some(b"")).await;
-        assert_eq!(authorized.status, 404, "{path}");
-        assert_eq!(authorized.json(), json!({ "error": "Not found", "code": "not-found" }), "{path}");
+    for verb in ["POST", "PUT", "PATCH", "DELETE", "OPTIONS"] {
+        for path in ["/ui", "/ui/", "/ui/assets/x.js"] {
+            let refused = method(&relay, verb, path, &[], if verb == "POST" { Some(b"") } else { None }).await;
+            assert_eq!(refused.status, 401, "{verb} {path}");
+            assert_eq!(refused.json(), json!({ "error": "Missing or invalid browse relay token", "code": "unauthorized" }), "{verb} {path}");
+            let authorized = method(&relay, verb, path, &[("Authorization", &token)], if verb == "POST" { Some(b"") } else { None }).await;
+            assert_eq!(authorized.status, 404, "{verb} {path}");
+            assert_eq!(authorized.json(), json!({ "error": "Not found", "code": "not-found" }), "{verb} {path}");
+        }
     }
     relay.stop();
 }
@@ -412,3 +493,7 @@ async fn non_loopback_peers_keep_the_remote_404() {
     }
     relay.stop();
 }
+
+/// The build script's allowlist checks run as unit tests too (hidden paths, pairing case, symlink walk).
+#[path = "../build.rs"]
+mod build_script;
